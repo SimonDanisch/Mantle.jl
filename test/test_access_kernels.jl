@@ -457,7 +457,7 @@ end
     # barrier for it. Only on a device whose cooperative-matrix kernels this
     # build runs: Metal reports matrix shapes but implements no
     # `KernelInterface` cooperative matrix.
-    if hasstagedgemm()
+    if native_test_mode() && hasstagedgemm()
         dev = M.Device(TESTBACKEND)
         t = Mantle.staged_gemm_tile()
         n = 64

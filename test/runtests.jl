@@ -431,11 +431,9 @@ foreachbackend(joinpath(@__DIR__, "test_typepun_trunc_bitcast.jl"))
 foreachbackend(joinpath(@__DIR__, "test_multiindex_getindex.jl"))
 foreachbackend(joinpath(@__DIR__, "test_double_indirect.jl"))
 foreachbackend(joinpath(@__DIR__, "test_const_table_index.jl"))
-foreachbackend(joinpath(@__DIR__, "test_coopmat_epilogue.jl"))
 foreachbackend(joinpath(@__DIR__, "test_gemm_fp16_accum.jl"))
 foreachbackend(joinpath(@__DIR__, "test_gemm_staged.jl"))
 foreachbackend(joinpath(@__DIR__, "test_gemm_staged_scalar.jl"))
-foreachbackend(joinpath(@__DIR__, "test_gemm_tensile.jl"))
 foreachbackend(joinpath(@__DIR__, "test_negative_offset_loads.jl"))
 foreachbackend(joinpath(@__DIR__, "test_bar_memcpy_sync.jl"))
 
@@ -443,33 +441,7 @@ foreachbackend(joinpath(@__DIR__, "test_coopmat_add.jl"))
 foreachbackend(joinpath(@__DIR__, "test_coopmat_gemm_subgroup.jl"))
 foreachbackend(joinpath(@__DIR__, "test_coopmat_phi_cycle.jl"))
 foreachbackend(joinpath(@__DIR__, "test_coopmat_shape.jl"))
-foreachbackend(joinpath(@__DIR__, "test_coopmat_shared.jl"))
-foreachbackend(joinpath(@__DIR__, "test_gemm_batched.jl"))
 foreachbackend(joinpath(@__DIR__, "test_gemm_cm2.jl"))
-# Tensor addressing and the cooperative-matrix extensions, on every backend that
-# answers `Lava.supports_tensor_addressing` and friends (Vulkan with
-# `VK_NV_cooperative_matrix2`); the rest skip on the predicate, not on a name.
-# The load: compiling and validating is not enough, the instruction validated twice
-# while still wrong, so this runs it and checks the values and the orientation.
-foreachbackend(joinpath(@__DIR__, "test_tensor_load.jl"))
-# What the load substitutes OUT of range, a value the caller chooses —
-# `attn_flash_cm2!` gets a whole row reduction deleted by asking for one.
-foreachbackend(joinpath(@__DIR__, "test_tensor_clampvalue.jl"))
-# What a PRODUCT of two tensor-loaded operands computes: the load returns the
-# transpose of its block, so the product is `P' * Q'`.
-foreachbackend(joinpath(@__DIR__, "test_tensor_gemm.jl"))
-# A clamping layout bounds-checks the load, so an extent that divides nothing is
-# legal and out-of-range reads come back as exact zeros.
-foreachbackend(joinpath(@__DIR__, "test_tensor_clamp.jl"))
-# A shape the device does NOT report is usable: a 64x16 operand where every reported
-# shape has M == 16.
-foreachbackend(joinpath(@__DIR__, "test_coopmat_flexible_dims.jl"))
-# The other half of the clamp: a clamping layout bounds-checks the STORE too,
-# asserted two-sided (in-range elements land, nothing outside moves).
-foreachbackend(joinpath(@__DIR__, "test_tensor_store.jl"))
-foreachbackend(joinpath(@__DIR__, "test_coopmat_perelement.jl"))
-foreachbackend(joinpath(@__DIR__, "test_coopmat_reduce.jl"))
-foreachbackend(joinpath(@__DIR__, "test_coopmat_components.jl"))
 
 foreachbackend(joinpath(@__DIR__, "test_aabb_blas_overlap.jl"))
 foreachbackend(joinpath(@__DIR__, "test_aabb_blas_device.jl"))

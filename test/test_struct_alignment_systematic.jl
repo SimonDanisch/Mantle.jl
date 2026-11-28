@@ -148,7 +148,7 @@ end
 
 hasfloat64(::Type{T}) where {T} = T === Float64 || any(hasfloat64, fieldtypes(T))
 
-const ALL_STRUCT_TYPES = filter(S -> Mantle.supports_float64(TESTBACKEND) || !hasfloat64(S), [
+const ALL_STRUCT_TYPES = filter(S -> extended_test_precision() || !hasfloat64(S), [
     S01_ThreeF32, S02_LeadingBool, S03_MiddleBool, S04_TrailingBool,
     S05_TwoBools, S06_MixedI64, S07_LeadingI64, S08_TinyBytes,
     S09_ShortFields, S10_Nested, S11_DeepNested,
@@ -262,7 +262,7 @@ end
         @test result == expected
     end
 
-    if Mantle.supports_float64(TESTBACKEND)
+    if extended_test_precision()
         @testset "S14_KitchenSink" begin
             src_data = make_data(S14_KitchenSink, n)
             src = Mantle.devicearray(TESTBACKEND, src_data)

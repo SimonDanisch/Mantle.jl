@@ -60,8 +60,28 @@ include(joinpath(TEST_ROOT, "foreachbackend.jl"))
     else
         error("Native diagnostics require a single Vulkan or Metal backend")
     end
-    for file in ("test_gpuarrays.jl", "test_submission_count.jl", "test_dispatch_allocation.jl",
-                 "test_run_allocates_nothing.jl", "test_kernel_persistence.jl")
+    # Exercise native tensor instructions on devices that advertise them.
+    for file in ("test_tensor_load.jl", "test_tensor_clampvalue.jl", "test_tensor_gemm.jl",
+                 "test_tensor_clamp.jl", "test_tensor_store.jl", "test_coopmat_flexible_dims.jl",
+                 "test_coopmat_perelement.jl", "test_coopmat_reduce.jl",
+                 "test_coopmat_shared.jl", "test_coopmat_epilogue.jl",
+                 "test_gemm_batched.jl", "test_gemm_tensile.jl", "test_coopmat_components.jl")
         foreachbackend(joinpath(TEST_ROOT, file))
+    end
+    withenv("MANTLE_TEST_NATIVE_DIAGNOSTICS" => "true") do
+        for file in ("test_gpuarrays.jl", "test_submission_count.jl", "test_dispatch_allocation.jl",
+                     "test_run_allocates_nothing.jl", "test_kernel_persistence.jl",
+                     "test_kernel_cache.jl", "test_gemm_workspaces.jl",
+                     "test_atomics_and_dispatch.jl", "test_branch_between_views.jl",
+                     "test_bar_memcpy_sync.jl", "test_gemv_splitk.jl", "test_math_intrinsics.jl",
+                     "test_kernel_print.jl", "test_struct_broadcast.jl",
+                     "test_logical_pointer_bitcast.jl", "test_readback.jl",
+                     "test_spirv_pattern_correctness.jl", "test_smatrix_in_kernel.jl",
+                     "test_shared_memory_stress.jl", "test_mul_nonnumeric_eltype.jl",
+                     "test_norm_overflow.jl", "test_struct_alignment_systematic.jl",
+                     "test_gemm_staged_scalar.jl", "test_subgroup_shuffle.jl",
+                     "test_gemm_staged.jl", "test_access_kernels.jl")
+            foreachbackend(joinpath(TEST_ROOT, file))
+        end
     end
 end
