@@ -104,11 +104,7 @@ end
 M.target_extent(s::ResizableSource) = s.extent
 
 @testset "a render graph" begin
-    if !M.supports_graphics(RG_DEV)
-        @info "no graphics pipeline on this backend; skipping"
-        @test_skip M.supports_graphics(RG_DEV)
-        return
-    end
+    @test M.supports_graphics(RG_DEV)
 
     @testset "a transient render target is portable" begin
         g = M.Graph(RG_DEV)

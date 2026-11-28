@@ -17,7 +17,6 @@
 
 using Test, Mantle, KernelAbstractions
 import KernelInterface as KI
-import Lava   # the extension trigger
 using ColorTypes: RGBA
 using GeometryBasics: Vec4f
 include(joinpath(@__DIR__, "testbackend.jl"))

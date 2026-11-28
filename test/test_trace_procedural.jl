@@ -105,8 +105,8 @@ end
 
     @testset "closest_hit traces procedural geometry" begin
         if !(Mantle.supports_hwtlas(be) && Mantle.supports_procedural_traversal(be))
-            @info "no procedural hardware traversal on this backend; skipping"
-            @test_skip Mantle.supports_procedural_traversal(be)
+            @info "no procedural hardware traversal on this device"
+            @test Mantle.supports_procedural_traversal(be)
         else
             radii = Float32[0.75, 0.5, 0.9, 0.6]
             nb = length(radii)
@@ -157,7 +157,7 @@ end
     end
     @testset "transparent_hits records a see-through payload's hits, stops at an opaque one's" begin
         if !(Mantle.supports_hwtlas(be) && Mantle.supports_procedural_traversal(be))
-            @test_skip Mantle.supports_procedural_traversal(be)
+            @test Mantle.supports_procedural_traversal(be)
         else
             # Five spheres along +x; a ray down the axis meets all five, at their
             # near sides. A shadow ray through water (a level set with `shadows`)

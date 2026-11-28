@@ -86,11 +86,7 @@ end
 
 @testset "sampling a bound texture" begin
     dev = Mantle.Device(TESTBACKEND)
-    if !Mantle.supports_graphics(dev)
-        @info "no graphics pipeline on this backend; skipping"
-        @test_skip Mantle.supports_graphics(dev)
-        return
-    end
+    @test Mantle.supports_graphics(dev)
 
     @testset "sampler keywords mean the same on every backend" begin
         # Each backend parsed them itself: Metal had no `:clamp_border` and no

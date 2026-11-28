@@ -1,0 +1,67 @@
+# Native backend diagnostics, outside the Mantle API test suite. Include this
+# file explicitly to inspect driver-specific behavior on the default device.
+using Test, Mantle
+const TEST_ROOT = dirname(@__DIR__)
+include(joinpath(TEST_ROOT, "foreachbackend.jl"))
+
+@testset "native diagnostics" begin
+    if availablebackends() == [:vulkan]
+        dev = Mantle.Device()
+        include(joinpath(TEST_ROOT, "vulkan", "test_sync_lowering.jl"))
+        include(joinpath(TEST_ROOT, "vulkan", "test_inline_argument_extent.jl"))
+        include(joinpath(TEST_ROOT, "vulkan", "test_buffer_barrier_policy.jl"))
+        include(joinpath(TEST_ROOT, "vulkan", "test_collection_policy.jl"))
+        check_pressure_collection(dev)
+        include(joinpath(TEST_ROOT, "vulkan", "test_cache_invalidation.jl"))
+        check_cache_invalidation(dev)
+        include(joinpath(TEST_ROOT, "vulkan", "test_pipeline_publication.jl"))
+        check_pipeline_publication(dev)
+        include(joinpath(TEST_ROOT, "vulkan", "test_draw_argument_lifetime.jl"))
+        check_draw_argument_lifetime(dev)
+        include(joinpath(TEST_ROOT, "vulkan", "test_host_upload.jl"))
+        check_host_upload(dev)
+        check_bounded_staging(dev)
+        check_extent_refusal(dev)
+        check_copy_bounds(dev)
+        check_append_view(dev)
+        include(joinpath(TEST_ROOT, "vulkan", "test_gemm_workspace.jl"))
+        check_workspace_retirement(dev)
+        include(joinpath(TEST_ROOT, "vulkan", "test_flush_report.jl"))
+        check_flush_report(dev)
+        include(joinpath(TEST_ROOT, "vulkan", "test_pipeline_creation.jl"))
+        check_pipeline_creation(dev)
+        include(joinpath(TEST_ROOT, "vulkan", "test_recording_trim.jl"))
+        check_recording_trim(dev)
+        check_store_submission(dev)
+        include(joinpath(TEST_ROOT, "vulkan", "test_external_image.jl"))
+        check_external_image(dev)
+        include(joinpath(TEST_ROOT, "vulkan", "test_channel_waits.jl"))
+        check_channel_waits(dev)
+        include(joinpath(TEST_ROOT, "vulkan", "test_video_sessions.jl"))
+        check_video_sessions(dev)
+        include(joinpath(TEST_ROOT, "vulkan", "test_launch_size_kernels.jl"))
+        check_launch_size_kernels(dev)
+        include(joinpath(TEST_ROOT, "vulkan", "test_compile_kernels_at_once.jl"))
+        check_compile_kernels_at_once(dev)
+        for file in ("test_readonly_args.jl", "test_pipeline_cache_merge.jl",
+                     "test_pipeline_resource_summary.jl", "test_resource_walk_device.jl")
+            foreachbackend(joinpath(TEST_ROOT, "vulkan", file))
+        end
+    elseif availablebackends() == [:metal]
+        for file in ("test_kernelinterface_metal.jl", "test_array_uploads_metal.jl",
+                     "test_hwtlas_memory_metal.jl", "test_mtl4_hostwait.jl",
+                     "test_recorded_profile.jl", "test_recorded_inlines.jl",
+                     "test_graphics_metal.jl", "test_indirect_metal.jl",
+                     "test_mtl4_metal.jl", "test_linalg_metal.jl", "test_residency_metal.jl")
+            @testset "$file" begin
+                include(joinpath(TEST_ROOT, "metal", file))
+            end
+        end
+    else
+        error("Native diagnostics require a single Vulkan or Metal backend")
+    end
+    for file in ("test_gpuarrays.jl", "test_submission_count.jl", "test_dispatch_allocation.jl",
+                 "test_run_allocates_nothing.jl", "test_kernel_persistence.jl")
+        foreachbackend(joinpath(TEST_ROOT, file))
+    end
+end

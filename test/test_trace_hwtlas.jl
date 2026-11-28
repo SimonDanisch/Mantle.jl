@@ -63,8 +63,8 @@ xshift(x) = Mat4f(1,0,0,0, 0,1,0,0, 0,0,1,0, x,0,0,1)
 @testset "hardware acceleration structure" begin
     be = TESTBACKEND
     if !Mantle.supports_hwtlas(be)
-        @info "no hardware acceleration structure on this backend; skipping"
-        @test_skip Mantle.supports_hwtlas(be)
+        @info "no hardware acceleration structure on this device"
+        @test Mantle.supports_hwtlas(be)
         return
     end
     dev = Mantle.Device(be)

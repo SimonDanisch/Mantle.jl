@@ -10,6 +10,31 @@ function ro_add_one!(dst, src)
     return
 end
 
+@noinline ro_source_value!(src, i) = @inbounds src[i]
+
+function ro_copy_with_helper!(dst, src)
+    i = KI.get_global_id().x
+    i <= length(dst) && (@inbounds dst[i] = ro_source_value!(src, i))
+    return nothing
+end
+
+ro_launch_copy!(dev, dst, src) = KI.@launch dev ndrange=16 ro_copy_with_helper!(dst, src)
+
+@testset "an edited helper may start writing its source" begin
+    dev = M.Device(TESTBACKEND)
+    dst = M.devicearray(dev, zeros(Float32, 16))
+    src = M.devicearray(dev, Float32.(1:16))
+    ro_launch_copy!(dev, dst, src)
+    @test Array(dst) == Array(src) == Float32.(1:16)
+
+    @eval @noinline function ro_source_value!(src, i)
+        @inbounds src[i] += 1f0
+        return @inbounds src[i]
+    end
+    Base.invokelatest(ro_launch_copy!, dev, dst, src)
+    @test Array(dst) == Array(src) == Float32.(2:17)
+end
+
 @testset "read-only arguments: results on every launch path" begin
     dev = M.Device(TESTBACKEND)
     a = M.devicearray(dev, zeros(Float32, 16))

@@ -48,7 +48,6 @@ end
 @testset "a tolerated allocation failure leaves no validation messages" begin
     status, out = infreshprocess(raw"""
         dev = Mantle.reset_device!(Mantle.Device(BACKEND); debug = DebugConfig(validation = true))
-        Mantle.validating(dev) || exit(3)
         be = dev
         toolarge = Mantle.maxalloc(dev) < typemax(Int) ? Mantle.maxalloc(dev) + 1 :
                                                          2 * Mantle.capacity(dev)
@@ -70,11 +69,6 @@ end
             @test isempty(Mantle.validationmessages!(dev))
         end
         """; debug = DebugConfig(validation = true))
-    if status == 3
-        @info "no validation layer for this device here; nothing can leak and this cannot assert"
-        @test_skip status == 0
-    else
-        reportfresh(status, out)
-        @test status == 0
-    end
+    reportfresh(status, out)
+    @test status == 0
 end

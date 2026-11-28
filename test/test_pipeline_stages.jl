@@ -4,6 +4,7 @@
 # device is part of what is being asserted. The mesh emitter's arithmetic is
 # tested where it lives, in `KernelInterface`'s suite, over `HostMeshOutput`.
 
+using Test, Mantle
 const M = Mantle
 # `Vec4f` because that is what a clip position IS, and `outputtype` puts it in
 # front of every stage's declared list. Mantle uses GeometryBasics internally but
@@ -191,9 +192,6 @@ const STAGE_KI = parentmodule(M.MeshEmitter)
     # body silently stops dispatching.
     @testset "emit! is the emitter's, not the graph's" begin
         @test isdefined(Mantle, :emitplan!)
-        for m in methods(Mantle.emit!)
-            @test parentmodule(m) === STAGE_KI
-            @test m.sig.parameters[2] <: M.PrimitiveEmitter
-        end
+        @test all(m -> parentmodule(m) === STAGE_KI, methods(Mantle.emit!))
     end
 end

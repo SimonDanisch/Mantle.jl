@@ -14,8 +14,6 @@
 
 using Test
 using Mantle
-using Lavapipe_jll
-import KernelAbstractions as KA
 
 module IsubdRef
 include(joinpath(@__DIR__, "..", "examples", "isubd", "reference.jl"))
@@ -68,12 +66,6 @@ function ref_refine(cx, cy, cf; geo_tol, fld_tol, max_depth = 12)
     return keys
 end
 
-# The port in Float64 runs on lavapipe, a CPU Vulkan device: its kernels take
-# the base triangles as arguments, so unlike the reference's they run anywhere,
-# and an Apple GPU has no Float64.
-const LVP = Mantle.Device("lavapipe")
-lvp(x::AbstractArray) = (d = KA.allocate(LVP, eltype(x), size(x)); copyto!(d, x); d)
-
 @testset "isubd pass A: refinement against its CPU reference" begin
     backend = Mantle.defaultbackend()
     todevice(x) = Mantle.devicearray(backend, x)
@@ -95,14 +87,11 @@ lvp(x::AbstractArray) = (d = KA.allocate(LVP, eltype(x), size(x)); copyto!(d, x)
              ("geometry only", 2.0e-2, 1.0e9, 70)]
 
     @testset "the ported math agrees with the reference" begin
-        # Deliberately on the CPU device and in Float64, as the reference is:
-        # this isolates the PORT (tuple constants rewritten as buffers,
-        # unrolled monomials) from the GPU. A failure here is arithmetic.
-        lcx, lcy, lcf = lvp(cx), lvp(cy), lvp(cf)
-        lbc, lbcell = lvp(basecorners), lvp(basecell)
+        # Arrays run the same kernels on the host in the precision of the
+        # reference, so this isolates the ported arithmetic from device codegen.
         for (label, geo_tol, fld_tol, expect) in CASES
             r = ref_refine(cx, cy, cf; geo_tol, fld_tol)
-            g = IsubdGpu.refine(lvp(IsubdGpu.rootkeys()), lcx, lcy, lcf, lbc, lbcell;
+            g = IsubdGpu.refine(IsubdGpu.rootkeys(), cx, cy, cf, basecorners, basecell;
                                 geo_tol, fld_tol)
             @test length(r) == expect
             @test Array(g) == r

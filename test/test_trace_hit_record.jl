@@ -60,8 +60,8 @@ end
 @testset "what a hardware hit reports" begin
     be = TESTBACKEND
     if !Mantle.supports_hwtlas(be)
-        @info "no hardware acceleration structure on this backend; skipping"
-        @test_skip Mantle.supports_hwtlas(be)
+        @info "no hardware acceleration structure on this device"
+        @test Mantle.supports_hwtlas(be)
         return
     end
     down = Vec3f(0, 0, -1)

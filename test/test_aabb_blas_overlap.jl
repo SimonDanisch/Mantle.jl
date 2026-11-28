@@ -86,8 +86,8 @@ in_aabb(p, a::Mantle.AABB) = all(a.min .<= p .<= a.max)
 
 @testset "AABB BLAS: a short ray locates a point among overlapping boxes" begin
     if !(Mantle.supports_hwtlas(TESTBACKEND) && Mantle.supports_procedural_traversal(TESTBACKEND))
-        @info "no procedural hardware traversal on this backend; skipping"
-        @test_skip false
+        @info "no procedural hardware traversal on this device"
+        @test Mantle.supports_hwtlas(TESTBACKEND) && Mantle.supports_procedural_traversal(TESTBACKEND)
         return
     end
     dev = Mantle.Device(TESTBACKEND)

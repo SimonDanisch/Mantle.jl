@@ -63,11 +63,7 @@ end
 
 @testset "Graphics Pipeline" begin
     dev = Mantle.Device(TESTBACKEND)
-    if !Mantle.supports_graphics(dev)
-        @info "no graphics pipeline on this backend; skipping"
-        @test_skip Mantle.supports_graphics(dev)
-        return
-    end
+    @test Mantle.supports_graphics(dev)
 
     @testset "a framebuffer's defaults are the same on every backend" begin
         # The portable defaults were each backend's: a Vulkan framebuffer stored
