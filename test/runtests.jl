@@ -35,6 +35,18 @@ end
 # one number and the process still exits non-zero.
 @testset "Mantle.jl" begin
 
+if TEST_LAVAPIPE || TEST_METAL
+    @testset "CI device can exercise the shared suite" begin
+        dev = Mantle.Device()
+        @test Mantle.supports_graphics(dev)
+        @test Mantle.supports_mesh_pipeline(dev)
+        @test Mantle.supports_hwtlas(dev)
+        @test Mantle.supports_procedural_traversal(dev)
+        @test Mantle.supportspredicate(dev)
+        @test get(ENV, "MANTLE_TEST_WINDOWS", "1") != "0"
+    end
+end
+
 # Relative to this checkout, not to the tree it was first written in: `dev/Mantle`
 # and `dev/minimalloc` are siblings wherever the project is checked out, and an
 # absolute path here silently reads another tree's benchmarks — or fails on a

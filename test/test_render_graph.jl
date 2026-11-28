@@ -510,21 +510,15 @@ M.target_extent(s::ResizableSource) = s.extent
         @test [t.name for t in ts] == ["updates", "tri", "read"]
         @test [t.kind for t in ts] == [:update, :render, :copy]
         @test all(t -> t.samples <= M.NSAMPLES, ts)
-        if M.timestamps(RG_DEV)
-            # Timestamps came back for the passes that record commands, and they
-            # are times rather than zeros. The update pass lands its stores as a
-            # transfer the profiler does not bracket.
-            for t in ts
-                t.kind === :update && continue
-                @test t.samples > 0
-                @test !isnan(t.gpu_ms) && t.gpu_ms >= 0
+        for t in ts
+            # Recorded GPU timestamps exclude the update pass. The host
+            # profiler measures all three passes on every run.
+            valid = if M.timestamps(RG_DEV)
+                t.kind === :update || (t.samples > 0 && isfinite(t.gpu_ms) && t.gpu_ms >= 0)
+            else
+                t.samples == 3 && t.host_ms >= 0 && isnan(t.gpu_ms)
             end
-        else
-            # No timestamp queries: every pass is still timed on the host, which
-            # is the time `run!` spends in it, including whatever the backend
-            # waits for inside it.
-            @test all(t -> t.samples == 3, ts)
-            @test all(t -> t.host_ms >= 0, ts)
+            @test valid
         end
         # …and the frame still renders while being measured.
         @test greens(pixels(out)) == RG_COVERED
@@ -547,11 +541,7 @@ M.target_extent(s::ResizableSource) = s.extent
         M.waitidle(RG_DEV)
         @test Array(M.storage(x)) == fill(3f0, 16)
         t = only(t for t in M.timings(plan) if t.name == "touch")
-        if M.timestamps(RG_DEV)
-            @test !isnan(t.gpu_ms)
-        else
-            @test isnan(t.gpu_ms)
-        end
+        @test isfinite(t.gpu_ms) == M.timestamps(RG_DEV)
         # What recording the pass cost, on every device: that is the host half
         # `timings` documents, and it was sampled once, at `record!`.
         @test t.host_ms > 0

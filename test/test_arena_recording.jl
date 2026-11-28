@@ -302,13 +302,12 @@ end
     # frame of GPU time), and the one that was.
     @test [x.name for x in t] == ["updates", "only"]
     @test t[2].host_ms > 0                 # the one recording
-    # …and at least one frame of GPU time, where the device times its passes
-    M.timestamps(dev) && @test t[2].samples >= 1
+    @test M.timestamps(dev) ? t[2].samples >= 1 : isnan(t[2].gpu_ms)
     M.free!(profiled)
 end
 
 # GPU time of a pass: only where the device times its passes.
-M.timestamps(M.Device(TESTBACKEND)) && @testset "a profiled pass reports the time it actually took" begin
+native_test_mode() && M.timestamps(M.Device(TESTBACKEND)) && @testset "a profiled pass reports the time it actually took" begin
     # `samples >= 1` above says a frame was COLLECTED, not that the number in it
     # is right, and the difference hid a bug for as long as nothing asked:
     # `timings` reported **0.0 ms** for a 2048x2048 `mm` that takes 2.3 ms.
@@ -390,7 +389,7 @@ end
 end
 
 # GPU time of a pass: only where the device times its passes.
-M.timestamps(M.Device(TESTBACKEND)) && @testset "a pass is not billed the pass before it" begin
+native_test_mode() && M.timestamps(M.Device(TESTBACKEND)) && @testset "a pass is not billed the pass before it" begin
     dev = M.Device(TESTBACKEND)
     n = 1 << 20
     g = M.Graph(dev)

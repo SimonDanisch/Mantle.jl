@@ -7,7 +7,7 @@ probe for `GUARDRAILS.md` §8. It was `twodevice_probe.jl`, a Vulkan script.
 `Device(api; select)` builds a device of the caller's own **without** installing
 it as the default. The Vulkan loader enumerates the real GPU and lavapipe from
 one instance, so every Linux machine here has a two-device pair with no second
-card. A Mac has one Metal device, and there this skips.
+card. With one physical device, both Mantle contexts use it.
 
 ## What it is for
 
@@ -133,15 +133,13 @@ const KA = KernelAbstractions
 end
 
 """
-Another device on the API `dev` is on, built now and not installed as the
-default, or `nothing` when this machine has no second one. A CPU device first
-where there is one: lavapipe costs no GPU memory and is on every Linux machine
-here.
+A second Mantle device on the same API. Prefer a different physical device
+when one is available.
 """
 function otherdevice(dev)
     api = Mantle.syncbackend(dev)
     others = filter(i -> i.name != Mantle.devicename(dev), Mantle.devices(api))
-    isempty(others) && return nothing
+    isempty(others) && return Mantle.Device(api)
     pick = something(findfirst(i -> i.kind == :cpu, others), 1)
     return Mantle.Device(api; select = others[pick].index)
 end
@@ -149,37 +147,33 @@ end
 @testset "two devices in one process" begin
     dev = Mantle.Device(TESTBACKEND)
     other = otherdevice(dev)
-    if other === nothing
-        @info "only one device on this API here; the two-device probe needs a second" device = Mantle.devicename(dev)
-    else
-        @test other !== dev
-        for d in (dev, other)
-            @testset "$(Mantle.devicename(d))" begin
-                b = d
+    @test other !== dev
+    for d in (dev, other)
+        @testset "$(Mantle.devicename(d))" begin
+            b = d
 
-                # ── a dispatch, and the fill! that feeds it
-                a = KA.allocate(b, Float32, 64)
-                fill!(a, 1.0f0)
-                twodev!(b, 64)(a, 3.0f0; ndrange = 64)
-                KA.synchronize(b)
-                @test all(Array(a) .== 5.0f0)
+            # ── a dispatch, and the fill! that feeds it
+            a = KA.allocate(b, Float32, 64)
+            fill!(a, 1.0f0)
+            twodev!(b, 64)(a, 3.0f0; ndrange = 64)
+            KA.synchronize(b)
+            @test all(Array(a) .== 5.0f0)
 
-                # ── a reduction: the scratch was keyed by device but ALLOCATED on
-                #    the default one, so the second device's entry held the first
-                #    device's buffer. Keyed right, allocated wrong.
-                @test sum(a) ≈ 64 * 5.0f0
+            # ── a reduction: the scratch was keyed by device but ALLOCATED on
+            #    the default one, so the second device's entry held the first
+            #    device's buffer. Keyed right, allocated wrong.
+            @test sum(a) ≈ 64 * 5.0f0
 
-                # ── a GEMM big enough to split K: the split-K scratch was one
-                #    `Ref` holding device memory, the memory pool's defect in
-                #    miniature.
-                m = 64
-                A = KA.allocate(b, Float16, m, m); fill!(A, Float16(1))
-                B = KA.allocate(b, Float16, m, m); fill!(B, Float16(2))
-                C = KA.allocate(b, Float32, m, m); fill!(C, 0.0f0)
-                LinearAlgebra.mul!(C, A, B)
-                KA.synchronize(b)
-                @test all(Array(C) .== Float32(2 * m))
-            end
+            # ── a GEMM big enough to split K: the split-K scratch was one
+            #    `Ref` holding device memory, the memory pool's defect in
+            #    miniature.
+            m = 64
+            A = KA.allocate(b, Float16, m, m); fill!(A, Float16(1))
+            B = KA.allocate(b, Float16, m, m); fill!(B, Float16(2))
+            C = KA.allocate(b, Float32, m, m); fill!(C, 0.0f0)
+            LinearAlgebra.mul!(C, A, B)
+            KA.synchronize(b)
+            @test all(Array(C) .== Float32(2 * m))
         end
     end
 end

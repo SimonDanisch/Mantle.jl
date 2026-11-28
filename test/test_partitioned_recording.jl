@@ -81,14 +81,8 @@ end
     end
     pl = tendoublings(0.1)
     Mantle.record!(pl)
-    if timed
-        # Not measured yet: nothing bounds a pass, so each is a submission, timed.
-        @test length(pl.recording.parts) == 10
-        @test pl.stamped
-    else
-        # Nothing can be measured, so nothing is cut.
-        @test !(pl.recording isa Mantle.RecordingParts)
-    end
+    @test (pl.recording isa Mantle.RecordingParts) == timed
+    @test !timed || (length(pl.recording.parts) == 10 && pl.stamped)
     fill!(a, 1f0)
     @test all(==(1f0), Array(a))            # recording itself must not execute
     for _ in 1:3
@@ -98,7 +92,7 @@ end
     end
     # Measured on the first run and re-recorded on the second: ten tiny passes
     # fit one submission, and the timestamps went with the measurement.
-    timed && @test !any(isnan, pl.passcost)
+    @test !timed || !any(isnan, pl.passcost)
     @test !(pl.recording isa Mantle.RecordingParts)
     @test !pl.stamped
     Mantle.invalidate!(pl)
@@ -166,7 +160,7 @@ end
         @test Array(Mantle.storage(out)) == ones(Float32, 128)
     end
     rec = pl.recording
-    Mantle.timestamps(dev) && @test rec isa Mantle.RecordingParts
+    @test (rec isa Mantle.RecordingParts) == Mantle.timestamps(dev)
     Mantle.resize!(src, 512)
     copyto!(Mantle.storage(src), fill(3f0, 512))
     Mantle.run!(pl)

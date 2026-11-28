@@ -1623,9 +1623,7 @@ else
             # run kernels do.
             t.kind === :update && continue
             @test t.samples > 0
-            if Mantle.timestamps(dev)
-                @test 0 < t.gpu_ms < 100
-            end
+            @test Mantle.timestamps(dev) ? 0 < t.gpu_ms < 100 : isnan(t.gpu_ms)
             @test 0 < t.host_ms < 100
         end
         # Kept bounded: the ring is NSAMPLES long however long the plan runs.
