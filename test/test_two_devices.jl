@@ -139,7 +139,7 @@ when one is available.
 function otherdevice(dev)
     api = Mantle.syncbackend(dev)
     others = filter(i -> i.name != Mantle.devicename(dev), Mantle.devices(api))
-    isempty(others) && return Mantle.Device(api)
+    isempty(others) && return Mantle.Device(api; select = i -> i.name == Mantle.devicename(dev))
     pick = something(findfirst(i -> i.kind == :cpu, others), 1)
     return Mantle.Device(api; select = others[pick].index)
 end
