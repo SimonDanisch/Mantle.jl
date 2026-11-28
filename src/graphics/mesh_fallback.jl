@@ -61,7 +61,11 @@ end
 end
 
 @inline function Lava.set_mesh_outputs!(o::SoftwareMeshOutput, nv::Integer, np::Integer)
-    @inbounds o.counts[o.group] = (Int32(nv), Int32(np))
+    # A native Vulkan mesh shader takes these values from the first invocation
+    # in uniform control flow. Use the same writer for compute expansion.
+    if Lava.mesh_thread_index() == 1
+        @inbounds o.counts[o.group] = (Int32(nv), Int32(np))
+    end
     return nothing
 end
 
