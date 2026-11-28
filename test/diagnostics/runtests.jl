@@ -7,6 +7,9 @@ include(joinpath(TEST_ROOT, "foreachbackend.jl"))
 @testset "native diagnostics" begin
     if availablebackends() == [:vulkan]
         dev = Mantle.Device()
+        include(joinpath(TEST_ROOT, "test_array_algorithm_portability.jl"))
+        include(joinpath(TEST_ROOT, "test_lava_import_completeness.jl"))
+        include(joinpath(TEST_ROOT, "test_no_stale_exports.jl"))
         include(joinpath(TEST_ROOT, "vulkan", "test_sync_lowering.jl"))
         include(joinpath(TEST_ROOT, "vulkan", "test_inline_argument_extent.jl"))
         include(joinpath(TEST_ROOT, "vulkan", "test_buffer_barrier_policy.jl"))
@@ -65,7 +68,10 @@ include(joinpath(TEST_ROOT, "foreachbackend.jl"))
                  "test_tensor_clamp.jl", "test_tensor_store.jl", "test_coopmat_flexible_dims.jl",
                  "test_coopmat_perelement.jl", "test_coopmat_reduce.jl",
                  "test_coopmat_shared.jl", "test_coopmat_epilogue.jl",
-                 "test_gemm_batched.jl", "test_gemm_tensile.jl", "test_coopmat_components.jl")
+                 "test_gemm_batched.jl", "test_gemm_tensile.jl", "test_coopmat_components.jl",
+                 "test_coopmat_add.jl", "test_coopmat_phi_cycle.jl",
+                 "test_subgroup_size_pinning.jl", "test_workgroup_scope.jl",
+                 "test_gemm_cm2.jl")
         foreachbackend(joinpath(TEST_ROOT, file))
     end
     withenv("MANTLE_TEST_NATIVE_DIAGNOSTICS" => "true") do
@@ -80,7 +86,9 @@ include(joinpath(TEST_ROOT, "foreachbackend.jl"))
                      "test_shared_memory_stress.jl", "test_mul_nonnumeric_eltype.jl",
                      "test_norm_overflow.jl", "test_struct_alignment_systematic.jl",
                      "test_gemm_staged_scalar.jl", "test_subgroup_shuffle.jl",
-                     "test_gemm_staged.jl", "test_access_kernels.jl")
+                     "test_gemm_staged.jl", "test_access_kernels.jl",
+                     "test_gemv.jl", "test_hwtlas_refit_stress.jl",
+                     "test_shared_index_division.jl", "test_recorded_move_patch.jl")
             foreachbackend(joinpath(TEST_ROOT, file))
         end
     end

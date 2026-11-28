@@ -167,8 +167,7 @@ host. `splitidx` stays: it is a 32-bit sequence, cheaper than the 64-bit one.
 """
 
 using Test, KernelAbstractions
-using Lava: AcceleratedMatrix, MatrixA, MatrixB, Accumulator, MatrixShape, SubgroupScope
-using Mantle: splitidx
+using Mantle: AcceleratedMatrix, MatrixA, MatrixB, Accumulator, MatrixShape, SubgroupScope, splitidx
 include(joinpath(@__DIR__, "testbackend.jl"))
 const KA = KernelAbstractions
 
@@ -228,7 +227,7 @@ function sid_survivors(backend, kern, K; TS::Int = 16)
     count(reshape(Array(dump), SID_LDA, SID_BK)[1:SID_BM, :] .== want)
 end
 
-@testset "shared stores through a divided index" begin
+native_test_mode() && @testset "shared stores through a divided index" begin
     backend = TESTBACKEND
     c = Mantle.caps(backend)
     TS = c.tile

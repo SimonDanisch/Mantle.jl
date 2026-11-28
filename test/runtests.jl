@@ -293,15 +293,6 @@ include(joinpath(@__DIR__, "test_gjk.jl"))
 include(joinpath(@__DIR__, "test_epa.jl"))
 include(joinpath(@__DIR__, "test_backend_vocabulary.jl"))
 
-# And how much of the array algorithms is still Vulkan's — a ratchet
-# on where they should live.
-include(joinpath(@__DIR__, "test_array_algorithm_portability.jl"))
-include(joinpath(@__DIR__, "test_lava_import_completeness.jl"))
-# The same boundary from the other side: what each package EXPORTS
-# has to match what it defines. Both directions went wrong in the
-# move and neither failed at load.
-include(joinpath(@__DIR__, "test_no_stale_exports.jl"))
-
 include(joinpath(@__DIR__, "test_geometry_types.jl"))
 include(joinpath(@__DIR__, "test_hold_lifetime.jl"))
 include(joinpath(@__DIR__, "test_no_ambient_allocation.jl"))
@@ -437,11 +428,8 @@ foreachbackend(joinpath(@__DIR__, "test_gemm_staged_scalar.jl"))
 foreachbackend(joinpath(@__DIR__, "test_negative_offset_loads.jl"))
 foreachbackend(joinpath(@__DIR__, "test_bar_memcpy_sync.jl"))
 
-foreachbackend(joinpath(@__DIR__, "test_coopmat_add.jl"))
 foreachbackend(joinpath(@__DIR__, "test_coopmat_gemm_subgroup.jl"))
-foreachbackend(joinpath(@__DIR__, "test_coopmat_phi_cycle.jl"))
 foreachbackend(joinpath(@__DIR__, "test_coopmat_shape.jl"))
-foreachbackend(joinpath(@__DIR__, "test_gemm_cm2.jl"))
 
 foreachbackend(joinpath(@__DIR__, "test_aabb_blas_overlap.jl"))
 foreachbackend(joinpath(@__DIR__, "test_aabb_blas_device.jl"))
@@ -503,12 +491,7 @@ foreachbackend(joinpath(@__DIR__, "test_workgroup_limit.jl"))
 foreachbackend(joinpath(@__DIR__, "test_default_workgroup.jl"))
 foreachbackend(joinpath(@__DIR__, "test_shared_index_division.jl"))
 foreachbackend(joinpath(@__DIR__, "test_shared_vector_access.jl"))
-foreachbackend(joinpath(@__DIR__, "test_subgroup_size_pinning.jl"))
 foreachbackend(joinpath(@__DIR__, "test_subgroup_shuffle.jl"))
-# Workgroup scope, and the two kernels built on it. The GEMM is not
-# routed to yet — `coopmat_gemm!` still runs the staged kernel — so this
-# is the only thing keeping it honest while it waits to be measured.
-foreachbackend(joinpath(@__DIR__, "test_workgroup_scope.jl"))
 foreachbackend(joinpath(@__DIR__, "test_static_workgroup.jl"))
 
 foreachbackend(joinpath(@__DIR__, "test_kernelinterface.jl"))

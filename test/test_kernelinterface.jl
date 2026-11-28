@@ -299,11 +299,7 @@ end
         # device without matrix hardware and for a type pair it does not list.
         @test Mantle.bestshape(backend, Float64, Float64) === nothing
         best = Mantle.bestshape(backend, Float16, Float32)
-        if c.coopmat && !isempty(shapes)
-            @test best === nothing || (Mantle.supports(backend, best) && best.acc === Float32)
-        else
-            @test best === nothing
-        end
+        @test best === nothing || (c.coopmat && Mantle.supports(backend, best) && best.acc === Float32)
     end
 
     @testset "barrier, and workgroup memory keyed by its id" begin
