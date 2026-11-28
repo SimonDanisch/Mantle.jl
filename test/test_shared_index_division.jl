@@ -227,7 +227,7 @@ function sid_survivors(backend, kern, K; TS::Int = 16)
     count(reshape(Array(dump), SID_LDA, SID_BK)[1:SID_BM, :] .== want)
 end
 
-native_test_mode() && @testset "shared stores through a divided index" begin
+@testset "shared stores through a divided index" begin
     backend = TESTBACKEND
     c = Mantle.caps(backend)
     TS = c.tile

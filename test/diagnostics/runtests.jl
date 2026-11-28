@@ -88,7 +88,7 @@ include(joinpath(TEST_ROOT, "foreachbackend.jl"))
                      "test_gemm_staged_scalar.jl", "test_subgroup_shuffle.jl",
                      "test_gemm_staged.jl", "test_access_kernels.jl",
                      "test_gemv.jl", "test_hwtlas_refit_stress.jl",
-                     "test_shared_index_division.jl", "test_recorded_move_patch.jl",
+                     "test_recorded_move_patch.jl",
                      "test_arena_recording.jl")
             foreachbackend(joinpath(TEST_ROOT, file))
         end
