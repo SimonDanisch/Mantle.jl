@@ -69,14 +69,21 @@ end
     return nothing
 end
 
-function expand_mesh!(program, vertices, primitives, flat, counts, maxv::Int32, maxp::Int32,
-                      args::Vararg{Any,N}) where {N}
+function expand_mesh_args!(program, vertices, primitives, flat, counts,
+                           maxv::Int32, maxp::Int32, args::Tuple)
     group = Int32(KI.get_group_id().x)
     base = group - Int32(1)
     out = SoftwareMeshOutput(vertices, primitives, flat, counts, group, base * maxv, base * maxp, maxp)
     splatcall(program, (out,), args)
     return nothing
 end
+
+@inline function expand_mesh!(program, vertices, primitives, flat, counts,
+                              maxv::Int32, maxp::Int32, args::Vararg{Any,N}) where {N}
+    return expand_mesh_args!(program, vertices, primitives, flat, counts, maxv, maxp, args)
+end
+
+mesh_expansion_launch(dev, setup, args) = (expand_mesh!, (setup..., args...))
 
 @inline mesh_flat_values(flat, i) = map(a -> (@inbounds a[i]), flat)
 
@@ -172,7 +179,8 @@ function draw_software_mesh!(h::PassHandle, shader, args, count;
     checkstages(g.dev, mesh)
     groups == 0 && return nothing
     draw = software_mesh_stages((T, n) -> Transient.Buffer(g, T, n), g.dev, mesh, groups, frag_args)
-    dispatch!(g, expand_mesh!, (draw.compute..., meshargs...), draw.lanes;
+    kernel, expansion_args = mesh_expansion_launch(g.dev, draw.compute, meshargs)
+    dispatch!(g, kernel, expansion_args, draw.lanes;
               group = draw.threads, name = h.pass.name * " mesh expansion")
     # The draw declares reads of the generated buffers. Install their writer
     # before the render pass so the graph derives compute-to-graphics hazards.
@@ -191,7 +199,8 @@ function draw_software_mesh!(dev::Device, shader, target, count;
     groups == 0 && return pass!(_ -> nothing, dev, target; clear = clear_color, depth_clear)
     draw = software_mesh_stages((T, n) -> devicearray(dev, T, n), dev, mesh, groups, frag_args)
     resolved = argmap(a -> resolve(dev, a), meshargs)
-    launch = ArrayLaunch(expand_mesh!, (draw.compute..., resolved...), draw.lanes, draw.threads)
+    kernel, expansion_args = mesh_expansion_launch(dev, draw.compute, resolved)
+    launch = ArrayLaunch(kernel, expansion_args, draw.lanes, draw.threads)
     runlaunches!(dev, (launch,))
     return draw!(dev, draw.pipeline, target, draw.count;
                  args = draw.drawargs, frag_args = draw.fragargs, clear_color, depth_clear, bindings)

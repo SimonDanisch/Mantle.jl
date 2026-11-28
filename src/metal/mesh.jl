@@ -279,6 +279,11 @@ Mantle.supports_mesh_pipeline(::MetalDevice) = true
 Mantle.uses_mesh_fallback(d::MetalDevice, ::Union{Mantle.MeshPipeline,Mantle.GeometryPipeline}) =
     !native_mesh_shading(d)
 
+# Metal reserves one buffer slot per compute argument. Pack the mesh program's
+# arguments so adding a shader parameter cannot exhaust the binding table.
+Mantle.mesh_expansion_launch(::MetalDevice, setup, args) =
+    (Mantle.expand_mesh_args!, (setup..., args))
+
 # The compute version uses the same one-based coordinates as a native mesh stage.
 Base.Experimental.@overlay Metal.method_table Lava.mesh_thread_index() =
     Int32(Metal.thread_index_in_threadgroup())
