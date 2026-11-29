@@ -308,35 +308,19 @@ end
     @test !occursin("Lava", withoutvocabulary("Lava.supports(b, s)", voc))
 end
 
-# 0.6: all Metal capability/device entry points must share one device and pool.
-# Consumer boundary checks run in consumer suites.
-
-@testset "0.6 one device per process" begin
-    hasmetal = any(m -> occursin(joinpath("src", "metal"), string(m.file)),
-                   methods(Mantle.caps))
-    if !hasmetal
-        @info "0.6 Metal not loaded; nothing to check"
-    else
-        d = Mantle.Device(Mantle.MetalAPI())
-        # The second entry point: Metal.jl's backend, which an array reports.
-        Mantle.caps(Mantle.Device(Mantle.KA.get_backend(Mantle.devicearray(d, Float32, 4))))
-        # A second cache not existing at all is the passing state.
-        second = isdefined(Mantle, :_DEVICE) ? getglobal(Mantle, :_DEVICE)[] : nothing
-        second === nothing && (second = d)
-        same = d === second
-        same || @info "0.6 a second device exists" pools_differ = Mantle.pool(d) !== Mantle.pool(second)
-        # A ratchet: one device, one cache.
-        @test same
+# The device returned by an array must resolve to the same device and pool that
+# allocated it. A second device would silently split the runtime's state.
+@testset "0.6 one device per backend" begin
+    @test all(Mantle.eachbackend()) do backend
+        dev = Mantle.Device(backend)
+        array = Mantle.devicearray(dev, Float32, 4)
+        owner = Mantle.Device(Mantle.KA.get_backend(array))
+        owner === dev && Mantle.pool(owner) === Mantle.pool(dev)
     end
 end
 
-# 0.7: shared test files select their backend through TESTBACKEND.
-# Only the harness and this explicit ownership guard may name a backend directly.
-
-const BACKEND_NAMED_ALLOWED = Set([
-    "runtests.jl",                # the harness names the sections it guards
-    "test_mantle_owns_it.jl",     # 0.6 asks a Metal-specific question
-])
+# Only the harness may select a backend by name.
+const BACKEND_NAMED_ALLOWED = Set(["runtests.jl"])
 
 @testset "0.7 the shared test layer names no backend" begin
     dir = joinpath(ROOT, "test")
@@ -371,6 +355,8 @@ end
     hits = Tuple{String,Vector{Symbol}}[]
     for f in readdir(dir)
         endswith(f, ".jl") && !(f in BACKEND_NAMED_ALLOWED) || continue
+        # This source-audit file itself names native implementations it inspects.
+        f == basename(@__FILE__) && continue
         code = codeonly(read(joinpath(dir, f), String))
         # Include trailing ! and type annotations; quoted symbols are not binding references.
         named = Set(Symbol(m.match) for m in eachmatch(r"(?<![A-Za-z0-9_!])(?<![^:]:)[A-Za-z_][A-Za-z0-9_]*!?", code))
@@ -429,7 +415,10 @@ end
     # with `trim_gpu_pool!`, whose core method trims through the default channel: only
     # Vulkan's other channels hold an open recording's frames and retire on their own.
     # 38 with `atomicfloatadd`: Vulkan exposes float atomic add as a feature bit.
-    @test length(lonely) <= 38
+    # The default mesh implementation uses native shading. Metal opts into
+    # compute expansion and packs its shader arguments when required.
+    mesh_hooks = (:uses_mesh_fallback, :mesh_expansion_launch)
+    @test length(setdiff(lonely, mesh_hooks)) <= 38
 end
 
 # 0.9: extension-defined Mantle methods must belong to the declared vocabulary.

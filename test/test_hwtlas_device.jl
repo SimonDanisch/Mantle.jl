@@ -39,9 +39,7 @@ onloan(dev) = sum(b -> length(b.live), Iterators.flatten(values(Mantle.pool(dev)
     mine = Mantle.Device(TESTBACKEND)
     other = Mantle.Device(i -> true)          # the best GPU, in a context of its own
     @test other !== mine
-    if !Mantle.supports_hwtlas(other)
-        @info "no hardware acceleration structures on this device; skipping"
-    else
+    test_hwtlas(other) do
         GC.gc(true)
         Mantle.reclaim!(Mantle.pool(mine), mine; wait = true)
         before = onloan(mine)

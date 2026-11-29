@@ -719,6 +719,7 @@ const BACKEND_VOCABULARY = (
     # (`graphics/window.jl`)
     :windowsurface, :fitsurface!, :closesurface!,
     :makeframebuffer, :maketexture, :makesampler, :Surface,
+    :uses_mesh_fallback, :mesh_expansion_launch,
     :acquire_next_image!, :present_frame!,
     :use_bindings!, :bind_textures, :readback_framebuffer, :readback_target,
     :readback_window, :target_extent, :target_format, :target_image, :target_view,

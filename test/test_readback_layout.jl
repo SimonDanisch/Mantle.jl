@@ -8,10 +8,7 @@ include(joinpath(@__DIR__, "testbackend.jl"))
 include(joinpath(@__DIR__, "freshprocess.jl"))
 
 @testset "a readback leaves the attachment ready for a draw that loads it" begin
-    if !Mantle.supports_graphics(Mantle.Device(TESTBACKEND))
-        @test_skip Mantle.supports_graphics(Mantle.Device(TESTBACKEND))
-        return
-    end
+    @test Mantle.supports_graphics(Mantle.Device(TESTBACKEND))
     status, out = infreshprocess(raw"""
         using GeometryBasics, ColorTypes
         function vert()
@@ -22,7 +19,6 @@ include(joinpath(@__DIR__, "freshprocess.jl"))
         end
         frag(_inputs) = Vec4f(0.25f0, 0f0, 0f0, 1f0)
         dev = Mantle.reset_device!(Mantle.Device(BACKEND); debug = DebugConfig(validation = true))
-        Mantle.validating(dev) || exit(3)
         pip = GraphicsPipeline(; vertex = VertexShader(vert), fragment = FragmentShader(frag),
                                blend = Additive(), cull = NoCull(), depth = DepthOff())
         fb = Mantle.Framebuffer(dev, 8, 8; depth = false, color_format = RGBA{Float32})
@@ -40,11 +36,6 @@ include(joinpath(@__DIR__, "freshprocess.jl"))
             @test isempty(msgs)
         end
         """; debug = DebugConfig(validation = true))
-    if status == 3
-        @info "no validation layer for this device here; the layout check needs one"
-        @test_skip status == 0
-    else
-        reportfresh(status, out)
-        @test status == 0
-    end
+    reportfresh(status, out)
+    @test status == 0
 end

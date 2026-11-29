@@ -47,7 +47,7 @@ function check_batches(tlas, batches)
     return r
 end
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "a batch's instances share its triangles, and the next batch starts past them" begin
     offs_a = [(Float32(2i), 0f0, 0f0) for i in 1:8]
@@ -81,12 +81,18 @@ end
     check_batches(tlas, [(TWO_TRIS, offs_b)])
 end
 
-else
-    @testset "build_blas_aabb errors loudly without hardware acceleration structures" begin
-        # Saying so beats a driver-level fault. This used to be checked by
-        # switching a Vulkan context's ray-query flag off by hand.
-        @test_throws ArgumentError Mantle.build_accel!(Mantle.batchqueue(Mantle.Device(TESTBACKEND))) do ctx
+end
+@testset "BLAS construction follows the device capability" begin
+    function build_box()
+        Mantle.build_accel!(Mantle.batchqueue(Mantle.Device(TESTBACKEND))) do ctx
             Mantle.build_blas_aabb(ctx, [Mantle.AABB(Point3f(0, 0, 0), Point3f(1, 1, 1))])
         end
+    end
+    supported = Mantle.supports_hwtlas(TESTBACKEND)
+    @test try
+        build_box() isa Mantle.AccelStructure && supported
+    catch err
+        (!supported && err isa ArgumentError) || rethrow()
+        true
     end
 end

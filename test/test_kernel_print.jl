@@ -37,7 +37,8 @@ end
     @inbounds out[i] = Float64(i)
 end
 
-@testset "a kernel that prints still computes" begin
+test_capability("a kernel that prints still computes", test_gpu_logging(TESTBACKEND),
+                "GPU log capture") do
     n = 4
     out = Mantle.devicearray(TESTBACKEND, zeros(Float32, n))
     print_scalars!(TESTBACKEND)(out; ndrange = n)

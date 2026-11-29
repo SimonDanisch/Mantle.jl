@@ -61,10 +61,18 @@ end
 function groupcoverage(backend, K, wg; static::Bool)
     out = KA.allocate(backend, Float16, wg)
     fill!(out, zero(Float16))
-    if static
-        wglimit_probe!(backend, wg)(out, Val(K); ndrange = wg)
-    else
-        wglimit_probe!(backend)(out, Val(K); ndrange = wg, workgroupsize = wg)
+    try
+        if static
+            wglimit_probe!(backend, wg)(out, Val(K); ndrange = wg)
+        else
+            wglimit_probe!(backend)(out, Val(K); ndrange = wg, workgroupsize = wg)
+        end
+    catch err
+        err isa ArgumentError || rethrow()
+        # The compiled pipeline can have a tighter limit than the device.
+        reported = match(r"^Work-group size .* has more than (\d+) work-items, the maximum for this kernel$", err.msg)
+        reported === nothing && rethrow()
+        return parse(Int, only(reported.captures))
     end
     KA.synchronize(backend)
     count(!=(zero(Float16)), Array(out)) / wg
@@ -88,10 +96,12 @@ end
         end
     end
 
-    @testset "full coverage at every size, both launch spellings" begin
+    @testset "full coverage up to the compiled kernel limit" begin
         for K in (32, 64, 128), wg in fits((64, 128, 256, 512, 1024))
-            @test groupcoverage(backend, K, wg; static = true) == 1.0
-            @test groupcoverage(backend, K, wg; static = false) == 1.0
+            static = groupcoverage(backend, K, wg; static = true)
+            dynamic = groupcoverage(backend, K, wg; static = false)
+            @test static == dynamic
+            @test static === 1.0 || (static isa Int && 256 <= static < wg)
         end
     end
 

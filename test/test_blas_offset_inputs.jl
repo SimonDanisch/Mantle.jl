@@ -5,7 +5,7 @@ using Test, Mantle, Raycore, GeometryBasics, GPUArrays
 include(joinpath(@__DIR__, "testbackend.jl"))
 isdefined(@__MODULE__, :tlasprobe!) || include(joinpath(@__DIR__, "hwtlas_helpers.jl"))
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 @testset "a BLAS built from offset device views refits in place" begin
     vertices = [(0f0, 0f0, 0f0), (1f0, 0f0, 0f0), (0f0, 1f0, 0f0)]
     moved = [(x, y, 2f0) for (x, y, _) in vertices]

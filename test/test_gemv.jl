@@ -174,7 +174,7 @@ end
             end
         end
 
-        @testset "it is not slower than mul! at one column" begin
+        native_test_mode() && !GEMV_SOFTWARE_DEVICE && @testset "it is not slower than mul! at one column" begin
             # The reason this second kernel exists. `mul!` on this shape measured
             # 3.5% of roofline when it ran one thread per output: 1280 threads,
             # five workgroups, and the device latency-bound however well it reads.
@@ -204,7 +204,7 @@ end
             KA.synchronize(backend)
             tg, tm_ = interleaved(rg, rm, backend)
             @info "gemv(transposed) vs mul! at ($M,$K)" gemv_us=tg/iters/1e3 mul_us=tm_/iters/1e3 speedup=tm_/tg
-            @test tm_ / tg >= 1 skip=GEMV_SOFTWARE_DEVICE
+            @test tm_ / tg >= 1
         end
     end
 
@@ -264,7 +264,7 @@ end
         end
     end
 
-    @testset "it is not slower than mul! at M = 1" begin
+    native_test_mode() && !GEMV_SOFTWARE_DEVICE && @testset "it is not slower than mul! at M = 1" begin
         # The reason the kernel exists. Interleaved, both live kernels, same
         # allocation — a sequential A/B on this box drifts by 5-10%.
         #
@@ -288,6 +288,6 @@ end
         # the M5, where `mul!` is Metal's library product and both read `B` at the
         # memory floor. The claim is the decoder's: this kernel is never the
         # slower choice. The margin is the general path's, not this kernel's.
-        @test tm / tg >= 1 skip=GEMV_SOFTWARE_DEVICE
+        @test tm / tg >= 1
     end
 end

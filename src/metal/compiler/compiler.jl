@@ -72,6 +72,13 @@ function GPUCompiler.finish_ir!(@nospecialize(job::MetalStageJob), mod::LLVM.Mod
     return stage_passes!(job, mod, entry)
 end
 
+function Metal.lower_to_air(@nospecialize(job::MetalStageJob), world::UInt,
+                            mod::LLVM.Module, @nospecialize(meta::NamedTuple))
+    name_texture_pointees!(mod, meta.entry, job.config.params.stage)
+    return invoke(Metal.lower_to_air, Tuple{MetalDeviceJob,UInt,LLVM.Module,NamedTuple},
+                  job, world, mod, meta)
+end
+
 """
     stage_job(dev, f, tt, stage, name) -> CompilerJob
 

@@ -47,11 +47,7 @@ end
 
 @testset "a headless plan with a rebindable draw runs unrecorded" begin
     be = Mantle.defaultbackend()
-    if !Mantle.supports_graphics(be)
-        @info "no graphics pipeline on this backend; skipping"
-        @test_skip false
-        return
-    end
+    @test Mantle.supports_graphics(be)
     dev = Mantle.todevice(be)
     cell = Mantle.DrawBinding(dev, (1f0,), 3)
     plan, out = hr_plan(dev, cell)
@@ -78,11 +74,7 @@ end
     # was for a moment, so a shader read through a null pointer: about one suite in three
     # lost the device on a Radeon 8060S, always at null plus an index.
     be = Mantle.defaultbackend()
-    if !Mantle.supports_graphics(be)
-        @info "no graphics pipeline on this backend; skipping"
-        @test_skip false
-        return
-    end
+    @test Mantle.supports_graphics(be)
     dev = Mantle.todevice(be)
     plan, out = hr_plan(dev, Mantle.DrawBinding(dev, (1f0,), 3))
     # Only a plan with no recording: a recording reads these bytes, and this overwrites them.

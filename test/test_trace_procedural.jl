@@ -89,7 +89,7 @@ end
         # answers the second. The default is `false`, so a backend opts in and
         # nothing traces boxes by accident.
         @test Mantle.supports_procedural_traversal(nothing) == false
-        if Mantle.supports_hwtlas(be)
+        test_hwtlas(be) do
             t = Mantle.HWTLAS{Raycore.Triangle{UInt32}}(be)
             @test Mantle.supports_procedural_traversal(t) == Mantle.supports_procedural_traversal(be)
             push!(t, GeometryBasics.normal_mesh(Sphere(Point3f(0), 1f0)))
@@ -103,93 +103,84 @@ end
         end
     end
 
-    @testset "closest_hit traces procedural geometry" begin
-        if !(Mantle.supports_hwtlas(be) && Mantle.supports_procedural_traversal(be))
-            @info "no procedural hardware traversal on this backend; skipping"
-            @test_skip Mantle.supports_procedural_traversal(be)
-        else
-            radii = Float32[0.75, 0.5, 0.9, 0.6]
-            nb = length(radii)
-            aabbs = [Mantle.AABB(Point3f(2f0*i - 1, -1, -1), Point3f(2f0*i + 1, 1, 1))
-                     for i in 0:(nb - 1)]
-            blas = Mantle.build_accel!(Mantle.batchqueue(Mantle.Device(be))) do ctx
-                Mantle.build_blas_aabb(ctx, aabbs)
+    test_procedural(be; label = "closest_hit traces procedural geometry") do
+        radii = Float32[0.75, 0.5, 0.9, 0.6]
+        nb = length(radii)
+        aabbs = [Mantle.AABB(Point3f(2f0*i - 1, -1, -1), Point3f(2f0*i + 1, 1, 1))
+                 for i in 0:(nb - 1)]
+        blas = Mantle.build_accel!(Mantle.batchqueue(Mantle.Device(be))) do ctx
+            Mantle.build_blas_aabb(ctx, aabbs)
+        end
+        hw = Mantle.HWTLAS{Raycore.Triangle{UInt32}}(be)
+        push!(hw, blas, Mat4f(LinearAlgebra.I); instance_id = UInt32(0))
+        # The payload is the field Hikari's `fem.jl` sets; `sync!` builds what
+        # the traversal needs from it.
+        hw.procedural = RadiusElems(Mantle.devicearray(be, radii), true)
+        Raycore.sync!(hw)
+
+        ys = Float32[0.0, 0.4, 0.8, 1.2]
+        n  = length(ys)
+        dy = Mantle.devicearray(be, ys)
+        dh = KA.zeros(be, Int32, n); dt = KA.zeros(be, Float32, n); dc = KA.zeros(be, UInt32, n)
+        closest_hit_probe!(be, 64)(dh, dt, dc, dy, Adapt.adapt(be, hw), -5f0; ndrange = n)
+        KA.synchronize(be)
+        gh, gt, gc = Array(dh), Array(dt), Array(dc)
+
+        # The nearest sphere along +x from -5, per ray, on the host. PER-BOX
+        # radii, so this also checks the payload's device array really was
+        # read: a traversal that ignored `e.r` would agree only for box 0.
+        for (i, y) in enumerate(ys)
+            bt = Inf32; bc = 0
+            for p in 0:(nb - 1)
+                ex = -5f0 - 2f0*p
+                disc = ex*ex - (ex*ex + y*y - radii[p + 1]^2)
+                disc < 0f0 && continue
+                t = -ex - sqrt(disc)
+                (t > 1f-4 && t < bt) && (bt = t; bc = p + 1)
             end
-            hw = Mantle.HWTLAS{Raycore.Triangle{UInt32}}(be)
-            push!(hw, blas, Mat4f(LinearAlgebra.I); instance_id = UInt32(0))
-            # The payload is the field Hikari's `fem.jl` sets; `sync!` builds what
-            # the traversal needs from it.
-            hw.procedural = RadiusElems(Mantle.devicearray(be, radii), true)
-            Raycore.sync!(hw)
-
-            ys = Float32[0.0, 0.4, 0.8, 1.2]
-            n  = length(ys)
-            dy = Mantle.devicearray(be, ys)
-            dh = KA.zeros(be, Int32, n); dt = KA.zeros(be, Float32, n); dc = KA.zeros(be, UInt32, n)
-            closest_hit_probe!(be, 64)(dh, dt, dc, dy, Adapt.adapt(be, hw), -5f0; ndrange = n)
-            KA.synchronize(be)
-            gh, gt, gc = Array(dh), Array(dt), Array(dc)
-
-            # The nearest sphere along +x from -5, per ray, on the host. PER-BOX
-            # radii, so this also checks the payload's device array really was
-            # read: a traversal that ignored `e.r` would agree only for box 0.
-            for (i, y) in enumerate(ys)
-                bt = Inf32; bc = 0
-                for p in 0:(nb - 1)
-                    ex = -5f0 - 2f0*p
-                    disc = ex*ex - (ex*ex + y*y - radii[p + 1]^2)
-                    disc < 0f0 && continue
-                    t = -ex - sqrt(disc)
-                    (t > 1f-4 && t < bt) && (bt = t; bc = p + 1)
-                end
-                if bc == 0
-                    @test gh[i] == Int32(0)
-                else
-                    @test gh[i] == Int32(1)
-                    @test gt[i] ≈ bt rtol=1f-5
-                    # 1-BASED, from the payload's own `cell`. Rebuilding this from
-                    # the primitive id instead is off by one, and `t` stays right —
-                    # so a test that checked only the distance would pass.
-                    @test Int(gc[i]) == bc
-                end
+            if bc == 0
+                @test gh[i] == Int32(0)
+            else
+                @test gh[i] == Int32(1)
+                @test gt[i] ≈ bt rtol=1f-5
+                # 1-BASED, from the payload's own `cell`. Rebuilding this from
+                # the primitive id instead is off by one, and `t` stays right —
+                # so a test that checked only the distance would pass.
+                @test Int(gc[i]) == bc
             end
         end
     end
-    @testset "transparent_hits records a see-through payload's hits, stops at an opaque one's" begin
-        if !(Mantle.supports_hwtlas(be) && Mantle.supports_procedural_traversal(be))
-            @test_skip Mantle.supports_procedural_traversal(be)
-        else
-            # Five spheres along +x; a ray down the axis meets all five, at their
-            # near sides. A shadow ray through water (a level set with `shadows`)
-            # is this: each surface it crosses is recorded and shaded by the caller.
-            radii = Float32[0.75, 0.5, 0.9, 0.6, 0.8]
-            nb = length(radii)
-            aabbs = [Mantle.AABB(Point3f(2f0*i - 1, -1, -1), Point3f(2f0*i + 1, 1, 1)) for i in 0:(nb - 1)]
-            blas = Mantle.build_accel!(Mantle.batchqueue(Mantle.Device(be))) do ctx
-                Mantle.build_blas_aabb(ctx, aabbs)
-            end
-            dy = Mantle.devicearray(be, Float32[0])
-            # One structure per payload: the payload is set with the push that
-            # makes the structure rebuild, as Hikari does.
-            function shoot(opaque; limit = 10)
-                hw = Mantle.HWTLAS{Raycore.Triangle{UInt32}}(be)
-                push!(hw, blas, Mat4f(LinearAlgebra.I); instance_id = UInt32(7))
-                hw.procedural = RadiusElems(Mantle.devicearray(be, radii), opaque)
-                Raycore.sync!(hw)
-                out = Adapt.adapt(be, [Raycore.TransparentHits{4}()])
-                transparent_probe!(be, 64)(out, dy, Adapt.adapt(be, hw), -5f0, limit; ndrange = 1)
-                KA.synchronize(be)
-                return only(Array(out))
-            end
-            @test shoot(true).blocked
-            th = shoot(false)
-            near = [5f0 + 2f0 * (p - 1) - radii[p] for p in 1:nb]
-            @test !th.blocked && th.count == nb
-            @test [h.t for h in th.hits] ≈ near[1:4] rtol = 1f-5
-            @test all(h -> h.kind == Raycore.HIT_GENERATED && h.custom == 7, th.hits)
-            # The payload's best rides in the record: the cell, 1-based.
-            @test [Int(Mantle.unpackbest(RadiusHit, h.a).cell) for h in th.hits] == 1:4
-            @test shoot(false; limit = 4).blocked
+    test_procedural(be; label = "transparent_hits records a see-through payload's hits, stops at an opaque one's") do
+        # Five spheres along +x; a ray down the axis meets all five, at their
+        # near sides. A shadow ray through water (a level set with `shadows`)
+        # is this: each surface it crosses is recorded and shaded by the caller.
+        radii = Float32[0.75, 0.5, 0.9, 0.6, 0.8]
+        nb = length(radii)
+        aabbs = [Mantle.AABB(Point3f(2f0*i - 1, -1, -1), Point3f(2f0*i + 1, 1, 1)) for i in 0:(nb - 1)]
+        blas = Mantle.build_accel!(Mantle.batchqueue(Mantle.Device(be))) do ctx
+            Mantle.build_blas_aabb(ctx, aabbs)
         end
+        dy = Mantle.devicearray(be, Float32[0])
+        # One structure per payload: the payload is set with the push that
+        # makes the structure rebuild, as Hikari does.
+        function shoot(opaque; limit = 10)
+            hw = Mantle.HWTLAS{Raycore.Triangle{UInt32}}(be)
+            push!(hw, blas, Mat4f(LinearAlgebra.I); instance_id = UInt32(7))
+            hw.procedural = RadiusElems(Mantle.devicearray(be, radii), opaque)
+            Raycore.sync!(hw)
+            out = Adapt.adapt(be, [Raycore.TransparentHits{4}()])
+            transparent_probe!(be, 64)(out, dy, Adapt.adapt(be, hw), -5f0, limit; ndrange = 1)
+            KA.synchronize(be)
+            return only(Array(out))
+        end
+        @test shoot(true).blocked
+        th = shoot(false)
+        near = [5f0 + 2f0 * (p - 1) - radii[p] for p in 1:nb]
+        @test !th.blocked && th.count == nb
+        @test [h.t for h in th.hits] ≈ near[1:4] rtol = 1f-5
+        @test all(h -> h.kind == Raycore.HIT_GENERATED && h.custom == 7, th.hits)
+        # The payload's best rides in the record: the cell, 1-based.
+        @test [Int(Mantle.unpackbest(RadiusHit, h.a).cell) for h in th.hits] == 1:4
+        @test shoot(false; limit = 4).blocked
     end
 end

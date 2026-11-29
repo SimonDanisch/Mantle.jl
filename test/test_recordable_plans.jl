@@ -29,7 +29,7 @@ end
 @testset "a headless render pass records and runs" begin
     dev = M.Device(TESTBACKEND)
     if !M.supports_graphics(dev)
-        @test_skip M.supports_graphics(dev)
+        @test M.supports_graphics(dev)
     else
         N = 64
         g = M.Graph(dev)

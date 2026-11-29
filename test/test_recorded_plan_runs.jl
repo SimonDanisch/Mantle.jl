@@ -179,8 +179,8 @@ end
     # frame does.
     dev = M.Device(TESTBACKEND)
     if !M.supportspredicate(dev)
-        @info "this device cannot discard fixed-size gated work; skipping"
-        @test_skip M.supportspredicate(dev)
+        @info "this device cannot discard fixed-size gated work"
+        @test M.supportspredicate(dev)
     else
         n = 1 << 20
         iters = 8
@@ -330,7 +330,7 @@ end
     # 138 s before the first GOLD frame of the isubd demo, 9 links and 21 s after.
     dev = M.Device(TESTBACKEND)
     if !M.supportspredicate(dev)
-        @test_skip M.supportspredicate(dev)
+        @test M.supportspredicate(dev)
     else
         function bumps()
             g = M.Graph(dev)
@@ -366,74 +366,83 @@ end
 # that shows. `test_declared_call.jl` covers a single call and the refusal on a
 # device that cannot run one.
 
-@testset "a library call between two dispatches keeps its place" begin
-    dev = M.Device(TESTBACKEND)
-    if !M.runscalls(dev)
-        @test_skip M.runscalls(dev)
-    else
-        n = 32
-        B = M.Buffer(dev, ones(Float32, n, n))
-        A = M.Buffer(dev, zeros(Float32, n, n))
-        C = M.Buffer(dev, zeros(Float32, n, n))
-        D = M.Buffer(dev, zeros(Float32, n, n))
-        tr = M.Buffer(dev, zeros(Float32, 1))
+function recorded_call_plan(g)
+    try
+        return M.record!(M.Plan(g))
+    catch e
+        e isa ArgumentError || rethrow()
+        return e
+    end
+end
 
-        g = M.Graph(dev)
-        # Every step reads what the one before it wrote, so nothing here is right
-        # by accident: a dispatch, then two adjacent calls, then a dispatch.
-        M.dispatch!(g, rp_fill!, (A, 3.0f0), n * n; name = "pre")
-        M.dispatch!(g, mul!, (C, A, B); name = "gemm1")
-        M.dispatch!(g, mul!, (D, C, B); name = "gemm2")
-        M.dispatch!(g, rp_trace!, (tr, D, Int32(n)), 1; name = "post")
-        plan = M.record!(M.Plan(g))
+function recorded_call_result(dev)
+    n = 32
+    B = M.Buffer(dev, ones(Float32, n, n))
+    A = M.Buffer(dev, zeros(Float32, n, n))
+    C = M.Buffer(dev, zeros(Float32, n, n))
+    D = M.Buffer(dev, zeros(Float32, n, n))
+    tr = M.Buffer(dev, zeros(Float32, 1))
 
-        want = 3.0f0 * n * n            # A is 3, B is ones: C is 3n, D is 3n*n
-        M.run!(plan)
-        M.waitfor!(plan)
-        @test all(==(3.0f0 * n), Array(M.storage(C)))
-        @test all(==(want), Array(M.storage(D)))
-        @test Array(M.storage(tr))[1] == want * n
+    g = M.Graph(dev)
+    M.dispatch!(g, rp_fill!, (A, 3.0f0), n * n; name = "pre")
+    M.dispatch!(g, mul!, (C, A, B); name = "gemm1")
+    M.dispatch!(g, mul!, (D, C, B); name = "gemm2")
+    M.dispatch!(g, rp_trace!, (tr, D, Int32(n)), 1; name = "post")
+    plan = recorded_call_plan(g)
+    plan isa ArgumentError && return (:unsupported, occursin("declared as a call", plan.msg))
 
-        # Again from zeroed outputs. A run runs the calls again — the recording
-        # holds a hole, not the library's kernels — so the second frame has to
-        # reach the same answer through the same holes.
-        fill!(M.storage(C), 0.0f0)
-        fill!(M.storage(D), 0.0f0)
-        fill!(M.storage(tr), 0.0f0)
-        M.run!(plan)
-        M.waitfor!(plan)
-        @test all(==(want), Array(M.storage(D)))
-        @test Array(M.storage(tr))[1] == want * n
+    try
+        want = 3.0f0 * n * n
+        for _ in 1:2
+            fill!(M.storage(C), 0.0f0)
+            fill!(M.storage(D), 0.0f0)
+            fill!(M.storage(tr), 0.0f0)
+            M.run!(plan)
+            M.waitfor!(plan)
+            all(==(3.0f0 * n), Array(C)) || return (:first_product, false)
+            all(==(want), Array(D)) || return (:second_product, false)
+            Array(tr)[1] == want * n || return (:trace, false)
+        end
+        return (:computed, true)
+    finally
         M.free!(plan)
     end
 end
 
-@testset "a call inside a gated pass is refused by name" begin
-    # Whether a gated pass runs is a value the device writes and the host never
-    # reads, so there is no way to NOT run a host call for a discarded iteration.
-    # Refused at record, naming the pass — not run anyway.
+@testset "a library call between two dispatches keeps its place" begin
     dev = M.Device(TESTBACKEND)
-    if !(M.runscalls(dev) && M.supportspredicate(dev))
-        @test_skip M.runscalls(dev)
-    else
-        n = 32
-        A = M.Buffer(dev, fill(2.0f0, n, n))
-        B = M.Buffer(dev, ones(Float32, n, n))
-        C = M.Buffer(dev, zeros(Float32, n, n))
-        flag = M.Buffer(dev, Int32[1])
-        g = M.Graph(dev)
+    want = M.runscalls(dev) ? :computed : :unsupported
+    @test recorded_call_result(dev) == (want, true)
+end
+
+@testset "a call inside a gated pass is refused by name" begin
+    dev = M.Device(TESTBACKEND)
+    n = 32
+    A = M.Buffer(dev, fill(2.0f0, n, n))
+    B = M.Buffer(dev, ones(Float32, n, n))
+    C = M.Buffer(dev, zeros(Float32, n, n))
+    flag = M.Buffer(dev, Int32[1])
+    g = M.Graph(dev)
+    err = try
         M.repeat!(g, 2; while_nonzero = flag) do i
             M.dispatch!(g, mul!, (C, A, B); name = "gated-gemm")
         end
-        err = try
-            M.record!(M.Plan(g))
-            nothing
-        catch e
-            e
+        recorded_call_plan(g)
+    catch e
+        e isa ArgumentError || rethrow()
+        e
+    end
+    @test err isa ArgumentError
+    if err isa ArgumentError
+        expected = if !M.supportspredicate(dev)
+            "predicate"
+        elseif !M.runscalls(dev)
+            "declared as a call"
+        else
+            "gated pass"
         end
-        @test err isa ArgumentError
-        @test occursin("gated pass", err.msg)
-        @test occursin("gated-gemm", err.msg)
+        @test occursin(expected, err.msg)
+        @test !M.runscalls(dev) || !M.supportspredicate(dev) || occursin("gated-gemm", err.msg)
     end
 end
 
@@ -442,17 +451,13 @@ end
 # drops the kernel. That kernel then compiles in every session, and the object cache hides it.
 @testset "no kernel overlay overlaps another" begin
     table = M.kerneloverlays(M.Device(TESTBACKEND))
-    if table === nothing
-        @test_skip table !== nothing
+    overlays = table === nothing ? Method[] : Base.MethodList(table).ms
+    overlapping = @static if VERSION >= v"1.14-"
+        filter(m -> !isempty(m.interferences), overlays)
     else
-        overlays = Base.MethodList(table).ms
-        overlapping = @static if VERSION >= v"1.14-"
-            filter(m -> !isempty(m.interferences), overlays)
-        else
-            reinfer = isdefined(Base, :ReinferUtils) ? Base.ReinferUtils : Base.StaticData
-            filter(m -> iszero((@atomic m.dispatch_status) & reinfer.METHOD_SIG_LATEST_ONLY), overlays)
-        end
-        @test isempty(overlapping)
-        isempty(overlapping) || @error "overlays that overlap" overlapping
+        reinfer = isdefined(Base, :ReinferUtils) ? Base.ReinferUtils : Base.StaticData
+        filter(m -> iszero((@atomic m.dispatch_status) & reinfer.METHOD_SIG_LATEST_ONLY), overlays)
     end
+    @test isempty(overlapping)
+    isempty(overlapping) || @error "overlays that overlap" overlapping
 end

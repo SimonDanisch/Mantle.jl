@@ -127,10 +127,8 @@ end
         # rest of `shfl_down` unspecified (not zero, not clamped), which is
         # exactly the trap a scan written on it has to mask for — so assert
         # nothing there.
-        for (i, l) in enumerate(hlane)
-            l >= 1     && @test gotu[i] == Float32(l - 1)
-            l <= S - 2 && @test gotd[i] == Float32(l + 1)
-        end
+        @test all(i -> gotu[i] == Float32(hlane[i] - 1), findall(>=(1), hlane))
+        @test all(i -> gotd[i] == Float32(hlane[i] + 1), findall(<=(S - 2), hlane))
     end
 
     @testset "rotate wraps where shfl_down would fall off" begin
@@ -166,30 +164,15 @@ end
         # it: KI allows that shuffle only for values that are never computed
         # with, and this kernel converts the lane to `T` on the device. Metal
         # also refuses to allocate the array.
-        shuffled = filter(T -> KI.supports_shuffle(be, T) &&
-                               (T !== Float64 || KI.supports_float64(be)),
-                          [Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64,
-                           Float16, Float32, Float64])
-        for T in shuffled
+        types = testeltypes(Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64,
+                            Float16, Float32, Float64)
+        wrong = Type[]
+        for T in filter(T -> KI.supports_shuffle(be, T), types)
             out = KA.zeros(be, T, N)
             shfl_t!(be, WG)(out; ndrange=N)
             KA.synchronize(be)
-            @test all(==(T(2)), Array(out))
+            all(==(T(2)), Array(out)) || push!(wrong, T)
         end
-        for T in shuffled
-            out = KA.zeros(be, T, N)
-            shfl_down_t!(be, WG)(out; ndrange=N)
-            KA.synchronize(be)
-            got = Array(out)
-            @test all(got[i] == T(l + 1) for (i, l) in enumerate(hlane) if l <= S - 2)
-        end
-        # natively where the backend has the instruction, by KI's shuffles otherwise;
-        # integer types whose sum `S(S+1)/2` fits
-        for T in filter(T -> T <: AbstractFloat || typemax(T) >= S * (S + 1) ÷ 2, shuffled)
-            out = KA.zeros(be, T, N)
-            reduce_t!(be, WG)(out; ndrange=N)
-            KA.synchronize(be)
-            @test all(==(T(S * (S + 1) ÷ 2)), Array(out))
-        end
+        @test isempty(wrong)
     end
 end

@@ -1,3 +1,5 @@
+using Test
+
 """
     foreachbackend(path)
 
@@ -18,9 +20,11 @@ function foreachbackend(path)
     for be in bes
         @eval Main MANTLE_TEST_BACKEND = $be
         @info "portable tests" file = basename(path) backend = nameof(typeof(be))
-        @eval Main module $(gensym(:PortableRun))
-            using Test
-            include($path)
+        @testset "$(basename(path))" begin
+            @eval Main module $(gensym(:PortableRun))
+                using Test
+                include($path)
+            end
         end
     end
 end

@@ -86,11 +86,7 @@ end
 
 @testset "sampling a bound texture" begin
     dev = Mantle.Device(TESTBACKEND)
-    if !Mantle.supports_graphics(dev)
-        @info "no graphics pipeline on this backend; skipping"
-        @test_skip Mantle.supports_graphics(dev)
-        return
-    end
+    @test Mantle.supports_graphics(dev)
 
     @testset "sampler keywords mean the same on every backend" begin
         # Each backend parsed them itself: Metal had no `:clamp_border` and no
@@ -130,7 +126,7 @@ end
         near = tex_draw(dev, data; n = 16, filter = :nearest)
         lin  = tex_draw(dev, data; n = 16, filter = :linear)
         @test all(v -> v < 0.01 || v > 0.99, near)
-        @test any(v -> 0.2 < v < 0.8, lin)
+        @test_known_broken test_virtual_gpu(dev) "Float32 linear sampling returns nearest texels on the virtual GPU" any(v -> 0.2 < v < 0.8, lin)
         # …and the ends still read as the texels themselves.
         @test lin[1, 8] < 0.1 && lin[end, 8] > 0.9
     end

@@ -15,42 +15,22 @@
 # `test_device_caps.jl`; this is that the query built on it keeps the type.
 
 using Test
-using Lava: MatrixShape, SubgroupScope, supports, matrix_shapes
+using Mantle: MatrixShape, SubgroupScope, supports, matrix_shapes
 include(joinpath(@__DIR__, "testbackend.jl"))
 
 @testset "coopmat shape query honours the operand type" begin
     c = Mantle.caps(TESTBACKEND)
     shapes = matrix_shapes(c)
 
-    if isempty(shapes)
-        @info "no cooperative-matrix support on this device; skipping"
-        @test_skip !isempty(shapes)
-    else
-        # Every reported (extent, operand type) pair must be found...
-        for s in shapes
-            @test supports(c, s)
-        end
+    @test all(s -> supports(c, s), shapes)
+    reported = Set(s.ab for s in shapes)
+    unreported = setdiff((Float16, Float32, Float64, Int8, UInt8), reported)
+    @test all(!supports(c, MatrixShape(ty, s.acc, s.M, s.N, s.K, s.scope))
+              for ty in unreported for s in shapes)
+    @test !supports(c, MatrixShape(Float16, Float32, 7, 7, 7, SubgroupScope()))
+    @test !supports(c, MatrixShape(ComplexF32, ComplexF32, 16, 16, 16, SubgroupScope()))
 
-        # ...and an operand type the device reports for NO shape must not match,
-        # however many shapes share its extents.
-        reported = Set(s.ab for s in shapes)
-        for ty in (Float16, Float32, Float64, Int8, UInt8)
-            ty in reported && continue
-            for s in shapes
-                @test !supports(c, MatrixShape(ty, s.acc, s.M, s.N, s.K, s.scope))
-            end
-        end
-
-        # Extents the device never reports must not match either.
-        @test !supports(c, MatrixShape(Float16, Float32, 7, 7, 7, SubgroupScope()))
-
-        # A type no cooperative matrix holds is not a shape.
-        @test !supports(c, MatrixShape(ComplexF32, ComplexF32, 16, 16, 16, SubgroupScope()))
-
-        # What the bug did to a kernel: `coopmat` and `tile` must name an
-        # fp16 -> fp32 instruction the table really has, since that is the one the
-        # GEMM kernels emit. An extent-only match let `coopmat` say yes where only
-        # the integer forms exist.
-        @test supports(c, MatrixShape(Float16, Float32, c.tile, c.tile, c.tile, SubgroupScope()))
-    end
+    # `tile` names a usable fp16 → fp32 instruction when the fast path is enabled.
+    tile = MatrixShape(Float16, Float32, c.tile, c.tile, c.tile, SubgroupScope())
+    @test supports(c, tile) == c.coopmat
 end

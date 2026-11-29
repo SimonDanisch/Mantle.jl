@@ -19,8 +19,7 @@ using LinearAlgebra
 include(joinpath(@__DIR__, "testbackend.jl"))
 
 @testset "norm 2-norm FTZ rescaling" begin
-    types = Mantle.supports_float64(TESTBACKEND) ? (Float32, ComplexF32, Float64, ComplexF64) :
-                                                   (Float32, ComplexF32)
+    types = testeltypes(Float32, ComplexF32, Float64, ComplexF64)
     for T in types
         R = real(T)
         for sz in [(2,), (2, 2, 2)]

@@ -295,10 +295,6 @@ end
 # backend. Standalone callers can pass an explicitly chosen device instead.
 if isdefined(Main,:MANTLE_TEST_BACKEND)
     let dev=Mantle.Device(Main.MANTLE_TEST_BACKEND)
-        if Mantle.buffer_head_ordered(dev)
-            test_recorded_buffer_sync(dev)
-        else
-            @test_skip Mantle.buffer_head_ordered(dev)
-        end
+        test_recorded_buffer_sync(dev)
     end
 end

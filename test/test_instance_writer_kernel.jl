@@ -61,7 +61,7 @@ end
     end
 end
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
     @testset "each batch instances its own geometry, told apart by mask" begin
         # Physics: a triangle in the grain's plane z = 0. Rendering: the same
         # triangle half a radius below. Object space, so both are scaled by the

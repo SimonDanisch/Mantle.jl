@@ -21,13 +21,14 @@ isdefined(@__MODULE__, :tlasprobe!) || include(joinpath(@__DIR__, "hwtlas_helper
     @inbounds positions[i] = Point3f(p[1] + dx, p[2], p[3])
 end
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "repeated instance refits" begin
     dev = Mantle.Device(TESTBACKEND)
     name = Mantle.devicename(dev)
     software = any(info -> info.kind === :cpu && info.name == name, Mantle.devices())
-    N, n_frames = software ? (10_000, 100) : (1_000_000, 1000)
+    measure_gpu = native_test_mode() && !software
+    N, n_frames = measure_gpu ? (1_000_000, 1000) : (10_000, 100)
     # A triangle of the grain's radius around its centre, in its plane z = 0.
     blas = Mantle.build_accel!(Mantle.batchqueue(dev)) do ctx
         Mantle.build_blas(ctx, [(-1f0, -1f0, 0f0), (1f0, -1f0, 0f0), (0f0, 1f0, 0f0)], UInt32[0, 1, 2])
@@ -75,7 +76,7 @@ if Mantle.supports_hwtlas(TESTBACKEND)
 
     avg_refit_ms = (sum(refit_times) / length(refit_times)) * 1000
     @info "Average refit time" avg_refit_ms
-    @test avg_refit_ms < 50.0 skip=software
+    measure_gpu && @test avg_refit_ms < 50.0
 
     # The last refit moved the grains: a ray onto where a few of them are now
     # hits them (physics records, mask 0x02), and one onto where they started
@@ -92,6 +93,4 @@ if Mantle.supports_hwtlas(TESTBACKEND)
     @test !any(tlastrace(then, tlas; mask = 0x02).hit)
 end
 
-else
-    @info "no hardware acceleration structures on this backend; skipping"
 end

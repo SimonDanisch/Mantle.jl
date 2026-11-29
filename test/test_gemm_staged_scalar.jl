@@ -115,7 +115,7 @@ end
         b32 = KA.allocate(back, Float32, K, N)
         @test Mantle.staged_gemm_ok(c32, a32, b32, M, N)
 
-        if Mantle.supports_float64(back)
+        if extended_test_precision()
             c64 = KA.allocate(back, Float64, M, N)
             a64 = KA.allocate(back, Float64, M, K)
             b64 = KA.allocate(back, Float64, K, N)

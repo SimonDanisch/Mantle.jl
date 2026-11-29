@@ -15,7 +15,6 @@ using KernelAbstractions: @kernel, @index, @Const
 using GeometryBasics: Point3f, Vec3f
 include(joinpath(@__DIR__, "testbackend.jl"))
 
-if Mantle.supports_hwtlas(TESTBACKEND) && Mantle.supports_procedural_traversal(TESTBACKEND)
 
 @kernel function centred_boxes!(boxes, @Const(c), r::Float32)
     i = @index(Global)
@@ -56,6 +55,8 @@ function counts(points, centres, r, accel)
     KA.synchronize(TESTBACKEND)
     return Array(n)
 end
+
+test_procedural(TESTBACKEND) do
 
 @testset "procedural boxes built and refit on the device" begin
     start = [Point3f(0, 0, 0), Point3f(5, 0, 0), Point3f(10, 0, 0)]

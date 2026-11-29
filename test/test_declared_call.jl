@@ -48,6 +48,15 @@ KernelAbstractions.@kernel function tracesum!(out, @Const(c), n::Int)
     end
 end
 
+@kernel function declared_mul_kernel!(C, @Const(A), @Const(B))
+    i, j = @index(Global, NTuple)
+    value = zero(eltype(C))
+    @inbounds for k in axes(A, 2)
+        value += A[i, k] * B[k, j]
+    end
+    @inbounds C[i, j] = value
+end
+
 @testset "a declared call — $(nameof(typeof(BE)))" begin
     dev = M.Device(BE)
     n = 8
@@ -87,35 +96,24 @@ end
     # The suggestion is per-argument, so it can be pasted rather than counted.
     @test occursin("2 arguments", msg)
 
-    g = M.Graph(dev)
-    # No ndrange: `mul!` decides its own launch, so there is nothing for Mantle
-    # to divide.
-    M.dispatch!(g, mul!, (C, A, B); name = "gemm")
-    # A dispatch reading what the call wrote. `Barriers` derives the wait from
-    # what each side touches; nothing here orders it by hand.
-    M.dispatch!(g, tracesum!, (tr, C, n), 1; name = "trace")
-
-    if !M.runscalls(dev)
-        # The refusal is the behaviour under test here, and it has to happen at
-        # COMPILE: `Plan` runs `Pipelines`, which is where a dispatch is turned
-        # into something runnable and therefore the first moment the answer is
-        # knowable. Failing later — at `record!`, or worse at `run!` — would
-        # mean a graph that declares a call looks fine until it is submitted.
-        err = try
-            M.Plan(g)
-            nothing
-        catch e
-            e
-        end
-        @test err isa ArgumentError
-        @test occursin("declared as a call", err.msg)
-        @test occursin("mul!", err.msg)
-        # And it names the alternative rather than only the problem.
-        @test occursin("coopmat_gemm!", err.msg)
-        return
+    function make_graph(declare)
+        g = M.Graph(dev)
+        declare(g)
+        M.dispatch!(g, tracesum!, (tr, C, n), 1; name = "trace")
+        return g
     end
-
-    pl = M.Plan(g)
+    can_call = M.runscalls(dev)
+    call = try
+        M.Plan(make_graph(g -> M.dispatch!(g, mul!, (C, A, B); name = "gemm")))
+    catch e
+        e isa ArgumentError || rethrow()
+        e
+    end
+    @test can_call ? call isa M.Plan :
+        call isa ArgumentError && all(word -> occursin(word, call.msg),
+                                       ("declared as a call", "mul!", "coopmat_gemm!"))
+    pl = can_call ? call : M.Plan(make_graph(g ->
+        M.dispatch!(g, declared_mul_kernel!, (C, A, B), (n, n); name = "gemm")))
     M.record!(pl)
     M.run!(pl)
     M.waitidle(dev)
@@ -137,7 +135,7 @@ end
     # …and on a backend that records, the second run really was a replay. The
     # host takes calls because it WALKS, which is the other way to say yes to
     # `runscalls`, so `recordsplans` is the question here and not the same one.
-    recordsplans(dev) && @test pl.recording !== nothing
+    @test !recordsplans(dev) || M.recorded(pl)
 
     M.free!(pl)
 end
@@ -168,10 +166,6 @@ end
 
 @testset "a call's operands follow the arena — $(nameof(typeof(BE)))" begin
     dev = M.Device(BE)
-    # A capability, not a backend: a device whose `run!` submits a command buffer
-    # it built cannot run a host call at all, and refuses at compile (above).
-    M.runscalls(dev) || return
-
     n = 8
     ah = Float32[i + j for i in 1:n, j in 1:n]
     bh = Float32[i - 2j for i in 1:n, j in 1:n]
@@ -184,7 +178,11 @@ end
     g = M.Graph(dev)
     # The product is a TRANSIENT, so it is placed in the arena and moves with it.
     prod = M.Transient.Buffer(g, Float32, n, n)
-    M.dispatch!(g, mul!, (prod, A, B); name = "gemm")
+    if M.runscalls(dev)
+        M.dispatch!(g, mul!, (prod, A, B); name = "gemm")
+    else
+        M.dispatch!(g, declared_mul_kernel!, (prod, A, B), (n, n); name = "gemm")
+    end
     M.dispatch!(g, tracesum!, (tr, prod, n), 1; name = "trace")
     small = M.record!(M.Plan(g))
     M.run!(small)

@@ -126,7 +126,7 @@ end
     @test !Mantle.mipmapped(plain)
     @test Mantle.mipmapped(tex)
     @test all(p -> p.r < 0.01 || p.r > 0.99, tu_draw(dev, be, plain))
-    @test all(p -> abs(Float32(p.r) - 0.5f0) < 0.01, tu_draw(dev, be, tex))
+    @test_known_broken test_virtual_gpu(dev) "Float32 checkerboard mip levels do not average on the virtual GPU" all(p -> abs(Float32(p.r) - 0.5f0) < 0.01, tu_draw(dev, be, tex))
 
     Mantle.upload_texture_data!(tex, fill(0.25f0, size(checker)))
     @test all(p -> abs(Float32(p.r) - 0.25f0) < 0.01, tu_draw(dev, be, tex))

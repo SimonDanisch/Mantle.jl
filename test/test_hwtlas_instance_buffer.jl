@@ -12,7 +12,7 @@ include(joinpath(@__DIR__, "testbackend.jl"))
 
 const Tri = Raycore.Triangle{UInt32}
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "instance_buffer returns the array a batch was pushed with" begin
     blas = Mantle.build_accel!(Mantle.batchqueue(Mantle.Device(TESTBACKEND))) do ctx
@@ -46,6 +46,4 @@ end
     @test_throws ArgumentError Raycore.instance_buffer(tlas, Raycore.TLASHandle(UInt32(99)))
 end
 
-else
-    @info "no hardware acceleration structures on this backend; skipping"
 end

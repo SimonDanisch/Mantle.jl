@@ -553,7 +553,8 @@ function Mantle.openrecording(d::MetalDevice, pl::Mantle.Plan,
     let why = norecordreason(pl)
         why === nothing || throw(ArgumentError("record!: " * why))
     end
-    MetalBindings.has_residency_set(residency(d)) || throw(ArgumentError(
+    (d.queue isa LegacyQueue && encodes(d.queue) ||
+     MetalBindings.has_residency_set(residency(d))) || throw(ArgumentError(
         "record!: this device has no residency sets, and every buffer a recorded " *
         "command reaches is reached by address — without one nothing it reads is " *
         "resident. Run the plan without recording it."))
@@ -582,10 +583,10 @@ function Mantle.openrecording(d::MetalDevice, pl::Mantle.Plan,
         "write, and only the first is given the reset that clears it — so a later " *
         "gated piece would replay stale counts. Keep the gated passes in its first " *
         "$(first(passes) - 1) passes."))
-    # `ray_tracing` always: in a buffer that did not declare it every traced ray
+    # Declare ray tracing on a capable device: in a buffer that did not declare it every traced ray
     # misses silently, and whether a kernel traces is not visible from the dispatch.
     desc = MetalBindings.indirect_command_buffer_descriptor(; max_kernel_buffers = max(nslots, 1),
-                                                            ray_tracing = true)
+                                                            ray_tracing = supports_hwtlas(d))
     # Shared because the host encodes the commands: API validation
     # (`MTL_DEBUG_LAYER=1`) refuses CPU access to a `Private` one. `max(.., 1)`
     # since a calls-only plan has no commands; `encode!` still bounds by `ncommands`.

@@ -151,8 +151,10 @@ const MetalAccelBuildContext = AccelBuildContext{<:Metal.BatchedCommandQueue,<:M
 # Nothing orders a build's own command buffer after the work open on `bq`, which may
 # write its inputs (core's instance records), so that is committed and waited for first.
 function Mantle.build_accel!(f, bq::Metal.BatchedCommandQueue)
+    dev = deviceof(bq)
+    require_hwtlas(dev)
     flush!(bq)
-    return f(AccelBuildContext(bq, deviceof(bq), Any[]))
+    return f(AccelBuildContext(bq, dev, Any[]))
 end
 
 """

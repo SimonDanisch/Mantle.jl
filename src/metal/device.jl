@@ -70,7 +70,10 @@ function LegacyQueue(dev::MTL.MTLDevice)
     bq = Metal.BatchedCommandQueue(mtl)
     pinpipeline!(bq)
     residency = MetalBindings.attach!(MetalBindings.Residency(dev), mtl)
-    return LegacyQueue(mtl, bq, UInt64(0), UInt64(0), encodesrecordings(dev), residency)
+    # A compute encoder can declare the resources explicitly on devices
+    # without residency sets. Replay through an ICB needs those sets.
+    encode = !MetalBindings.has_residency_set(residency) || encodesrecordings(dev)
+    return LegacyQueue(mtl, bq, UInt64(0), UInt64(0), encode, residency)
 end
 
 """
@@ -623,7 +626,9 @@ function encodecommands!(enc::MTL.MTLComputeCommandEncoder, rec, commands::UnitR
         for (buf, off, index) in c.table
             MTL.set_buffer!(enc, buf, off, index)
         end
-        if c.gridoff < 0
+        if c.slotoff >= 0
+            MetalBindings.dispatch_threadgroups!(enc, rec.argstore, c.slotoff, c.threads)
+        elseif c.gridoff < 0
             MTL.dispatchThreadgroups!(enc, c.groups, c.threads)
         else
             MetalBindings.dispatch_threadgroups!(enc, rec.gridbuf, rec.gridoff + 4 * c.gridoff,

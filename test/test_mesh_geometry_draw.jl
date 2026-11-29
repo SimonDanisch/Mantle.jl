@@ -129,8 +129,8 @@ mp_pipeline(f; threads = 1) = Mantle.MeshPipeline(;
 @testset "a portable MeshPipeline" begin
     dev = Mantle.Device(TESTBACKEND)
     if !Mantle.supports_mesh_pipeline(dev)
-        @info "no mesh pipeline on this backend; skipping"
-        @test_skip Mantle.supports_mesh_pipeline(dev)
+        @info "no mesh pipeline on this device"
+        @test Mantle.supports_mesh_pipeline(dev)
         return
     end
 
@@ -293,23 +293,24 @@ lg_seg_pipeline() = Mantle.GraphicsPipeline(;
 # A vertex body that cannot be handed its index.
 lg_noindex(points) = (position = Vec4f(0f0, 0f0, 0f0, 1f0), tint = 0f0)
 
-"""
-Record one draw of `p` through `pass!` — the path RayMakie's overlays take.
-
-`compile_draw` and `record_draw!` and nothing geometry-specific: a caller that
-has a geometry pipeline writes exactly this on every backend.
-"""
+"""Draw one geometry pipeline in a headless graph and read back its pixels."""
 function lg_draw(dev, p, args, count; n = 64, indices = nothing, instances = 1,
                  viewport = (0, 0, n, n))
-    fb = Mantle.Framebuffer(TESTBACKEND, n, n; depth = false, color_format = BGRA{N0f8})
-    target = Mantle.OffscreenTarget(fb)
-    compiled = Mantle.compile_draw(dev, p, (Mantle.target_format(target),), nothing,
-                                   args, args)
-    Mantle.pass!(dev, target; clear = (0f0, 0f0, 0f0, 1f0)) do pr
-        Mantle.viewport!(pr, viewport...)
-        Mantle.draw!(pr, compiled, args, count; indices, instances)
+    g = Mantle.Graph(dev)
+    img = Mantle.Transient.Image(g, BGRA{N0f8}, (n, n))
+    pixels = Mantle.Transient.Buffer(g, BGRA{N0f8}, n * n)
+    Mantle.render!(g, "geometry", img => Mantle.Clear((0f0, 0f0, 0f0, 1f0))) do pass
+        Mantle.draw!(pass, p, args, count; frag_args = args, indices, instances, viewport)
     end
-    return Mantle.readback_framebuffer(fb)
+    Mantle.copy!(g, "readback", pixels, img)
+    plan = Mantle.record!(Mantle.Plan(g))
+    try
+        Mantle.run!(plan)
+        Mantle.waitfor!(plan)
+        return reshape(Array(Mantle.storage(pixels)), n, n)
+    finally
+        Mantle.free!(plan)
+    end
 end
 
 """The pixels that are not the clear colour, and the block they occupy."""
@@ -329,7 +330,7 @@ end
     dev = Mantle.Device(TESTBACKEND)
     if !(Mantle.supports_geometry_stage(dev) || Mantle.supports_mesh_pipeline(dev))
         @info "no geometry stage and nothing to lower it onto; skipping"
-        @test_skip Mantle.supports_geometry_stage(dev)
+        @test Mantle.supports_geometry_stage(dev)
         return
     end
     # Lowered onto the mesh stage exactly when the device has no geometry stage.
@@ -422,37 +423,26 @@ end
         @test all(==(BGRA{N0f8}(0, 0, 0, 1)), blank)
     end
 
-    @testset "a lowered draw refuses what it cannot express" begin
-        # Only where the stage is lowered: a native geometry stage takes both.
-        if !lowered
-            @test_skip lowered
-        else
-            pts = Mantle.devicearray(TESTBACKEND, [Vec2f(0, 0)])
-            # Instancing would put the instance on the mesh grid's second axis,
-            # which needs a portable name for `instance_index()` inside a mesh
-            # stage. There is none, so this says so rather than drawing one
-            # instance and reporting success.
-            @test_throws ErrorException lg_draw(dev, lg_pipeline(lg_frag_tint), (pts,), 1;
-                                               instances = 2)
-            # A vertex body that cannot be handed its index names itself, rather
-            # than failing as a `MethodError` from inside a shader compilation.
-            p = Mantle.GraphicsPipeline(;
-                vertex = Mantle.VertexShader(lg_noindex; outputs = (tint = Float32,)),
-                geometry = Mantle.GeometryShader(lg_geometry;
-                                                outputs = (uv = NTuple{2,Float32},
-                                                           tint = Mantle.Flat{NTuple{4,Float32}}),
-                                                input = Mantle.PointList(),
-                                                output = Mantle.TriangleStrip(), max_vertices = 4),
-                fragment = Mantle.FragmentShader(lg_frag_tint),
-                topology = Mantle.PointList(), cull = Mantle.NoCull(), depth = Mantle.DepthOff())
-            err = try
-                lg_draw(dev, p, (pts,), 1)
+    @testset "geometry draw reports unsupported arguments" begin
+        pts = Mantle.devicearray(TESTBACKEND, [Vec2f(0, 0)])
+        p = lg_pipeline(lg_frag_tint)
+        function draw_or_error(p; instances = 1)
+            try
+                lg_draw(dev, p, (pts,), 1; instances)
             catch e
-                e
+                e isa ErrorException || rethrow()
+                sprint(showerror, e)
             end
-            @test err isa ErrorException
-            @test occursin("VertexIndex", err.msg)
         end
+        result = draw_or_error(p; instances = 2)
+        @test lowered ? result isa String && occursin("instance", result) : result isa Matrix
+
+        noindex = Mantle.GraphicsPipeline(;
+            vertex = Mantle.VertexShader(lg_noindex; outputs = (tint = Float32,)),
+            geometry = p.geometry, fragment = p.fragment,
+            topology = p.topology, cull = p.cull, depth = p.depth)
+        result = draw_or_error(noindex)
+        @test lowered ? result isa String && occursin("VertexIndex", result) : result isa Matrix
     end
 
     @testset "a negative viewport height flips what it draws" begin

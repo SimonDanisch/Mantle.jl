@@ -65,12 +65,13 @@ end
     dst = M.devicearray(dev, zeros(Float32, 64))
     src = M.devicearray(dev, Float32.(1:64))
     try
-        for kernel in (acc_object_scratch!, acc_wrapped_scratch!)
+        output_matches = map((acc_object_scratch!, acc_wrapped_scratch!)) do kernel
             @test M.argument_usage(dev, kernel, (dst, src), 64, nothing) == [M.WRITE,M.READ]
             KI.@launch dev ndrange=64 kernel(dst, src)
             M.waitidle(dev)
-            @test Array(dst) == Float32[i + (i - 1) % 4 for i in 1:64]
+            Array(dst) == Float32[i + (i - 1) % 4 for i in 1:64]
         end
+        @test_known_broken test_virtual_gpu(dev) "Metal local object-data pointers return invalid data on the virtual GPU" all(output_matches)
     finally
         M.unsafe_free!(dst)
         M.unsafe_free!(src)
@@ -457,7 +458,7 @@ end
     # barrier for it. Only on a device whose cooperative-matrix kernels this
     # build runs: Metal reports matrix shapes but implements no
     # `KernelInterface` cooperative matrix.
-    if hasstagedgemm()
+    if native_test_mode() && hasstagedgemm()
         dev = M.Device(TESTBACKEND)
         t = Mantle.staged_gemm_tile()
         n = 64

@@ -144,11 +144,12 @@ deviceview(::LavaDevice, a::DeviceArray{T,N}) where {T,N} =
 # region-address derivation. Image arenas have no addresses and never reach here.
 deviceaddress(::LavaDevice, mem::BufferBlock) = UInt64(mem.address)
 
-# A `Vector{T}` goes as it is; anything else is collected into one first.
+# A `Vector{T}` goes as it is; materialize packed and custom vectors as dense
+# storage so they reach the transfer overload as well.
 upload!(d::LavaDevice, a::DeviceArray{T}, first::Integer, data::Vector{T}) where {T} =
     (copyto!(deviceview(d, a), Int(first), data, 1, length(data)); a)
 upload!(d::LavaDevice, a::DeviceArray{T}, first::Integer, data::AbstractVector) where {T} =
-    upload!(d, a, first, collect(T, data))
+    upload!(d, a, first, Vector{T}(data))
 download(d::LavaDevice, a::DeviceArray) = Array(deviceview(d, a))
 devicecopy!(d::LavaDevice, dst::DeviceArray, src::DeviceArray,
                    n::Integer) =
