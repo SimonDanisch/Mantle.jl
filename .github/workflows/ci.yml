@@ -61,6 +61,9 @@ jobs:
             set -- xvfb-run -a
           fi
           "$@" julia --project=. --color=yes -e 'using Pkg; Pkg.instantiate(); Pkg.test(; julia_args = `--check-bounds=auto`)'
+      - name: Check Metal recording allocations
+        if: matrix.backend == 'metal'
+        run: julia --project=. --color=yes --check-bounds=auto test/metal/test_recording_memory_metal.jl
       - uses: actions/upload-artifact@v4
         if: ${{ always() && !cancelled() && matrix.julia == '1.13' }}
         with:

@@ -24,11 +24,15 @@ const MB = Mantle.MetalBindings
     @test r.members[UInt(pointer(buf))] != first
     # The first owner's removal arrives late.
     MB.forget_after_drain!(r, buf, first)
-    MB.forget_drained!(r)
+    MB.forget_drained!(r, MB.retirement_snapshot(r))
     @test haskey(r.members, UInt(pointer(buf)))
-    # A removal of the current membership ends it.
+    # A removal queued after the drain began is left for the next drain.
+    MB.forget_after_drain!(r, buf, first)
+    snapshot = MB.retirement_snapshot(r)
     MB.forget_after_drain!(r, buf, r.members[UInt(pointer(buf))])
-    MB.forget_drained!(r)
+    MB.forget_drained!(r, snapshot)
+    @test haskey(r.members, UInt(pointer(buf)))
+    MB.forget_drained!(r, MB.retirement_snapshot(r))
     @test !haskey(r.members, UInt(pointer(buf)))
     Metal.free(buf)
 end
@@ -45,12 +49,12 @@ end
     MB.resident!(r, buf, other)
     @test r.members[key] == gen
     finalize(other)
-    MB.forget_drained!(r)
+    MB.forget_drained!(r, MB.retirement_snapshot(r))
     @test haskey(r.members, key)
     # Collected, the owner queues the removal; the drain applies it.
     finalize(owner)
     @test haskey(r.members, key)
-    MB.forget_drained!(r)
+    MB.forget_drained!(r, MB.retirement_snapshot(r))
     @test !haskey(r.members, key)
     Metal.free(buf)
 end

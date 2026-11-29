@@ -56,7 +56,8 @@ include(joinpath(TEST_ROOT, "foreachbackend.jl"))
                      "test_hwtlas_memory_metal.jl", "test_mtl4_hostwait.jl",
                      "test_recorded_profile.jl", "test_recorded_inlines.jl",
                      "test_graphics_metal.jl", "test_indirect_metal.jl",
-                     "test_mtl4_metal.jl", "test_linalg_metal.jl", "test_residency_metal.jl")
+                     "test_mtl4_metal.jl", "test_linalg_metal.jl", "test_residency_metal.jl",
+                     "test_recording_memory_metal.jl")
             @testset "$file" begin
                 include(joinpath(TEST_ROOT, "metal", file))
             end

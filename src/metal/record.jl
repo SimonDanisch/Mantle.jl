@@ -9,16 +9,17 @@
 # segments of passes sharing a predicate. Plans with render or copy passes are
 # walked per run instead.
 
+recordbuffer(a::Metal.MtlArray) = a.data[].buffer
+
 """
-A plan's argument memory: one shared buffer the plan owns, in the device's residency
-set until the buffer is collected. Shared because `emitupdate!` writes `GPURef` values
-through the host pointer between runs. Returns `(buffer, gpuaddress, hostpointer)`.
+A plan's argument memory, owned by the same managed allocation as its indirect
+grid views. Shared because `emitupdate!` writes through the host pointer between runs.
 """
 function Mantle.argbytes(d::MetalDevice, nbytes::Int)
-    buf = MTL.MTLBuffer(d.dev, max(nbytes, 256); storage = Metal.SharedStorage)
-    MetalBindings.resident!(residency(d), buf)
+    store = residentarray(d, UInt8, (max(nbytes, 256),))
+    buf = recordbuffer(store)
     ptr = convert(Ptr{UInt8}, MTL.contents(buf))
-    return buf, UInt64(buf.gpuAddress), ptr
+    return store, UInt64(buf.gpuAddress), ptr
 end
 
 """
@@ -36,8 +37,11 @@ struct MetalIndirectSlot
     grid::Metal.MtlVector{UInt32}
 end
 
-Mantle.indirectslot(d::MetalDevice, store::MTL.MTLBuffer, off::Int) =
-    MetalIndirectSlot(store, off, deviceslice(d, UInt32, (3,), store, off))
+function Mantle.indirectslot(::MetalDevice, store::Metal.MtlVector{UInt8,Metal.SharedStorage},
+                             off::Int)
+    grid = Metal.MtlArray{UInt32,1,Metal.SharedStorage}(store.data, (3,); offset = off)
+    return MetalIndirectSlot(recordbuffer(store), off, grid)
+end
 
 Mantle.slotgrid(s::MetalIndirectSlot) = s.grid
 
@@ -71,18 +75,9 @@ command processor sees it from the next `execute`, not the one that wrote it, so
     return nothing
 end
 
-"""
-Retire a plan's outgoing argument memory (after a refit) without freeing it under
-a frame in flight. It is outside the pool, so it becomes a root of `dev`'s open
-batch and is released when that command buffer completes; collecting it takes it out
-of the residency set.
-"""
-function Mantle.retire!(::Pool, dev::MetalDevice, buf::MTL.MTLBuffer)
-    # `dev`'s batch, not `Metal.global_queue` or the process device: the root must
-    # be held by the command buffer that reads these bytes.
-    Metal.record_operation!(batchqueue(dev), buf)
-    return nothing
-end
+# Dropping the plan's reference leaves its recording and indirect views as owners.
+# The last owner releases the resident allocation through `residentarray`.
+Mantle.retire!(::Pool, ::MetalDevice, ::Metal.MtlVector{UInt8,Metal.SharedStorage}) = nothing
 
 """
 One argument of a recorded dispatch: binding slot `index` and `nbytes` at `offset`
@@ -395,7 +390,7 @@ mutable struct MetalRecorder
     slot::Int
     # The writers' and prepares' arguments, which the plan's argument memory does
     # not cover. Move patches reach them too (`pack_recorded!`).
-    aux::MTL.MTLBuffer
+    aux::Metal.MtlVector{UInt8,Metal.SharedStorage}
     auxptr::Ptr{UInt8}
     auxcursor::Int
     ranges::Metal.MtlVector{UInt32}
@@ -425,8 +420,8 @@ struct MetalRecording
     gridoff::Int
     grids::Metal.MtlVector{UInt32}
     templ::Metal.MtlVector{UInt32}
-    aux::MTL.MTLBuffer
-    argstore::MTL.MTLBuffer
+    aux::Metal.MtlVector{UInt8,Metal.SharedStorage}
+    argstore::Metal.MtlVector{UInt8,Metal.SharedStorage}
     writers::Vector{MetalWriter}
     # Empty unless the queue encodes (`MetalEncodedCommand`).
     encoded::Vector{MetalEncodedCommand}
@@ -474,8 +469,8 @@ function argmanaged(pl::Mantle.Plan)
     return c.records
 end
 
-# The recording's Objective-C objects die with it, and leave the device's residency
-# set when collected (`MetalBindings.Residency`); the argument memory is the plan's.
+# The recording owns managed allocations. The residency set holds the backing
+# buffers until submitted work has finished.
 Mantle.release!(::MetalRecording) = nothing
 
 """
@@ -594,20 +589,17 @@ function Mantle.openrecording(d::MetalDevice, pl::Mantle.Plan,
                                                 storage = MTL.MTLResourceStorageModeShared)
     # One 256-byte slot per argument: the range reset takes three, each range
     # writer its slots, the prepares `prepbytes`. Sized once.
-    aux = MTL.MTLBuffer(d.dev, max(256 * (4 + RANGE_WRITER_SLOTS * nwriters) + prepbytes, 256);
-                        storage = Metal.SharedStorage)
-    # Resident for the recording's life: on MTL4 nothing else makes the indirect
-    # command buffer resident, and reading an unmapped one faults the queue.
-    MetalBindings.resident!(residency(d), (icb, aux))
-    ranges = hostzero!(Metal.MtlVector{UInt32,Metal.SharedStorage}(undef, max(2 * nwriters, 2)))
+    aux = residentarray(d, UInt8, (256 * (4 + RANGE_WRITER_SLOTS * nwriters) + prepbytes,))
+    MetalBindings.resident!(residency(d), icb)
+    ranges = hostzero!(residentarray(d, UInt32, (max(2 * nwriters, 2),)))
     # Three words per command covers every dispatch being gated. One element on a
     # replaying queue, where nothing reads them; kept so the type stays concrete.
     ngrid = encodes(d.queue) && nwriters > 0 ? 3 * ncommands : 1
-    grids = hostzero!(Metal.MtlVector{UInt32,Metal.SharedStorage}(undef, ngrid))
-    templ = hostzero!(Metal.MtlVector{UInt32,Metal.SharedStorage}(undef, ngrid))
+    grids = hostzero!(residentarray(d, UInt32, (ngrid,)))
+    templ = hostzero!(residentarray(d, UInt32, (ngrid,)))
     return MetalRecorder(d, pl, icb, ncommands, 0, false, MetalEncodedCommand[],
                          MetalSegment[], Pair{Int,Any}[], 1, nothing, -1,
-                         aux, convert(Ptr{UInt8}, MTL.contents(aux)), 0,
+                         aux, convert(Ptr{UInt8}, MTL.contents(recordbuffer(aux))), 0,
                          ranges, grids, templ, zeros(UInt32, ngrid), 0, 0,
                          MetalWriter[], nwriters)
 end
@@ -678,7 +670,7 @@ function Mantle.emitdispatch!(e::MetalRecorder, d::MetalRecordedDispatch,
     am = e.plan.args::Mantle.ArgMemory
     pack_recorded!(Mantle.PatchSite(e.plan, am, am.ptr), d.args, (d.state, d.kernel.f, d.adapted...))
     slotoff = d.indirect == 0 ? -1 : writeslot!(e, am, d)
-    encode!(e, d.kernel.pipeline, d.args, am.store,
+    encode!(e, d.kernel.pipeline, d.args, recordbuffer(am.store),
             MTL.MTLSize(d.groups), MTL.MTLSize(d.nthreads); slotoff)
     return nothing
 end
@@ -778,7 +770,7 @@ function Mantle.emitkernel!(e::MetalRecorder, f, args...; ndrange, workgroup_siz
 end
 
 """The recording's auxiliary memory as a pack's destination."""
-auxsite(e::MetalRecorder) = Mantle.PatchSite(e.plan, e.aux, e.auxptr)
+auxsite(e::MetalRecorder) = Mantle.PatchSite(e.plan, recordbuffer(e.aux), e.auxptr)
 
 """
     auxcommand!(e, f, adapted, name; groups = 1, threads = 1, pack = true) -> (kernel, args, state)
@@ -793,11 +785,11 @@ function auxcommand!(e::MetalRecorder, f, adapted::Tuple, name::String;
     state = recorded_state(e.dev, kernel)
     args, nbytes = recorded_args(e.dev, (state, f, adapted...), e.auxcursor)
     e.auxcursor += Mantle.argalign(nbytes)
-    e.auxcursor <= Int(e.aux.length) || error(
-        "record!: the recording's auxiliary memory holds $(Int(e.aux.length)) bytes and " *
+    e.auxcursor <= length(e.aux) || error(
+        "record!: the recording's auxiliary memory holds $(length(e.aux)) bytes and " *
         "its writers and prepares need $(e.auxcursor); `recordbounds` sized it short.")
     pack && pack_recorded!(auxsite(e), args, (state, f, adapted...))
-    encode!(e, kernel.pipeline, args, e.aux, MTL.MTLSize(groups), MTL.MTLSize(threads))
+    encode!(e, kernel.pipeline, args, recordbuffer(e.aux), MTL.MTLSize(groups), MTL.MTLSize(threads))
     return kernel, args, state
 end
 
@@ -1066,8 +1058,8 @@ function ensureresident!(d::MetalDevice, rec::MetalRecording)
         p.blockgen[]
     end
     # The plan's and the recording's own buffers, outside the pool.
-    push!(rec.resources, rec.argstore)
-    push!(rec.resources, rec.aux)
+    push!(rec.resources, recordbuffer(rec.argstore))
+    push!(rec.resources, recordbuffer(rec.aux))
     push!(rec.resources, rec.rangebuf)
     push!(rec.resources, rec.gridbuf)
     push!(rec.resources, rec.templ.data[].buffer)
