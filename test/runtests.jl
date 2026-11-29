@@ -425,7 +425,7 @@ foreachbackend(joinpath(@__DIR__, "test_gemv.jl"))
 # driver it threw from the first line of its testset rather than being skipped.
 foreachbackend(joinpath(@__DIR__, "test_gemv_splitk.jl"))
 foreachbackend(joinpath(@__DIR__, "test_launch_plan_key.jl"))
-foreachbackend(joinpath(@__DIR__, "test_workgroup_zero_init.jl"))
+foreachbackend(joinpath(@__DIR__, "test_workgroup_sort.jl"))
 foreachbackend(joinpath(@__DIR__, "test_select_width_mismatch.jl"))
 foreachbackend(joinpath(@__DIR__, "test_shared_memory_stress.jl"))
 foreachbackend(joinpath(@__DIR__, "test_struct_alignment_systematic.jl"))

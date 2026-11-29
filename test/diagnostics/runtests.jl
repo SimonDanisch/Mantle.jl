@@ -47,7 +47,8 @@ include(joinpath(TEST_ROOT, "foreachbackend.jl"))
         include(joinpath(TEST_ROOT, "vulkan", "test_compile_kernels_at_once.jl"))
         check_compile_kernels_at_once(dev)
         for file in ("test_readonly_args.jl", "test_pipeline_cache_merge.jl",
-                     "test_pipeline_resource_summary.jl", "test_resource_walk_device.jl")
+                     "test_pipeline_resource_summary.jl", "test_resource_walk_device.jl",
+                     "test_workgroup_zero_init.jl")
             foreachbackend(joinpath(TEST_ROOT, "vulkan", file))
         end
     elseif availablebackends() == [:metal]
