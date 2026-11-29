@@ -42,12 +42,7 @@ end
 test_virtual_gpu(device) = false
 test_gpu_logging(device) = true
 test_indirect_residency(device) = true
-test_float32_filtering(device) = true
 
-if isdefined(Mantle, :MetalDevice)
-    test_virtual_gpu(device::Mantle.MetalDevice) = Mantle.MTL.is_virtual(device.dev)
-    test_gpu_logging(device::Mantle.MetalDevice) = !test_virtual_gpu(device)
-    test_indirect_residency(device::Mantle.MetalDevice) =
-        Mantle.MetalBindings.has_residency_set(Mantle.residency(device))
-    test_float32_filtering(device::Mantle.MetalDevice) = device.dev.supports32BitFloatFiltering
+if :metal in Mantle.availablebackends()
+    include(joinpath(@__DIR__, "metal", "capabilities.jl"))
 end

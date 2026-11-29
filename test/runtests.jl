@@ -42,6 +42,7 @@ if TEST_LAVAPIPE || TEST_METAL
         @test Mantle.supports_graphics(dev)
         @test Mantle.supports_mesh_pipeline(dev)
         @test !Mantle.supports_procedural_traversal(dev) || Mantle.supports_hwtlas(dev)
+        @test !TEST_LAVAPIPE || Mantle.supports_procedural_traversal(dev)
         @test Mantle.supportspredicate(dev)
         @test get(ENV, "MANTLE_TEST_WINDOWS", "1") != "0"
     end

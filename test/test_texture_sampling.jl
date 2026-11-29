@@ -123,13 +123,10 @@ end
         # exists in the texture, so anything between the two came from the
         # texture unit.
         data = Float32[0f0 1f0]'          # 2 wide, 1 tall — data[x, y]
-        if !test_float32_filtering(dev)
-            data = map(v -> RGBA{N0f8}(v, v, v, 1), data)
-        end
         near = tex_draw(dev, data; n = 16, filter = :nearest)
         lin  = tex_draw(dev, data; n = 16, filter = :linear)
         @test all(v -> v < 0.01 || v > 0.99, near)
-        @test any(v -> 0.2 < v < 0.8, lin)
+        @test_known_broken test_virtual_gpu(dev) "Float32 linear sampling returns nearest texels on the virtual GPU" any(v -> 0.2 < v < 0.8, lin)
         # …and the ends still read as the texels themselves.
         @test lin[1, 8] < 0.1 && lin[end, 8] > 0.9
     end
