@@ -47,7 +47,7 @@ function check_batches(tlas, batches)
     return r
 end
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "a batch's instances share its triangles, and the next batch starts past them" begin
     offs_a = [(Float32(2i), 0f0, 0f0) for i in 1:8]
@@ -81,7 +81,9 @@ end
     check_batches(tlas, [(TWO_TRIS, offs_b)])
 end
 
-else
+end
+test_capability("unsupported BLAS construction", !Mantle.supports_hwtlas(TESTBACKEND),
+                "device without hardware ray tracing") do
     @testset "build_blas_aabb errors loudly without hardware acceleration structures" begin
         # Saying so beats a driver-level fault. This used to be checked by
         # switching a Vulkan context's ray-query flag off by hand.

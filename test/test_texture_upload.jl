@@ -18,7 +18,7 @@
 
 using Test, Mantle
 using Mantle: Vec2f, Vec4f
-using ColorTypes: BGRA
+using ColorTypes: BGRA, RGBA
 using ColorTypes.FixedPointNumbers: N0f8
 
 const TU_N = 16
@@ -120,7 +120,8 @@ end
     dev = Mantle.todevice(be)
     # At eight texels per output pixel, nearest level-0 sampling aliases the
     # checkerboard; its mip chain must converge to the mean instead.
-    checker = [isodd(x + y) ? 1f0 : 0f0 for x in 1:128, y in 1:128]
+    texel(v) = test_float32_filtering(dev) ? v : RGBA{N0f8}(v, v, v, 1)
+    checker = [texel(isodd(x + y) ? 1f0 : 0f0) for x in 1:128, y in 1:128]
     plain = Mantle.Texture2D(be, checker)
     tex = Mantle.Texture2D(be, checker; mipmap = true)
     @test !Mantle.mipmapped(plain)
@@ -128,15 +129,15 @@ end
     @test all(p -> p.r < 0.01 || p.r > 0.99, tu_draw(dev, be, plain))
     @test all(p -> abs(Float32(p.r) - 0.5f0) < 0.01, tu_draw(dev, be, tex))
 
-    Mantle.upload_texture_data!(tex, fill(0.25f0, size(checker)))
+    Mantle.upload_texture_data!(tex, fill(texel(0.25f0), size(checker)))
     @test all(p -> abs(Float32(p.r) - 0.25f0) < 0.01, tu_draw(dev, be, tex))
-    Mantle.upload_texture_data!(tex, Mantle.devicearray(be, fill(0.75f0, size(checker))))
+    Mantle.upload_texture_data!(tex, Mantle.devicearray(be, fill(texel(0.75f0), size(checker))))
     @test all(p -> abs(Float32(p.r) - 0.75f0) < 0.01, tu_draw(dev, be, tex))
 
     # Non-square, odd extents and a one-texel texture cover the ends of the
     # chain, where dimensions must bottom out at one independently.
     for dims in ((127, 65), (128, 1), (1, 1))
-        t = Mantle.Texture2D(be, fill(0.4f0, dims); mipmap = true)
+        t = Mantle.Texture2D(be, fill(texel(0.4f0), dims); mipmap = true)
         @test Mantle.mipmapped(t) == (maximum(dims) > 1)
         @test all(p -> abs(Float32(p.r) - 0.4f0) < 0.01, tu_draw(dev, be, t))
     end

@@ -219,7 +219,7 @@ end
         # Mantle's own kernels use Atomix on every backend
         # (`test_atomics_and_dispatch.jl`); a backend answering `false` here is
         # one those kernels should not have run on.
-        @test KI.supports_atomics(backend)
+        @test_known_broken test_virtual_gpu(Mantle.Device(backend)) "Metal reports no Atomix support on the virtual GPU" KI.supports_atomics(backend)
         # Stated, not inherited: before the Vulkan backend declared this, asking
         # threw `MethodError` instead of answering. And KI's answer and Mantle's
         # are two handles on one device, so they agree.

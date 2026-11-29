@@ -18,13 +18,14 @@ using GeometryBasics: Point3f, Vec3f
 include(joinpath(@__DIR__, "testbackend.jl"))
 isdefined(@__MODULE__, :tlasprobe!) || include(joinpath(@__DIR__, "hwtlas_helpers.jl"))
 
-if Mantle.supports_hwtlas(TESTBACKEND)
 
 const INDICES = UInt32[0, 1, 2]
 at_z(z) = [(0.0f0, 0.0f0, z), (1.0f0, 0.0f0, z), (0.0f0, 1.0f0, z)]
 buildblas(verts; allow_update) = Mantle.build_accel!(Mantle.batchqueue(Mantle.Device(TESTBACKEND))) do ctx
     Mantle.build_blas(ctx, verts, INDICES; allow_update)
 end
+
+test_hwtlas(TESTBACKEND) do
 
 @testset "BLAS refit moves the acceleration structure" begin
     blas = buildblas(at_z(0.0f0); allow_update = true)
@@ -59,6 +60,4 @@ end
     @test_throws ArgumentError Raycore.refit!(dyn_blas, vcat(verts, verts))
 end
 
-else
-    @info "no hardware acceleration structures on this backend; skipping"
 end

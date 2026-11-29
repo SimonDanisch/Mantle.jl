@@ -24,3 +24,7 @@ end
 # launches without allocating, and finding a kernel compiled in an earlier process. Their
 # tests are marked broken on Metal until those land, and then report an unexpected pass.
 metalperfpending() = nameof(typeof(Mantle.Device(TESTBACKEND))) === :MetalDevice
+
+isdefined(Main, :test_capability) || Base.include(Main, joinpath(@__DIR__, "test_capabilities.jl"))
+using Main: test_capability, test_hwtlas, test_procedural, @test_known_broken,
+            test_virtual_gpu, test_gpu_logging, test_indirect_residency, test_float32_filtering

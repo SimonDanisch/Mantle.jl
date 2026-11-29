@@ -135,14 +135,31 @@ end
 # because it presents through Vulkan or Metal, and it left the hint set: the next
 # OpenGL window anything in the process opened had no context to make current.
 # RayMakie's comparison against GLMakie failed that way, with NO_WINDOW_CONTEXT.
-@testset "a Mantle window leaves GLFW's hints as it found them" begin
+function hidden_glfw_context()
+    # Hidden windows also work on XWayland.
+    return GLFW.Window(; name = "gl", resolution = (16, 16), visible = false, focus = false)
+end
+
+@testset "a Mantle window resets GLFW's hints" begin
+    # Probe before Mantle opens a window, so a failure afterwards still means
+    # Mantle changed the outcome.
+    gl = try
+        hidden_glfw_context()
+    catch err
+        (err isa GLFW.GLFWError && err.code == GLFW.FORMAT_UNAVAILABLE &&
+            test_virtual_gpu(Mantle.Device(TESTBACKEND))) || rethrow()
+        nothing
+    end
+    gl === nothing || GLFW.DestroyWindow(gl)
     w = Mantle.Window(TESTBACKEND, 64, 64; title = "hints")
     close(w)
-    # Hidden: a visible window can hang on XWayland (see `runtests.jl`).
-    gl = GLFW.Window(; name = "gl", resolution = (16, 16), visible = false, focus = false)
-    try
-        @test GLFW.GetCurrentContext().handle == gl.handle
-    finally
-        GLFW.DestroyWindow(gl)
+    test_capability("a later window can create an OpenGL context", gl !== nothing,
+                    "GLFW OpenGL pixel format") do
+        gl = hidden_glfw_context()
+        try
+            @test GLFW.GetCurrentContext().handle == gl.handle
+        finally
+            GLFW.DestroyWindow(gl)
+        end
     end
 end

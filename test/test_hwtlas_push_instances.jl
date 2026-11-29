@@ -10,7 +10,7 @@ using GeometryBasics: Point3f, Vec3f, Mat4f
 include(joinpath(@__DIR__, "testbackend.jl"))
 isdefined(@__MODULE__, :tlasprobe!) || include(joinpath(@__DIR__, "hwtlas_helpers.jl"))
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "push!(hwtlas, blas, records) -- registration" begin
     # One triangle around the origin of its instance, in the plane z = 0.
@@ -44,6 +44,4 @@ if Mantle.supports_hwtlas(TESTBACKEND)
     @test_throws ArgumentError push!(tlas, blas, records; n = total + 1)
 end
 
-else
-    @info "no hardware acceleration structures on this backend; skipping"
 end

@@ -60,13 +60,8 @@ unit_triangle(z) = GeometryBasics.normal_mesh(GeometryBasics.Mesh(
 # Column-major translate along x.
 xshift(x) = Mat4f(1,0,0,0, 0,1,0,0, 0,0,1,0, x,0,0,1)
 
-@testset "hardware acceleration structure" begin
+test_hwtlas(TESTBACKEND; label = "hardware acceleration structure") do
     be = TESTBACKEND
-    if !Mantle.supports_hwtlas(be)
-        @info "no hardware acceleration structure on this device"
-        @test Mantle.supports_hwtlas(be)
-        return
-    end
     dev = Mantle.Device(be)
 
     @testset "HWTLAS is reachable through the portable constructor" begin

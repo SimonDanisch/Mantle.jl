@@ -97,10 +97,9 @@ end
 @testset "boundary reflection handles union type aliases" begin
     @test !backendonlyvalue(Union{Vector{T},Matrix{T}} where T)
     @test !backendonlyvalue(Union{Mantle.DeviceArray{T,1},Mantle.DeviceArray{T,2}} where T)
-    for name in (:LavaArray,:MetalDevice)
-        isdefined(Mantle,name) || continue
-        type = getglobal(Mantle,name)
-        @test backendonlyvalue(Union{Vector{Float32},type})
+    @test all(filter(name -> isdefined(Mantle, name), (:LavaArray, :MetalDevice))) do name
+        type = getglobal(Mantle, name)
+        backendonlyvalue(Union{Vector{Float32}, type})
     end
 end
 

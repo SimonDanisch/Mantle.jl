@@ -111,12 +111,8 @@ end
         Mantle.run!(pl)
         @test all(==(1024f0), Array(a))
     end
-    if timed
-        @test !any(isnan, pl.passcost)
-        @test length(pl.recording.parts) == 10
-    else
-        @test !(pl.recording isa Mantle.RecordingParts)
-    end
+    @test !timed || !any(isnan, pl.passcost)
+    @test timed ? length(pl.recording.parts) == 10 : !(pl.recording isa Mantle.RecordingParts)
     Mantle.free!(pl)
 
     # Runs back to back, with nothing read between them: the first run measures
@@ -128,7 +124,7 @@ end
     fill!(a, 1f0)
     Mantle.run!(pl)
     Mantle.run!(pl)
-    timed && @test !any(isnan, pl.passcost)
+    @test !timed || !any(isnan, pl.passcost)
     @test !(pl.recording isa Mantle.RecordingParts)
     @test !pl.stamped
     @test all(==(1024f0 * 1024f0), Array(a))

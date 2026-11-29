@@ -127,10 +127,8 @@ end
         # rest of `shfl_down` unspecified (not zero, not clamped), which is
         # exactly the trap a scan written on it has to mask for — so assert
         # nothing there.
-        for (i, l) in enumerate(hlane)
-            l >= 1     && @test gotu[i] == Float32(l - 1)
-            l <= S - 2 && @test gotd[i] == Float32(l + 1)
-        end
+        @test all(i -> gotu[i] == Float32(hlane[i] - 1), findall(>=(1), hlane))
+        @test all(i -> gotd[i] == Float32(hlane[i] + 1), findall(<=(S - 2), hlane))
     end
 
     @testset "rotate wraps where shfl_down would fall off" begin

@@ -130,7 +130,7 @@ function snapshot_state()
      pool_blocks = length(blocks))
 end
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "HW HWTLAS — correctness under mutation" begin
     N = 8
@@ -487,6 +487,4 @@ end
     @test Raycore.wait_for_gpu!(hwtlas) === hwtlas
 end
 
-else
-    @info "no hardware acceleration structures on this device; skipping" file = basename(@__FILE__)
 end

@@ -25,7 +25,7 @@ downonto(offsets) = TLASProbe(TESTBACKEND,
     [Point3f(o[1] + 0.25f0, o[2] + 0.25f0, o[3] + 1f0) for o in offsets],
     fill(Vec3f(0, 0, -1), length(offsets)))
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "delete!(hwtlas, batch_handle) removes the batch" begin
     n = 4
@@ -96,6 +96,4 @@ end
     @test Raycore.n_instances(tlas) == 0
 end
 
-else
-    @info "no hardware acceleration structures on this device; skipping" file = basename(@__FILE__)
 end

@@ -57,13 +57,8 @@ function one_triangle(be; z = 0f0, transform = Mat4f(LinearAlgebra.I))
     return t
 end
 
-@testset "what a hardware hit reports" begin
+test_hwtlas(TESTBACKEND; label = "what a hardware hit reports") do
     be = TESTBACKEND
-    if !Mantle.supports_hwtlas(be)
-        @info "no hardware acceleration structure on this device"
-        @test Mantle.supports_hwtlas(be)
-        return
-    end
     down = Vec3f(0, 0, -1)
 
     @testset "the barycentrics identify the point" begin

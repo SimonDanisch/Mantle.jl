@@ -74,27 +74,12 @@ jobs:
     needs: test
     if: ${{ always() && !cancelled() }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: mantle-tests-*
       - name: Compare the Mantle assertions on Julia 1.13
-        run: |
-          export LC_ALL=C
-          test -s mantle-tests-vulkan/suite.tsv
-          test -s mantle-tests-metal/suite.tsv
-          sort mantle-tests-vulkan/*.tsv > vulkan.tsv
-          sort mantle-tests-metal/*.tsv > metal.tsv
-          if grep -v '^ran[[:space:]]' vulkan.tsv metal.tsv; then
-            echo "::error::The shared suite has skipped or broken assertions."
-            exit 1
-          fi
-          comm -23 vulkan.tsv metal.tsv > missing-on-metal.tsv
-          comm -13 vulkan.tsv metal.tsv > extra-on-metal.tsv
-          wc -l missing-on-metal.tsv extra-on-metal.tsv
-          if [ -s missing-on-metal.tsv ] || [ -s extra-on-metal.tsv ]; then
-            echo "::error::Metal and Lavapipe ran different tests. See the test-parity report."
-            exit 1
-          fi
+        run: python3 test/compare_ci_inventories.py
       - uses: actions/upload-artifact@v4
         if: ${{ always() && !cancelled() }}
         with:
@@ -102,6 +87,7 @@ jobs:
           path: |
             missing-on-metal.tsv
             extra-on-metal.tsv
+            capability-report.md
 
   docs:
     name: Docs

@@ -27,7 +27,7 @@ using Raycore, Mantle, Adapt, KernelAbstractions
 include(joinpath(@__DIR__, "testbackend.jl"))
 isdefined(@__MODULE__, :tlasprobe!) || include(joinpath(@__DIR__, "hwtlas_helpers.jl"))
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "a kernel tracing an HWTLAS launches, and its plan records and runs" begin
     dev = Mantle.Device(TESTBACKEND)
@@ -67,6 +67,4 @@ if Mantle.supports_hwtlas(TESTBACKEND)
     Mantle.free!(pl)
 end
 
-else
-    @info "no hardware acceleration structures on this device; skipping" file = basename(@__FILE__)
 end

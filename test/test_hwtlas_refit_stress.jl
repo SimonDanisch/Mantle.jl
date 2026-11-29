@@ -21,7 +21,7 @@ isdefined(@__MODULE__, :tlasprobe!) || include(joinpath(@__DIR__, "hwtlas_helper
     @inbounds positions[i] = Point3f(p[1] + dx, p[2], p[3])
 end
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "repeated instance refits" begin
     dev = Mantle.Device(TESTBACKEND)
@@ -93,6 +93,4 @@ if Mantle.supports_hwtlas(TESTBACKEND)
     @test !any(tlastrace(then, tlas; mask = 0x02).hit)
 end
 
-else
-    @info "no hardware acceleration structures on this backend; skipping"
 end

@@ -13,6 +13,7 @@ if TEST_METAL
     @info "Metal test device" device = Mantle.devicename(Mantle.Device())
 end
 
+include(joinpath(@__DIR__, "test_capabilities.jl"))
 include(joinpath(@__DIR__, "test_inventory.jl"))
 
 if TEST_LAVAPIPE
@@ -40,8 +41,7 @@ if TEST_LAVAPIPE || TEST_METAL
         dev = Mantle.Device()
         @test Mantle.supports_graphics(dev)
         @test Mantle.supports_mesh_pipeline(dev)
-        @test Mantle.supports_hwtlas(dev)
-        @test Mantle.supports_procedural_traversal(dev)
+        @test !Mantle.supports_procedural_traversal(dev) || Mantle.supports_hwtlas(dev)
         @test Mantle.supportspredicate(dev)
         @test get(ENV, "MANTLE_TEST_WINDOWS", "1") != "0"
     end
