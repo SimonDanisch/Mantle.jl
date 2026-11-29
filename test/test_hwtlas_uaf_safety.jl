@@ -3,7 +3,7 @@ using Raycore, Mantle, Adapt
 include(joinpath(@__DIR__, "testbackend.jl"))
 isdefined(@__MODULE__, :tlasprobe!) || include(joinpath(@__DIR__, "hwtlas_helpers.jl"))
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "HWTLAS — UAF safety without CPU fence" begin
     hwtlas = Mantle.HWTLAS{Raycore.Triangle{UInt32}}(TESTBACKEND)
@@ -39,6 +39,4 @@ if Mantle.supports_hwtlas(TESTBACKEND)
     @test r2.id[1] == UInt32(2)
 end
 
-else
-    @info "no hardware acceleration structures on this device; skipping" file = basename(@__FILE__)
 end

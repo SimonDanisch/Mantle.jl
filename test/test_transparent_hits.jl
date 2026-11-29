@@ -23,7 +23,7 @@ include(joinpath(@__DIR__, "testbackend.jl"))
     @inbounds closest[i] = Raycore.closest_hit_record(accel, r, 0xff)
 end
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "transparent_hits: the same on Raycore.TLAS and HWTLAS" begin
     be = TESTBACKEND

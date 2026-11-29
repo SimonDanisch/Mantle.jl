@@ -23,7 +23,7 @@
 # result (~1e-7) and fp16 output rounding (~3e-4) so this pins behaviour rather
 # than a measurement of one machine.
 
-using Test, Mantle, KernelAbstractions, LinearAlgebra, Random
+using Test, Mantle, KernelAbstractions, Random
 include(joinpath(@__DIR__, "testbackend.jl"))
 
 const KA = KernelAbstractions
@@ -31,6 +31,8 @@ const KA = KernelAbstractions
 @testset "split-K GEMV" begin
     back = TESTBACKEND
     Random.seed!(20260911)
+    # Exercise Mantle’s split-K implementation on every device. Metal.jl owns
+    # mul! on MtlArray and may choose an independent library implementation.
 
     # A `ComplexF32` has no `Float32`, so through the split kernels every complex
     # matrix-vector product with a long enough reduction came back wrong: all
@@ -43,7 +45,8 @@ const KA = KernelAbstractions
         A = KA.allocate(back, T, M, K); copyto!(A, Ah)
         x = KA.allocate(back, T, K); copyto!(x, xh)
         y = KA.allocate(back, T, M); fill!(y, T(NaN))
-        mul!(y, A, x); KA.synchronize(back)
+        Mantle.gemmlaunch!(y, A, x, M, 1, K, one(T), zero(T))
+        KA.synchronize(back)
         want = Ah * xh
         @test maximum(abs, Array(y) .- want) / maximum(abs, want) < 10 * eps(real(T)) * sqrt(K)
     end
@@ -63,18 +66,21 @@ const KA = KernelAbstractions
 
         @testset "$(M)x$(K)" begin
             C32 = KA.allocate(back, Float32, M, 1); fill!(C32, 0f0)
-            mul!(C32, W, x, 1f0, 0f0); KA.synchronize(back)
+            Mantle.gemmlaunch!(C32, W, x, M, 1, K, 1f0, 0f0)
+            KA.synchronize(back)
             @test maximum(abs, Float64.(Array(C32)) .- want) / scale < 1e-5
 
             # An fp16 destination must still reduce in fp32 and round once.
             C16 = KA.allocate(back, Float16, M, 1); fill!(C16, Float16(0))
-            mul!(C16, W, x, 1f0, 0f0); KA.synchronize(back)
+            Mantle.gemmlaunch!(C16, W, x, M, 1, K, 1f0, 0f0)
+            KA.synchronize(back)
             @test maximum(abs, Float64.(Array(C16)) .- want) / scale < 1e-3
 
             # alpha/beta belong to the reduction pass, not the partials: a
             # partial sum scaled by alpha and then added S times is alpha*S.
             C2 = KA.allocate(back, Float32, M, 1); fill!(C2, 1f0)
-            mul!(C2, W, x, 2f0, 3f0); KA.synchronize(back)
+            Mantle.gemmlaunch!(C2, W, x, M, 1, K, 2f0, 3f0)
+            KA.synchronize(back)
             want2 = 2 .* want .+ 3
             @test maximum(abs, Float64.(Array(C2)) .- want2) / maximum(abs, want2) < 1e-5
         end

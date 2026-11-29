@@ -23,7 +23,7 @@ include(joinpath(@__DIR__, "testbackend.jl"))
 # the timing bound is what a caller would notice.
 # ===============================================================================
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "HWTLAS — sync! CPU time is bounded on idle queue" begin
     hwtlas = Mantle.HWTLAS{Raycore.Triangle{UInt32}}(TESTBACKEND)
@@ -50,6 +50,4 @@ if Mantle.supports_hwtlas(TESTBACKEND)
     @test t_sync < 0.5
 end
 
-else
-    @info "no hardware acceleration structures on this device; skipping" file = basename(@__FILE__)
 end

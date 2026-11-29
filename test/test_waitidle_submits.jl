@@ -46,6 +46,13 @@ end
 """What the plan's last run signals — 0 before it has run."""
 lasttoken(pl) = Mantle.argtoken(pl.args)
 
+@testset "waiting for work that was never submitted fails" begin
+    dev = Mantle.Device(TESTBACKEND)
+    token = Mantle.fence(dev)
+    @test_throws ArgumentError Mantle.waitfor!(dev, token + 1000)
+    @test Mantle.waitfor!(dev, token) === nothing
+end
+
 @testset "waitidle hands the open batch over first" begin
     dev = Mantle.Device(TESTBACKEND)
     n = 64

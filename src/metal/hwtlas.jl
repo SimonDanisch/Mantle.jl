@@ -88,7 +88,10 @@ end
 @inline committed_barycentrics(m::MetalIntersection) = m.r.barycentric
 @inline query_end!(::MetalIntersection) = nothing
 
-blastype(::MetalDevice) = MetalBLAS
+function blastype(d::MetalDevice)
+    require_hwtlas(d)
+    return MetalBLAS
+end
 
 nativerecords(d::MetalDevice, n::Integer) = devicearray(d, MetalInstanceDescriptor, Int(n))
 
@@ -111,6 +114,13 @@ Adapt.adapt_structure(to::Metal.Adaptor, accel::AdaptedAccel) = adaptaccel(to, a
                             mask, UInt32(0), index, id)
 
 # AABB geometry: the query offers each box to the payload's `procedural_candidate`.
-supports_procedural_traversal(::MetalDevice) = true
-# Every Apple-silicon GPU builds and traverses `MTLAccelerationStructure`s.
-supports_hwtlas(::MetalDevice) = true
+supports_procedural_traversal(d::MetalDevice) = supports_hwtlas(d)
+# The virtual Metal driver lacks the acceleration-resource serialization its
+# own instance builder needs. It aborts the process when asked to build a TLAS.
+supports_hwtlas(d::MetalDevice) = !MTL.is_virtual(d.dev) && d.dev.supportsRaytracing
+
+function require_hwtlas(d::MetalDevice)
+    supports_hwtlas(d) || throw(ArgumentError(
+        "Metal device $(devicename(d)) cannot build acceleration structures for ray traversal"))
+    return nothing
+end

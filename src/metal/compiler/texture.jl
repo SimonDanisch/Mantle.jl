@@ -110,7 +110,6 @@ function lower_texture_bindings!(@nospecialize(job::CompilerJob), mod::LLVM.Modu
     offset = leading_offset(length(params), nmarkers)
     textures = LLVM.Value[params[i + offset] for i in eachindex(kinds) if kinds[i] == 1]
     samplers = LLVM.Value[params[i + offset] for i in eachindex(kinds) if kinds[i] == 2]
-    name_texture_pointees!(mod, entry, kinds, offset)
     drop_alias_scopes!(mod)
 
     for (name, bound, what) in ((TEXTURE_PLACEHOLDER, textures, "texture"),
@@ -211,30 +210,37 @@ function air_named_struct(mod::LLVM.Module, name::String)
 end
 
 """
-    name_texture_pointees!(mod, entry, kinds, offset)
+    name_texture_pointees!(mod, entry, stage)
 
 Say what each texture and sampler parameter POINTS AT, so the AIR downgrader can
 reconstruct the typed pointer the driver reads.
 
-A `byref(%struct._texture_2d_t)` attribute, for the reasons the header measures: it
-is the one channel the downgrader reads, and unlike a zero-offset `getelementptr` it
-survives the InstCombine that `stage_cleanup!` and `lower_air!` each end in.
+Use the texture and sampler tags in the final stage signature. Attach the
+AIR-specific attributes after GPUCompiler verifies the portable LLVM IR.
 """
 function name_texture_pointees!(mod::LLVM.Module, entry::LLVM.Function,
-                                kinds::Vector{Int}, offset::Int)
-    tex = samp = nothing
-    for (i, k) in enumerate(kinds)
-        k == 0 && continue
-        if k == 1
-            tex === nothing && (tex = air_named_struct(mod, "struct._texture_2d_t"))
-            T = tex
-        else
-            samp === nothing && (samp = air_named_struct(mod, "struct._sampler_t"))
-            T = samp
+                                stage::Symbol)
+    tagged = false
+    for node in mod.metadata[stage_metadata_key(stage)].operands
+        node.operands[1] == Metadata(entry) || continue
+        for (i, info) in enumerate(node.operands[3].operands)
+            tag = info.operands[2]
+            tag isa MDString || continue
+            kind = convert(String, tag)
+            name = if kind == "air.texture"
+                "struct._texture_2d_t"
+            elseif kind == "air.sampler"
+                "struct._sampler_t"
+            else
+                continue
+            end
+            T = air_named_struct(mod, name)
+            push!(entry.parameter_attributes[i], TypeAttribute(:byref, T))
+            tagged = true
         end
-        push!(entry.parameter_attributes[i + offset], TypeAttribute(:byref, T))
+        break
     end
-    strip_debuginfo_for_byref!(mod)
+    tagged && strip_debuginfo_for_byref!(mod)
     return nothing
 end
 

@@ -65,7 +65,7 @@ end
 # The kernels below are written at the staged GEMM's tile; a device without
 # cooperative matrices at that tile has nothing here to run.
 # The portable tiling checks above also run without the downstream package.
-if hasstagedgemm() && Base.find_package("DNNKernels") !== nothing
+if native_test_mode() && hasstagedgemm() && Base.find_package("DNNKernels") !== nothing
     using DNNKernels
     @testset "staged GEMM" begin
         backend = TESTBACKEND

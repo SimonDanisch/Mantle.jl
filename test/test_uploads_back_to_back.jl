@@ -17,6 +17,7 @@ portable submission count exists.
 """
 
 using Test, Mantle, KernelAbstractions
+using StaticArrays: SVector
 include(joinpath(@__DIR__, "testbackend.jl"))
 const KA = KernelAbstractions
 
@@ -79,4 +80,36 @@ end
     end
     @test Array(bx) == x
     @test Array(by) == y
+end
+
+@testset "host uploads preserve layout, bits and view bounds" begin
+    dev = Mantle.Device(TESTBACKEND)
+    dense = reshape(Float32.(1:6), 2, 3)
+    sources = (fill(9f0), Float32[], dense, view(Float32.(1:12), 2:2:12),
+               PermutedDimsArray(dense, (2, 1)), reshape(UInt8.(1:6), 3, 2),
+               Float16.(dense), ComplexF32.(dense),
+               reinterpret(Float32, UInt32[0, 0x80000000, 0x7fc01234, 0x7f800000]),
+               BitArray([true, false, true]), SVector(7f0, 8f0))
+    for source in sources
+        dst = Mantle.Buffer(dev, eltype(source), size(source))
+        try
+            Mantle.update!(dst, vec(source))
+            got = Array(dst)
+            @test size(got) == size(source)
+            @test reinterpret(UInt8, vec(got)) == reinterpret(UInt8, vec(collect(source)))
+        finally
+            Mantle.free!(dst)
+        end
+    end
+
+    original = UInt32[101, 102, 103, 104, 105]
+    dst = Mantle.devicearray(dev, original)
+    src = Mantle.devicearray(dev, UInt32[10, 20, 30, 40, 50])
+    destview, srcview = view(dst, 2:4), view(src, 2:4)
+    for (doff, soff, count) in ((0, 1, 1), (4, 1, 1), (1, 0, 1), (1, 4, 1), (1, 1, 4))
+        @test_throws BoundsError copyto!(destview, doff, srcview, soff, count)
+    end
+    @test Array(dst) == original
+    copyto!(destview, 2, srcview, 1, 2)
+    @test Array(dst) == UInt32[101, 102, 20, 30, 105]
 end

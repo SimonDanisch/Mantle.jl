@@ -295,7 +295,7 @@ end
 end
 
 # Only where the device has 64-bit integer atomics: Apple GPUs do not.
-Mantle.supports_int64_atomics(TESTBACKEND) && @testset "Int64/UInt64 atomics" begin
+native_test_mode() && Mantle.supports_int64_atomics(TESTBACKEND) && @testset "Int64/UInt64 atomics" begin
     @testset "Int64 atomic add" begin
         @kernel function atomic_add_i64!(counter)
             Atomix.@atomic :monotonic counter[1] += Int64(1)

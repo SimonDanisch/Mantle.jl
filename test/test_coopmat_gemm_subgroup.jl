@@ -46,18 +46,14 @@ end
 # operands with an fp32 destination is the shipped route onto `coopmat_gemm!`,
 # whose kernels are written at the staged GEMM's tile.
 @testset "coopmat GEMM is correct at the pinned width" begin
-    if !hasstagedgemm()
-        @info "no cooperative matrices at the staged GEMM's tile on this device; skipping"
-    else
-        M = N = K = 128
-        A = Mantle.devicearray(TESTBACKEND, Float16.(randn(Float32, M, K) .* 0.1f0))
-        B = Mantle.devicearray(TESTBACKEND, Float16.(randn(Float32, K, N) .* 0.1f0))
-        C = Mantle.devicearray(TESTBACKEND, zeros(Float32, M, N))
-        ref = Float32.(Array(A)) * Float32.(Array(B))
-        LinearAlgebra.mul!(C, A, B)
-        KA.synchronize(TESTBACKEND)
-        got = Array(C)
-        @test maximum(abs, got) > 1e-3                       # it wrote something
-        @test maximum(abs, got .- ref) / maximum(abs, ref) < 5e-3
-    end
+    M = N = K = 128
+    A = Mantle.devicearray(TESTBACKEND, Float16.(randn(Float32, M, K) .* 0.1f0))
+    B = Mantle.devicearray(TESTBACKEND, Float16.(randn(Float32, K, N) .* 0.1f0))
+    C = Mantle.devicearray(TESTBACKEND, zeros(Float32, M, N))
+    ref = Float32.(Array(A)) * Float32.(Array(B))
+    LinearAlgebra.mul!(C, A, B)
+    KA.synchronize(TESTBACKEND)
+    got = Array(C)
+    @test maximum(abs, got) > 1e-3                       # it wrote something
+    @test maximum(abs, got .- ref) / maximum(abs, ref) < 5e-3
 end

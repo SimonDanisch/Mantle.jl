@@ -2,7 +2,7 @@ name: Mantle
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, sd/lava-refactor]
   push:
     branches: [main]
   workflow_dispatch:
@@ -15,17 +15,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lavapipe:
-    name: Lavapipe tests (Julia ${{ matrix.julia }})
-    runs-on: ubuntu-24.04
+  test:
+    name: ${{ matrix.name }} (Julia ${{ matrix.julia }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        julia: ['1.12', '1.13', '1.14']
+        include:
+          - { julia: '1.12', name: Lavapipe tests, backend: vulkan, os: ubuntu-24.04 }
+          - { julia: '1.13', name: Lavapipe tests, backend: vulkan, os: ubuntu-24.04 }
+          - { julia: '1.14', name: Lavapipe tests, backend: vulkan, os: ubuntu-24.04 }
+          - { julia: '1.13', name: Metal tests, backend: metal, os: macos-26 }
     steps:
       - uses: actions/checkout@v4
       - name: Install Vulkan loader and virtual display
+        if: matrix.backend == 'vulkan'
         run: |
           sudo apt-get update
           sudo apt-get install -y libvulkan1 vulkan-validationlayers xauth xvfb
@@ -45,9 +50,44 @@ jobs:
           EOF
       - name: Run Mantle tests
         env:
-          MANTLE_TEST_LAVAPIPE: 'true'
+          MANTLE_TEST_LAVAPIPE: ${{ matrix.backend == 'vulkan' && 'true' || 'false' }}
+          MANTLE_TEST_METAL: ${{ matrix.backend == 'metal' && 'true' || 'false' }}
           JULIA_NUM_THREADS: '4'
-        run: xvfb-run -a julia --project=. --color=yes -e 'using Pkg; Pkg.instantiate(); Pkg.test(; julia_args = `--check-bounds=auto`)'
+          JULIA_TEST_RECORD_PASSES: ${{ matrix.julia == '1.13' && 'true' || 'false' }}
+          MANTLE_TEST_INVENTORY: ${{ matrix.julia == '1.13' && format('{0}/mantle-tests', runner.temp) || '' }}
+        run: |
+          set --
+          if [ "$MANTLE_TEST_LAVAPIPE" = true ]; then
+            set -- xvfb-run -a
+          fi
+          "$@" julia --project=. --color=yes -e 'using Pkg; Pkg.instantiate(); Pkg.test(; julia_args = `--check-bounds=auto`)'
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() && matrix.julia == '1.13' }}
+        with:
+          name: mantle-tests-${{ matrix.backend }}
+          path: ${{ runner.temp }}/mantle-tests/*.tsv
+          if-no-files-found: error
+
+  test-parity:
+    name: Metal and Lavapipe test parity
+    runs-on: ubuntu-24.04
+    needs: test
+    if: ${{ always() && !cancelled() }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mantle-tests-*
+      - name: Compare the Mantle assertions on Julia 1.13
+        run: python3 test/compare_ci_inventories.py
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() }}
+        with:
+          name: test-parity
+          path: |
+            missing-on-metal.tsv
+            extra-on-metal.tsv
+            capability-report.md
 
   docs:
     name: Docs

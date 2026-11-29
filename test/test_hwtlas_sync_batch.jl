@@ -11,7 +11,7 @@ isdefined(@__MODULE__, :tlasprobe!) || include(joinpath(@__DIR__, "hwtlas_helper
 
 const Tri = Raycore.Triangle{UInt32}
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 unit_blas() = Mantle.build_accel!(Mantle.batchqueue(Mantle.Device(TESTBACKEND))) do ctx
     Mantle.build_blas(ctx, [(-0.4f0, -0.4f0, 0f0), (0.4f0, -0.4f0, 0f0), (0f0, 0.4f0, 0f0)],
@@ -71,6 +71,4 @@ end
     @test r.id == UInt32[1:4; 101:106]
 end
 
-else
-    @info "no hardware acceleration structures on this backend; skipping"
 end

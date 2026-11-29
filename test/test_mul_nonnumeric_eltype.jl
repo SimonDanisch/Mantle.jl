@@ -33,8 +33,7 @@ Base.:(*)(x::Pair2, y::Number) = Pair2(x.a * y, x.b * y)
 Base.:(*)(x::Number, y::Pair2) = Pair2(x * y.a, x * y.b)
 
 @testset "mul! with a non-numeric element type" begin
-    @testset "$T" for T in (Mantle.supports_float64(TESTBACKEND) ? (Float16, Float32, Float64) :
-                                                                   (Float16, Float32))
+    @testset "$T" for T in testeltypes(Float16, Float32, Float64)
         n = 4
         A = [Pair2(T(i), T(2i)) for i in 1:n, _ in 1:n]
         B = T.(reshape(1:n^2, n, n))

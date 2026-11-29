@@ -6,7 +6,7 @@ include(joinpath(@__DIR__, "testbackend.jl"))
 
 const TestTri = Raycore.Triangle{UInt32}
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 @testset "incremental TLAS mutations" begin
     t = Mantle.HWTLAS{TestTri}(TESTBACKEND)
     mesh = GeometryBasics.Mesh(Point3f[(0,0,0), (1,0,0), (0,1,0)],

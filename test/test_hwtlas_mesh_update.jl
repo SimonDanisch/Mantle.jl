@@ -70,7 +70,7 @@ end
 
 # ------------------------------------------------------------------------------
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "HW HWTLAS — mesh update correctness under size oscillation" begin
     hwtlas = Mantle.HWTLAS{Tri}(TESTBACKEND)
@@ -254,6 +254,4 @@ end
     end
 end
 
-else
-    @info "no hardware acceleration structures on this device; skipping" file = basename(@__FILE__)
 end

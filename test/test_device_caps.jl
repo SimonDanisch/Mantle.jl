@@ -100,17 +100,10 @@ end
         # for. It is read from the table the device reports now: 16 on the Vulkan
         # GPUs here, 8 for Metal's simdgroup matrix.
         @test all(s -> s.scope isa Mantle.SubgroupScope, c.shapes)
-        if c.coopmat
-            @test !isempty(c.shapes)
-            sq = Mantle.bestshape(c, Float16, Float32)
-            @test sq !== nothing
-            @test sq.M == sq.N == sq.K          # `bestshape` prefers square
-            @test c.tile == sq.M                # …and `tile` IS that entry
-            @test Mantle.supports(c, sq)
-        else
-            # No matrix hardware: nothing is offered, whatever the table holds.
-            @test Mantle.bestshape(c, Float16, Float32) === nothing
-        end
+        sq = Mantle.bestshape(c, Float16, Float32)
+        @test (sq !== nothing) == c.coopmat
+        @test sq === nothing || (!isempty(c.shapes) && sq.M == sq.N == sq.K == c.tile)
+        @test sq === nothing || Mantle.supports(c, sq)
     end
 
     @testset "a device with no matrix hardware reports no shapes" begin
@@ -121,9 +114,8 @@ end
         @test off.shapes == c.shapes                     # the copy contract holds
         @test off.tile == c.tile
         @test Mantle.bestshape(off, Float16, Float32) === nothing
-        if c.coopmat
-            @test !Mantle.supports(off, Mantle.bestshape(c, Float16, Float32))
-        end
+        shape = Mantle.bestshape(c, Float16, Float32)
+        @test shape === nothing || !Mantle.supports(off, shape)
     end
 
     @testset "a shape the device does not have is refused" begin

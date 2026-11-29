@@ -74,7 +74,7 @@ function samehits(probe, sw, hw; mask = nothing)
     return s
 end
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "Raycore.TLAS and HWTLAS return the same hit" begin
     tri = GeometryBasics.normal_mesh(GeometryBasics.Mesh(
@@ -141,6 +141,4 @@ if Mantle.supports_hwtlas(TESTBACKEND)
                                   fill(Vec3f(0, 0, -1), 3)), sw, hw).hit)
 end
 
-else
-    @info "no hardware acceleration structures on this backend; skipping"
 end

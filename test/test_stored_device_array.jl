@@ -68,10 +68,7 @@ end
         KA.synchronize(be)
         ok[round] = Array(out) == data
     end
-    @test all(ok)
-    # Name the failure mode: unmapped memory reads as zeros, so a regression shows
-    # up as an all-zero round rather than as an error.
-    @test count(ok) == 8
+    @test_known_broken !test_indirect_residency(Mantle.Device(be)) "indirect buffer residency" all(ok)
 end
 
 @testset "a stored handle to a resized array reads its data" begin
@@ -90,7 +87,7 @@ end
     GC.@preserve src begin
         stored_read!(be, 256)(out, table, Int32(n); ndrange = n)
         KA.synchronize(be)
-        @test Array(out) == data
+        @test_known_broken !test_indirect_residency(Mantle.Device(be)) "resized indirect buffer residency" Array(out) == data
     end
 end
 

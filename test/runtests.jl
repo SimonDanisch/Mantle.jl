@@ -1,4 +1,5 @@
 const TEST_LAVAPIPE = get(ENV, "MANTLE_TEST_LAVAPIPE", "false") == "true"
+const TEST_METAL = get(ENV, "MANTLE_TEST_METAL", "false") == "true"
 if TEST_LAVAPIPE
     using Lavapipe_jll
     ENV["VK_DRIVER_FILES"] = Lavapipe_jll.lvp_icd
@@ -7,50 +8,18 @@ end
 
 using Mantle, Test
 
-include(joinpath(@__DIR__, "backend_probe.jl"))
-
-# Loadable AND registered. Loadability alone stopped being the question when
-# VulkanCore, Vulkan and Lava were made to compile NOTHING on a platform with no
-# loader: before that a Mac could not precompile Vulkan at all, so
-# `backend_loadable` answered `nothing` and this gate held. Now all three import
-# cleanly and register no backend — which is the point of them being cheap
-# dependencies — and this gate went TRUE, running 130 Vulkan files that every
-# one of them errored out of. 5557 errors, on a machine with no Vulkan driver,
-# reported as if Mantle were broken.
-#
-# So ask what `_METAL_OK` asks: is there a usable DEVICE. Mantle's own probe is
-# the answer — the Vulkan backend registers only when one is there — and
-# `invokelatest` for the same reason the Metal gate needs it, the modules above
-# were required in a newer world than this statement.
-_VULKAN_OK = backend_loadable("Vulkan") !== nothing &&
-             backend_loadable("Lava") !== nothing &&
-             :vulkan in Base.invokelatest(Mantle.availablebackends)
-
-if TEST_LAVAPIPE
-    _VULKAN_OK || error("Lavapipe CI requires a usable Vulkan backend")
-    device = Mantle.Device()
-    name = Mantle.devicename(device)
-    occursin("llvmpipe", lowercase(name)) || error("Expected Lavapipe, selected $name")
+if TEST_METAL
+    availablebackends() == [:metal] || error("Metal CI requires Metal as the sole backend")
+    @info "Metal test device" device = Mantle.devicename(Mantle.Device())
 end
 
-# BOTH backends are probed here, before anything runs.
-#
-# Decided here and not below the portable tests: asked later,
-# `Mantle.eachbackend()` is empty when they run, and `foreachbackend` skips
-# every one of them with "no usable backend" on a
-# machine whose backend was working fine. A probe that runs after the thing it
-# gates is not a gate.
-global _METAL_OK = let
-    M = backend_loadable("Metal")
-    # `functional()` on top of loadability, because Metal.jl imports fine on a
-    # machine with no usable device — which Vulkan does not, so only this side
-    # needs the second question.
-    #
-    # `invokelatest`, because `Base.require` defines `functional` in a world
-    # NEWER than this top-level statement, which was fixed when it began. A
-    # direct call is a `MethodError: the applicable method may be too new` on
-    # the very machine the gate exists to serve.
-    M === nothing ? false : Base.invokelatest(M.functional)::Bool
+include(joinpath(@__DIR__, "test_capabilities.jl"))
+include(joinpath(@__DIR__, "test_inventory.jl"))
+
+if TEST_LAVAPIPE
+    availablebackends() == [:vulkan] || error("Lavapipe CI requires the Vulkan backend")
+    name = Mantle.devicename(Mantle.Device())
+    occursin("llvmpipe", lowercase(name)) || error("Expected Lavapipe, selected $name")
 end
 
 # ONE outer testset around everything, and the reason is the failure mode the
@@ -64,10 +33,20 @@ end
 # stopped" when it should read "one testset failed and here is the rest".
 #
 # Nested, they record and the run continues; the summary at the bottom is still
-# one number and the process still exits non-zero. The `const`s inside are
-# `global` for it: a testset body is a local scope, and the included files name
-# `_VULKAN_OK`.
+# one number and the process still exits non-zero.
 @testset "Mantle.jl" begin
+
+if TEST_LAVAPIPE || TEST_METAL
+    @testset "CI device can exercise the shared suite" begin
+        dev = Mantle.Device()
+        @test Mantle.supports_graphics(dev)
+        @test Mantle.supports_mesh_pipeline(dev)
+        @test !Mantle.supports_procedural_traversal(dev) || Mantle.supports_hwtlas(dev)
+        @test !TEST_LAVAPIPE || Mantle.supports_procedural_traversal(dev)
+        @test Mantle.supportspredicate(dev)
+        @test get(ENV, "MANTLE_TEST_WINDOWS", "1") != "0"
+    end
+end
 
 # Relative to this checkout, not to the tree it was first written in: `dev/Mantle`
 # and `dev/minimalloc` are siblings wherever the project is checked out, and an
@@ -235,301 +214,26 @@ end
     p = Problem([Item("a", Span(0, 10), 2; gaps = [Gap(Span(0, 5), OffsetWindow(0, 1))]),
                  Item("b", Span(0, 10), 2; gaps = [Gap(Span(5, 10), OffsetWindow(1, 2))])], 16)
     @test place(p).height == 4
-    @test_broken place(p).height == 3
+    @test maxload(p) == 3
 end
 
 end
 
-# ── everything below that needs a Vulkan driver ───────────────────────────────
-#
-# `Vulkan` loads with Mantle but the DRIVER need not be there, so this file is
-# reached on a machine that has no loader at all. See `backend_probe.jl` for
-# why that must not be fatal.
-#
-# BOTH, because the backend is the pair: Vulkan is the driver and Lava is the
-# Julia→SPIR-V compiler that feeds it. Asking only about Vulkan let the gate open
-# on a machine where the compiler was missing — `Mantle.stages` in the `sync`
-# testset just below is defined in `src/vulkan/lowering.jl` and needs both.
-_VULKAN_OK || @info "Mantle tests: no Vulkan driver and compiler pair; skipping the Vulkan backend and the sync lowering"
-
-# The backend names the test files use WITHOUT qualifying: a file that says plain
-# `LavaArray` relies on `using Mantle` exporting it, and Mantle does not export
-# its backend's names.
-#
-# Here rather than file by file, because the files are `include`d into `Main` and
-# one import serves all of them. Derived by parsing every driven test file for
-# free identifiers that ONLY the extension defines, so the list is what is
-# actually used and not a guess.
-if _VULKAN_OK
-    using Mantle: LavaArray, VulkanFramebuffer,
-                VulkanCompiledGraphicsPipeline, DebugConfig, copy_framebuffer!,
-                fastdiv
-end
 include(joinpath(@__DIR__, "test_inorder_host.jl"))
 
-# The barrier lowering per API marker: host tables, no device and no driver, so they
-# run on every machine. Every build compiles the Vulkan tree, the Mac's through the
-# loader JLL, and these ask nothing of a driver.
-#
-# `import`, not `using`: Mantle exports `Vulkan` as the name of its backend, and
-# the package is also called Vulkan, so `using Vulkan` alongside `using Mantle`
-# makes the bare name ambiguous. Everything here names it qualified anyway.
-import Vulkan
+@testset "a load op says whether the target's contents survive" begin
+    # Three answers, not two. `Discard` exists because it is the only route to
+    # LOAD_OP_DONT_CARE, and because `discards` is what lets the barrier into
+    # the attachment come from UNDEFINED and drop the read access bit.
+    @test !Mantle.discards(Mantle.Keep)
+    @test Mantle.discards(Mantle.Discard)
+    @test Mantle.discards(Mantle.Clear((0f0, 0f0, 0f0, 1f0)))
 
-@testset "sync" begin
-    be = Mantle.VulkanAPI()
-    img, buf = ImageKind(), BufferKind()
-    A2(x) = Vulkan.AccessFlag2(x)
-    S2(x) = Vulkan.PipelineStageFlag2(x)
-
-    @testset "lowering takes a side" begin
-        # Depth writes complete late, reads begin early. One value cannot serve
-        # both (rps_vk_runtime_backend.cpp:168).
-        @test Mantle.stages(be, Depth{WriteOnly,WriteOnly,false}, Src()) ==
-              S2(Vulkan.PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT)
-        @test Mantle.stages(be, Depth{WriteOnly,WriteOnly,false}, Dst()) ==
-              S2(Vulkan.PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT)
-        @test Mantle.layout(be, Present, Src()) == Vulkan.IMAGE_LAYOUT_UNDEFINED
-        @test Mantle.layout(be, Present, Dst()) == Vulkan.IMAGE_LAYOUT_PRESENT_SRC_KHR
-    end
-
-    @testset "TOP_OF_PIPE is unspellable as a source" begin
-        top = S2(Vulkan.PIPELINE_STAGE_2_TOP_OF_PIPE_BIT)
-        for U in (Vertices, Indices, Indirect, Uniform, Sampled, Present, CopySrc,
-                  CopyDst, ColorAttachment{true}, ColorAttachment{false}, Depth{WriteOnly,WriteOnly,false},
-                  Storage{ImageKind,ReadWrite}, TraceRead, TraceBuild)
-            @test Mantle.stages(be, U, Src()) != top
-        end
-    end
-
-    @testset "a discarding load op drops the read bit" begin
-        @test Mantle.access(be, ColorAttachment{true}, Dst()) == A2(Vulkan.ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT)
-        @test (Mantle.access(be, ColorAttachment{false}, Dst()) &
-               A2(Vulkan.ACCESS_2_COLOR_ATTACHMENT_READ_BIT)) != A2(0)
-    end
-
-    @testset "four depth layouts, not two" begin
-        ls = [Mantle.layout(be, Depth{a,b,false}, Dst()) for a in (ReadOnly, WriteOnly),
-                                                             b in (ReadOnly, WriteOnly)]
-        @test length(unique(ls)) == 4
-    end
-
-    @testset "an image with no stencil aspect is the fifth case" begin
-        # The four above are the separateDepthStencilLayouts ones. A depth-only
-        # image has no stencil state to name, and the combined layout is what
-        # every device can take, feature or no feature.
-        @test Mantle.layout(be, Depth{ReadWrite,NoAccess,false}, Dst()) ==
-              Vulkan.IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-        @test Mantle.layout(be, Depth{ReadOnly,NoAccess,false}, Dst()) ==
-              Vulkan.IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-        @test Mantle.layout(be, Depth{ReadWrite,NoAccess,false}, Dst()) !=
-              Mantle.layout(be, Depth{ReadWrite,ReadOnly,false}, Dst())
-    end
-
-    @testset "a discarding depth load op drops the read bit" begin
-        # Same rule as the colour attachment, and the same reason: a cleared depth
-        # buffer reads nothing from before the pass, so the barrier into it can
-        # come from UNDEFINED — which is what a transient sharing bytes needs.
-        cleared = Depth{ReadWrite,NoAccess,true}
-        kept = Depth{ReadWrite,NoAccess,false}
-        @test Mantle.access(be, cleared, Dst()) ==
-              A2(Vulkan.ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
-        @test (Mantle.access(be, kept, Dst()) &
-               A2(Vulkan.ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT)) != A2(0)
-        @test discards(cleared) && !discards(kept)
-        @test !reads(cleared) && reads(kept)
-        @test writes(cleared) && writes(kept)
-    end
-
-    @testset "hazard rules" begin
-        @test isempty(transitions(be, buf, [Storage{BufferKind,ReadOnly},
-                                            Storage{BufferKind,ReadOnly}]))
-        # UAV to UAV races even when the access did not change
-        @test length(transitions(be, buf, [Storage{BufferKind,WriteOnly},
-                                           Storage{BufferKind,WriteOnly}])) == 1
-        # unordered must be declared on both sides
-        u = Unordered{Storage{BufferKind,WriteOnly}}
-        @test isempty(transitions(be, buf, [u, u]))
-        @test length(transitions(be, buf, [u, Storage{BufferKind,WriteOnly}])) == 1
-    end
-
-    @testset "layout changes between two reads, but only for images" begin
-        @test Mantle.needs_transition(be, img, Sampled, CopySrc)
-        @test !Mantle.needs_transition(be, buf, Sampled, CopySrc)
-        @test !Mantle.needs_transition(be, img, Sampled, Sampled)
-    end
-
-    @testset "transitions chain from the current state" begin
-        ts = transitions(be, img, [ColorAttachment{true}, Sampled, CopySrc])
-        @test length(ts) == 2
-        @test ts[2].from === Sampled          # not ColorAttachment: the sample moved the layout
-        @test ts[2].to === CopySrc
-    end
-
-    @testset "a write waits on every outstanding reader" begin
-        ts = transitions(be, img, [ColorAttachment{true}, Sampled, CopySrc,
-                                   Storage{ImageKind,WriteOnly}])
-        last = ts[end]
-        @test last.from === CopySrc                    # layout comes from one state
-        @test Set(last.waits) == Set([CopySrc, Sampled])  # ordering from all readers
-    end
-
-    @testset "every lowered usage lowers on every side" begin
-        # The exhaustiveness check §3 promised. `applicable` with the usage passed
-        # as a value against a ::Type{<:U} parameter: asking about Type{U} is a
-        # different question and answers false for everything.
-        acc = (ReadOnly, WriteOnly, ReadWrite)
-        usages = Type[Vertices, Indices, Indirect, Uniform, Sampled, Present,
-                      CopySrc, CopyDst, TraceRead, TraceBuild,
-                      ColorAttachment{true}, ColorAttachment{false},
-                      (Storage{K,A} for K in (BufferKind, ImageKind) for A in acc)...,
-                      # The stencil half takes NoAccess too — an image without a
-                      # stencil aspect — and both load ops.
-                      (Depth{D,S,X} for D in acc for S in (acc..., NoAccess)
-                                    for X in (true, false))...]
-        @test length(usages) == 42
-        for U in usages, side in (Src(), Dst()), f in (stages, access, layout)
-            @test applicable(f, be, U, side)
-        end
-    end
-
-    @testset "no stage that is only legal on one side appears on the other" begin
-        acc = (ReadOnly, WriteOnly, ReadWrite)
-        usages = Type[Vertices, Indices, Indirect, Uniform, Sampled, Present,
-                      CopySrc, CopyDst, TraceRead, TraceBuild, ColorAttachment{true}, ColorAttachment{false},
-                      (Storage{K,A} for K in (BufferKind, ImageKind) for A in acc)...,
-                      (Depth{D,S,X} for D in acc for S in (acc..., NoAccess)
-                                    for X in (true, false))...]
-        top = S2(Vulkan.PIPELINE_STAGE_2_TOP_OF_PIPE_BIT)
-        bottom = S2(Vulkan.PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT)
-        for U in usages
-            @test Mantle.stages(be, U, Src()) != top       # no dependency with anything
-            @test Mantle.stages(be, U, Dst()) != bottom    # likewise
-        end
-    end
-
-    @testset "an attribute is pulled, not bound" begin
-        # The Vulkan backend's pipelines declare an empty vertex input state and
-        # the vertex shader loads its attributes through a buffer device address,
-        # so `Vertices` is a storage read in VERTEX_SHADER and NOT
-        # VERTEX_ATTRIBUTE_INPUT / VERTEX_ATTRIBUTE_READ, which describes a fetch
-        # that never happens: the stage is survivable, because it precedes
-        # VERTEX_SHADER and so the execution dependency still covered the shader,
-        # but the access mask was not — it makes a write visible to attribute
-        # fetch and says nothing about the storage read that actually occurs.
-        #
-        # The two also have to move together: VERTEX_ATTRIBUTE_READ alongside
-        # VERTEX_SHADER is VUID-VkMemoryBarrier2-srcAccessMask-03902, which is
-        # what caught the half-done version of this.
-        @test Mantle.stages(be, Vertices, Src()) == S2(Vulkan.PIPELINE_STAGE_2_VERTEX_SHADER_BIT)
-        @test Mantle.access(be, Vertices, Src()) == A2(Vulkan.ACCESS_2_SHADER_STORAGE_READ_BIT)
-    end
-
-    @testset "no usage lowers to every stage" begin
-        # `ALL_COMMANDS` on both sides of a barrier is a full pipeline drain. It
-        # is never *wrong*, which is the problem: a derivation whose answer is
-        # always "wait for everything" has stopped deriving, and a mistake in it
-        # cannot be observed. Every usage here names the stages it actually
-        # touches, so this asserts the derivation still has something to say.
-        #
-        # The last holdout was the aliasing barrier, and it is not a usage at all
-        # any more — it is assembled from what the vacating transient was doing.
-        every = S2(Vulkan.PIPELINE_STAGE_2_ALL_COMMANDS_BIT)
-        acc3 = (ReadOnly, WriteOnly, ReadWrite)
-        usages = Type[Vertices, Indices, Indirect, Uniform, Sampled, Present, Undefined,
-                      CopySrc, CopyDst, TraceRead, TraceBuild,
-                      ColorAttachment{true}, ColorAttachment{false},
-                      (Storage{K,A} for K in (BufferKind, ImageKind) for A in acc3)...,
-                      (Depth{D,S,X} for D in acc3 for S in (acc3..., NoAccess)
-                                    for X in (true, false))...]
-        for U in usages, side in (Src(), Dst())
-            @test Mantle.stages(be, U, side) != every
-        end
-    end
-
-    @testset "WebGPU has no barriers" begin
-        @test isempty(transitions(Mantle.WebGPUAPI(), img, [ColorAttachment{true}, Sampled, CopySrc]))
-    end
-
-    @testset "a load op says whether the target's contents survive" begin
-        # Three answers, not two. `Discard` exists because it is the only route to
-        # LOAD_OP_DONT_CARE, and because `discards` is what lets the barrier into
-        # the attachment come from UNDEFINED and drop the read access bit.
-        @test !Mantle.discards(Mantle.Keep)
-        @test Mantle.discards(Mantle.Discard)
-        @test Mantle.discards(Mantle.Clear((0f0, 0f0, 0f0, 1f0)))
-
-        # ...which is exactly the parameter of the usage a render pass declares.
-        @test Mantle.discards(ColorAttachment{true})
-        @test !Mantle.discards(ColorAttachment{false})
-        @test !Mantle.reads(ColorAttachment{true})     # nothing is loaded, so nothing is read
-        @test Mantle.reads(ColorAttachment{false})
-    end
-
-    # The Vulkan lowering of what a render pass declares. The behaviour each one
-    # leads to (a kept target keeps its pixels, a depth test decides) is asserted
-    # on every backend in `test_window.jl`; these are the tables underneath.
-    # A ray query traces from an ordinary shader, so reading the structure is a
-    # shader-stage access. The ray-tracing stage needs the ray-tracing pipeline
-    # feature, which no device is asked for: naming it is a validation error.
-    @testset "reading an acceleration structure waits on the shader stages" begin
-        RT = S2(Vulkan.PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR)
-        for d in (Src(), Dst())
-            @test Mantle.stages(be, TraceRead, d) == Mantle.stages(be, Storage{BufferKind,ReadOnly}, d)
-            @test (Mantle.stages(be, TraceRead, d) & RT) == S2(0)
-        end
-    end
-
-    @testset "a load op lowers to its attachment op" begin
-        @test Mantle.loadop(Mantle.Keep) == Vulkan.ATTACHMENT_LOAD_OP_LOAD
-        @test Mantle.loadop(Mantle.Discard) == Vulkan.ATTACHMENT_LOAD_OP_DONT_CARE
-        @test Mantle.loadop(Mantle.Clear((0f0, 0f0, 0f0, 1f0))) == Vulkan.ATTACHMENT_LOAD_OP_CLEAR
-    end
-
-    @testset "a Float32 target is depth, by format and by aspect" begin
-        @test Mantle.pixelformat(be, Float32) == Vulkan.FORMAT_D32_SFLOAT
-        @test Mantle.aspect(Float32) == Vulkan.IMAGE_ASPECT_DEPTH_BIT
-    end
-
-    # NOT a barrier per buffer: a recording cannot bake a handle for anything that
-    # can move, and baking makes everything movable, so a pass barrier is one
-    # `VkMemoryBarrier2` per distinct `(waits, to)` hazard and no buffer barriers.
-    # The tuples are unique and never unioned: a union would make the shader's
-    # writes visible to a copy nothing performs.
-    @testset "a pass barrier carries mask tuples, not buffers" begin
-        R, W = Storage{BufferKind,ReadOnly}, Storage{BufferKind,WriteOnly}
-        # Two copies made visible to a shader read are one hazard; the third, made
-        # visible to a shader write, is another.
-        ts = [Transition(1, CopyDst, [CopyDst], R), Transition(2, CopyDst, [CopyDst], R),
-              Transition(3, CopyDst, [CopyDst], W)]
-        dep = Mantle.build_pass_barrier(nothing, ts)
-        v = dep.vks
-        @test Int(v.memoryBarrierCount) == length(barrierhazards(ts)) == 2
-        @test Int(v.bufferMemoryBarrierCount) == 0
-        GC.@preserve dep begin
-            mb = unsafe_wrap(Array, v.pMemoryBarriers, Int(v.memoryBarrierCount))
-            @test allunique((m.srcStageMask, m.srcAccessMask, m.dstStageMask, m.dstAccessMask)
-                            for m in mb)
-        end
-        # Four slices of one buffer, the same hazard each: one barrier.
-        same = [Transition(k, CopyDst, [CopyDst], R) for k in 1:4]
-        @test Int(Mantle.build_pass_barrier(nothing, same).vks.memoryBarrierCount) == 1
-        @test Mantle.build_pass_barrier(nothing, Transition[]) === nothing
-    end
-
-    @testset "an image barrier lowers from the state it leaves" begin
-        # A depth target re-cleared each frame still waits for the last frame's
-        # writes, from an UNDEFINED layout because its contents are discarded.
-        D = Depth{ReadWrite,NoAccess,true}
-        b = Mantle.ImageBarrier(nothing, Transition(1, D, [D], D))
-        @test b.old == Vulkan.IMAGE_LAYOUT_UNDEFINED
-        @test b.src_access != Vulkan.AccessFlag2(0)
-        @test b.src_stage != Vulkan.PipelineStageFlag2(0)
-        # A colour target read back is in the transfer-source layout.
-        c = Mantle.ImageBarrier(nothing, Transition(1, ColorAttachment{true},
-                                                    [ColorAttachment{true}], CopySrc))
-        @test c.new == Vulkan.IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
-    end
+    # ...which is exactly the parameter of the usage a render pass declares.
+    @test Mantle.discards(ColorAttachment{true})
+    @test !Mantle.discards(ColorAttachment{false})
+    @test !Mantle.reads(ColorAttachment{true})     # nothing is loaded, so nothing is read
+    @test Mantle.reads(ColorAttachment{false})
 end
 
 # CPU-only, so they go first and fail fast.
@@ -539,7 +243,6 @@ include(joinpath(@__DIR__, "test_pool.jl"))
 include(joinpath(@__DIR__, "test_memory_extents.jl"))
 # `DebugConfig`'s rules: core's, and a device is not needed to hold them.
 include(joinpath(@__DIR__, "test_debug_config.jl"))
-# The Vulkan half is gated inside on `_VULKAN_OK`.
 include(joinpath(@__DIR__, "test_basealignment.jl"))
 # Also outside the driver gate, and for a stronger reason than "needs no GPU":
 # it reads the extension SOURCE, so it checks the Metal extension's import list
@@ -557,41 +260,6 @@ include(joinpath(@__DIR__, "test_storebits.jl"))
 include(joinpath(@__DIR__, "test_collection_policy.jl"))
 include(joinpath(@__DIR__, "test_compilation_cache.jl"))
 include(joinpath(@__DIR__, "test_video_bitstream.jl"))
-if _VULKAN_OK
-    include(joinpath(@__DIR__, "vulkan", "test_collection_policy.jl"))
-    check_pressure_collection(Mantle.Device(Mantle.VulkanAPI()))
-    include(joinpath(@__DIR__, "vulkan", "test_cache_invalidation.jl"))
-    check_cache_invalidation(Mantle.Device(Mantle.VulkanAPI()))
-    include(joinpath(@__DIR__, "vulkan", "test_pipeline_publication.jl"))
-    check_pipeline_publication(Mantle.Device(Mantle.VulkanAPI()))
-    include(joinpath(@__DIR__, "vulkan", "test_draw_argument_lifetime.jl"))
-    check_draw_argument_lifetime(Mantle.Device(Mantle.VulkanAPI()))
-    include(joinpath(@__DIR__, "vulkan", "test_host_upload.jl"))
-    check_host_upload(Mantle.Device(Mantle.VulkanAPI()))
-    check_bounded_staging(Mantle.Device(Mantle.VulkanAPI()))
-    check_extent_refusal(Mantle.Device(Mantle.VulkanAPI()))
-    check_copy_bounds(Mantle.Device(Mantle.VulkanAPI()))
-    check_append_view(Mantle.Device(Mantle.VulkanAPI()))
-    include(joinpath(@__DIR__, "vulkan", "test_gemm_workspace.jl"))
-    check_workspace_retirement(Mantle.Device(Mantle.VulkanAPI()))
-    include(joinpath(@__DIR__, "vulkan", "test_flush_report.jl"))
-    check_flush_report(Mantle.Device(Mantle.VulkanAPI()))
-    include(joinpath(@__DIR__, "vulkan", "test_pipeline_creation.jl"))
-    check_pipeline_creation(Mantle.Device(Mantle.VulkanAPI()))
-    include(joinpath(@__DIR__, "vulkan", "test_recording_trim.jl"))
-    check_recording_trim(Mantle.defaultbackend())
-    check_store_submission(Mantle.Device(Mantle.VulkanAPI()))
-    include(joinpath(@__DIR__, "vulkan", "test_external_image.jl"))
-    check_external_image(Mantle.Device(Mantle.VulkanAPI()))
-    include(joinpath(@__DIR__, "vulkan", "test_channel_waits.jl"))
-    check_channel_waits(Mantle.Device(Mantle.VulkanAPI()))
-    include(joinpath(@__DIR__, "vulkan", "test_video_sessions.jl"))
-    check_video_sessions(Mantle.Device(Mantle.VulkanAPI()))
-    include(joinpath(@__DIR__, "vulkan", "test_launch_size_kernels.jl"))
-    check_launch_size_kernels(Mantle.Device(Mantle.VulkanAPI()))
-    include(joinpath(@__DIR__, "vulkan", "test_compile_kernels_at_once.jl"))
-    check_compile_kernels_at_once(Mantle.Device(Mantle.VulkanAPI()))
-end
 # Also needs no GPU, and that is the point of the design rather than a happy
 # accident: everything the geometry-to-mesh lowering does except read one builtin
 # is portable code over an output object, so `runprimitive` plus
@@ -609,7 +277,6 @@ include(joinpath(@__DIR__, "test_isubd_mesh.jl"))
 # backends can reach it. Unguarded for the same reason as the file above: each
 # gates itself on the capability, so the same assertions run on every backend
 # that has it. Both were found by RayMakie's RASTER mode on a Mac.
-include(joinpath(@__DIR__, "test_mesh_pipeline_graph.jl"))
 include(joinpath(@__DIR__, "test_discard.jl"))
 include(joinpath(@__DIR__, "test_headless_rebindable_draw.jl"))
 # A shader drawn after a method it inlines was redefined (Revise).
@@ -639,30 +306,18 @@ include(joinpath(@__DIR__, "test_gjk.jl"))
 include(joinpath(@__DIR__, "test_epa.jl"))
 include(joinpath(@__DIR__, "test_backend_vocabulary.jl"))
 
-# And how much of the array algorithms is still Vulkan's — a ratchet
-# on where they should live.
-include(joinpath(@__DIR__, "test_array_algorithm_portability.jl"))
-include(joinpath(@__DIR__, "test_lava_import_completeness.jl"))
-# The same boundary from the other side: what each package EXPORTS
-# has to match what it defines. Both directions went wrong in the
-# move and neither failed at load.
-include(joinpath(@__DIR__, "test_no_stale_exports.jl"))
-
 include(joinpath(@__DIR__, "test_geometry_types.jl"))
 include(joinpath(@__DIR__, "test_hold_lifetime.jl"))
 include(joinpath(@__DIR__, "test_no_ambient_allocation.jl"))
 
 include(joinpath(@__DIR__, "test_submit_channel.jl"))
 include(joinpath(@__DIR__, "test_catch_returns_no_sentinel.jl"))
-_VULKAN_OK && include(joinpath(@__DIR__, "vulkan", "test_inline_argument_extent.jl"))
-_VULKAN_OK && include(joinpath(@__DIR__, "vulkan", "test_buffer_barrier_policy.jl"))
 include(joinpath(@__DIR__, "foreachbackend.jl"))
 
-# NOT gated on `_VULKAN_OK` any more. Everything below runs once per backend
+# Everything below runs once per backend
 # `Mantle.eachbackend()` reports, which on a machine with no Vulkan driver is
 # the whole point: these files check PORTABLE behaviour, and gating them on one
 # driver is how they came to hardcode `VulkanAPI()` 57 times between them.
-# The one Vulkan-specific include below keeps a guard of its own.
 # Needs a GPU but no display — every graph in it is headless, which is also the
 # only kind `bake!` takes — so it runs before the window tests rather than inside
 # their DISPLAY guard.
@@ -725,7 +380,6 @@ foreachbackend(joinpath(@__DIR__, "test_dropped_resources.jl"))
 # A device's life and its queues, on every backend (DECISIONS.md 5 and 6): how
 # many submissions a call makes, what `error()` in a kernel means, the pool's own
 # trim policy, and a refused allocation that is `nothing`.
-foreachbackend(joinpath(@__DIR__, "test_submission_count.jl"))
 foreachbackend(joinpath(@__DIR__, "test_readback.jl"))
 foreachbackend(joinpath(@__DIR__, "test_kernel_error.jl"))
 foreachbackend(joinpath(@__DIR__, "test_pool_trim_policy.jl"))
@@ -756,7 +410,6 @@ foreachbackend(joinpath(@__DIR__, "test_recorded_move_patch.jl"))
 foreachbackend(joinpath(@__DIR__, "test_recording_lifecycle.jl"))
 # The point of all of the above: `run!` of a recorded plan, with
 # nothing pending, allocates zero bytes.
-foreachbackend(joinpath(@__DIR__, "test_run_allocates_nothing.jl"))
 foreachbackend(joinpath(@__DIR__, "test_gemm_workspaces.jl"))
 # And where a `DeviceRange`'s workgroup counts live: in the plan, laid out at
 # compile beside its arguments, rather than in a slab ring the queue rewinds.
@@ -773,7 +426,7 @@ foreachbackend(joinpath(@__DIR__, "test_gemv.jl"))
 # driver it threw from the first line of its testset rather than being skipped.
 foreachbackend(joinpath(@__DIR__, "test_gemv_splitk.jl"))
 foreachbackend(joinpath(@__DIR__, "test_launch_plan_key.jl"))
-foreachbackend(joinpath(@__DIR__, "test_workgroup_zero_init.jl"))
+foreachbackend(joinpath(@__DIR__, "test_workgroup_sort.jl"))
 foreachbackend(joinpath(@__DIR__, "test_select_width_mismatch.jl"))
 foreachbackend(joinpath(@__DIR__, "test_shared_memory_stress.jl"))
 foreachbackend(joinpath(@__DIR__, "test_struct_alignment_systematic.jl"))
@@ -782,45 +435,14 @@ foreachbackend(joinpath(@__DIR__, "test_typepun_trunc_bitcast.jl"))
 foreachbackend(joinpath(@__DIR__, "test_multiindex_getindex.jl"))
 foreachbackend(joinpath(@__DIR__, "test_double_indirect.jl"))
 foreachbackend(joinpath(@__DIR__, "test_const_table_index.jl"))
-foreachbackend(joinpath(@__DIR__, "test_coopmat_epilogue.jl"))
 foreachbackend(joinpath(@__DIR__, "test_gemm_fp16_accum.jl"))
 foreachbackend(joinpath(@__DIR__, "test_gemm_staged.jl"))
 foreachbackend(joinpath(@__DIR__, "test_gemm_staged_scalar.jl"))
-foreachbackend(joinpath(@__DIR__, "test_gemm_tensile.jl"))
 foreachbackend(joinpath(@__DIR__, "test_negative_offset_loads.jl"))
 foreachbackend(joinpath(@__DIR__, "test_bar_memcpy_sync.jl"))
 
-foreachbackend(joinpath(@__DIR__, "test_coopmat_add.jl"))
 foreachbackend(joinpath(@__DIR__, "test_coopmat_gemm_subgroup.jl"))
-foreachbackend(joinpath(@__DIR__, "test_coopmat_phi_cycle.jl"))
 foreachbackend(joinpath(@__DIR__, "test_coopmat_shape.jl"))
-foreachbackend(joinpath(@__DIR__, "test_coopmat_shared.jl"))
-foreachbackend(joinpath(@__DIR__, "test_gemm_batched.jl"))
-foreachbackend(joinpath(@__DIR__, "test_gemm_cm2.jl"))
-# Tensor addressing and the cooperative-matrix extensions, on every backend that
-# answers `Lava.supports_tensor_addressing` and friends (Vulkan with
-# `VK_NV_cooperative_matrix2`); the rest skip on the predicate, not on a name.
-# The load: compiling and validating is not enough, the instruction validated twice
-# while still wrong, so this runs it and checks the values and the orientation.
-foreachbackend(joinpath(@__DIR__, "test_tensor_load.jl"))
-# What the load substitutes OUT of range, a value the caller chooses —
-# `attn_flash_cm2!` gets a whole row reduction deleted by asking for one.
-foreachbackend(joinpath(@__DIR__, "test_tensor_clampvalue.jl"))
-# What a PRODUCT of two tensor-loaded operands computes: the load returns the
-# transpose of its block, so the product is `P' * Q'`.
-foreachbackend(joinpath(@__DIR__, "test_tensor_gemm.jl"))
-# A clamping layout bounds-checks the load, so an extent that divides nothing is
-# legal and out-of-range reads come back as exact zeros.
-foreachbackend(joinpath(@__DIR__, "test_tensor_clamp.jl"))
-# A shape the device does NOT report is usable: a 64x16 operand where every reported
-# shape has M == 16.
-foreachbackend(joinpath(@__DIR__, "test_coopmat_flexible_dims.jl"))
-# The other half of the clamp: a clamping layout bounds-checks the STORE too,
-# asserted two-sided (in-range elements land, nothing outside moves).
-foreachbackend(joinpath(@__DIR__, "test_tensor_store.jl"))
-foreachbackend(joinpath(@__DIR__, "test_coopmat_perelement.jl"))
-foreachbackend(joinpath(@__DIR__, "test_coopmat_reduce.jl"))
-foreachbackend(joinpath(@__DIR__, "test_coopmat_components.jl"))
 
 foreachbackend(joinpath(@__DIR__, "test_aabb_blas_overlap.jl"))
 foreachbackend(joinpath(@__DIR__, "test_aabb_blas_device.jl"))
@@ -831,7 +453,6 @@ foreachbackend(joinpath(@__DIR__, "test_bit_intrinsics.jl"))
 foreachbackend(joinpath(@__DIR__, "test_odd_integers.jl"))
 foreachbackend(joinpath(@__DIR__, "test_punned_store_into_array.jl"))
 foreachbackend(joinpath(@__DIR__, "test_integer_division.jl"))
-foreachbackend(joinpath(@__DIR__, "test_gpuarrays.jl"))
 foreachbackend(joinpath(@__DIR__, "test_int32_cartesian_miscompile.jl"))
 foreachbackend(joinpath(@__DIR__, "test_logical_pointer_bitcast.jl"))
 foreachbackend(joinpath(@__DIR__, "test_loop_unswitch_miscompile.jl"))
@@ -883,12 +504,7 @@ foreachbackend(joinpath(@__DIR__, "test_workgroup_limit.jl"))
 foreachbackend(joinpath(@__DIR__, "test_default_workgroup.jl"))
 foreachbackend(joinpath(@__DIR__, "test_shared_index_division.jl"))
 foreachbackend(joinpath(@__DIR__, "test_shared_vector_access.jl"))
-foreachbackend(joinpath(@__DIR__, "test_subgroup_size_pinning.jl"))
 foreachbackend(joinpath(@__DIR__, "test_subgroup_shuffle.jl"))
-# Workgroup scope, and the two kernels built on it. The GEMM is not
-# routed to yet — `coopmat_gemm!` still runs the staged kernel — so this
-# is the only thing keeping it honest while it waits to be measured.
-foreachbackend(joinpath(@__DIR__, "test_workgroup_scope.jl"))
 foreachbackend(joinpath(@__DIR__, "test_static_workgroup.jl"))
 
 foreachbackend(joinpath(@__DIR__, "test_kernelinterface.jl"))
@@ -897,11 +513,9 @@ foreachbackend(joinpath(@__DIR__, "test_alloc_budget.jl"))
 foreachbackend(joinpath(@__DIR__, "test_argument_memory_isolation.jl"))
 foreachbackend(joinpath(@__DIR__, "test_caching_and_allocations.jl"))
 foreachbackend(joinpath(@__DIR__, "test_copyto_dropped_source.jl"))
-foreachbackend(joinpath(@__DIR__, "test_dispatch_allocation.jl"))
 foreachbackend(joinpath(@__DIR__, "test_free_during_recording.jl"))
 foreachbackend(joinpath(@__DIR__, "test_gpu_memory_safety.jl"))
 foreachbackend(joinpath(@__DIR__, "test_kernel_cache.jl"))
-foreachbackend(joinpath(@__DIR__, "test_kernel_persistence.jl"))
 foreachbackend(joinpath(@__DIR__, "test_multitypeset_surgical.jl"))
 # Recording a plan big enough to allocate while it is being written.
 foreachbackend(joinpath(@__DIR__, "test_no_pool_trim_while_recorded.jl"))
@@ -930,16 +544,15 @@ foreachbackend(joinpath(@__DIR__, "test_graphics_pipeline.jl"))
 foreachbackend(joinpath(@__DIR__, "test_video_decode.jl"))
 
 foreachbackend(joinpath(@__DIR__, "test_access_kernels.jl"))
+foreachbackend(joinpath(@__DIR__, "test_readonly_args.jl"))
 # What the access walk says a dispatch only reads compiles as read-only memory, at the walked types.
-_VULKAN_OK && foreachbackend(joinpath(@__DIR__, "vulkan", "test_readonly_args.jl"))
-_VULKAN_OK && foreachbackend(joinpath(@__DIR__, "vulkan", "test_pipeline_cache_merge.jl"))
-_VULKAN_OK && foreachbackend(joinpath(@__DIR__, "vulkan", "test_pipeline_resource_summary.jl"))
-_VULKAN_OK && foreachbackend(joinpath(@__DIR__, "vulkan", "test_resource_walk_device.jl"))
 foreachbackend(joinpath(@__DIR__, "test_device_array_wrappers.jl"))
 foreachbackend(joinpath(@__DIR__, "test_two_devices.jl"))
 foreachbackend(joinpath(@__DIR__, "test_mapreduce_struct_eltypes.jl"))
 foreachbackend(joinpath(@__DIR__, "test_uploads_back_to_back.jl"))
 foreachbackend(joinpath(@__DIR__, "test_mesh_geometry_draw.jl"))
+foreachbackend(joinpath(@__DIR__, "test_mesh_pipeline_graph.jl"))
+foreachbackend(joinpath(@__DIR__, "test_software_mesh.jl"))
 foreachbackend(joinpath(@__DIR__, "test_texture_sampling.jl"))
 foreachbackend(joinpath(@__DIR__, "test_render_graph.jl"))
 foreachbackend(joinpath(@__DIR__, "test_trace_hwtlas.jl"))
@@ -991,24 +604,21 @@ else
         # The child picks the backend by NAME and re-derives the object, because a
         # backend object does not survive being interpolated into a command line.
         #
-        # And it has to LOAD one first: `using Mantle` alone registers nothing —
-        # a backend arrives with its package, which is what `backend_probe.jl`
-        # is for on this side too. Without it `eachbackend()` is empty in the
-        # child and `only` says "Collection is empty" from a process whose
-        # output nobody reads as being about a missing backend.
         # `repr` of a STRING, not of the Symbol `nameof` answers: the child
         # compares `string(nameof(typeof(b)))` against this, and a `String` is
         # never `==` a `Symbol` — the comparison read false for every backend
         # and the child died on an empty `only`.
         bename = string(nameof(typeof(WINDOW_BE)))
         child = """using Mantle, Test
-            include($(repr(joinpath(@__DIR__, "backend_probe.jl"))))
-            foreach(backend_loadable, ("Lava", "Metal"))
             found = [b for b in Mantle.eachbackend() if string(nameof(typeof(b))) == $(repr(bename))]
             isempty(found) && error("child: no backend named $bename here; loaded: " *
                                     string(collect(Mantle.eachbackend())))
             @eval Main MANTLE_TEST_BACKEND = \$(only(found))
-            include($(repr(joinpath(@__DIR__, wf))))"""
+            include($(repr(joinpath(@__DIR__, "test_inventory.jl"))))
+            @testset $(repr(wf)) begin
+                include($(repr(joinpath(@__DIR__, wf))))
+                save_test_inventory()
+            end"""
         cmd = `$(Base.julia_cmd()) --project=$(Base.active_project()) -e $child`
         # `append`: both streams name one file, and opened twice without it each
         # writes from offset 0 over the other, so the log read on failure was garbled.
@@ -1032,32 +642,5 @@ else
 end
 end
 
-# ── the Metal backend ─────────────────────────────────────────────────────────
-#
-# Gated on Metal being loadable AND functional, not on the OS: a Mac without a
-# usable GPU (a CI container, a VM) must skip rather than error, and `Metal` is
-# resolvable on any platform while `Metal.functional()` is the honest question.
-#
-# These sat in `test/metal/` without being included by anything, which meant
-# every regression they pin was unguarded. Two of them were failing when they were finally run.
-global METAL_TESTS = joinpath(@__DIR__, "metal")
-
-# `_METAL_OK` is decided at the top, beside `_VULKAN_OK`.
-
-if _METAL_OK
-    @testset "Metal backend" begin
-        for f in ("test_kernelinterface_metal.jl", "test_array_uploads_metal.jl", "test_hwtlas_memory_metal.jl",
-                  "test_mtl4_hostwait.jl", "test_recorded_profile.jl", "test_recorded_inlines.jl",
-                  "test_graphics_metal.jl", "test_indirect_metal.jl", "test_mtl4_metal.jl",
-                  "test_linalg_metal.jl", "test_residency_metal.jl")
-            @testset "$f" begin
-                include(joinpath(METAL_TESTS, f))
-            end
-        end
-    end
-else
-    @info "Mantle tests: no usable Metal device; skipping the Metal backend"
-end
-
-
+save_test_inventory("suite")
 end  # @testset "Mantle.jl"

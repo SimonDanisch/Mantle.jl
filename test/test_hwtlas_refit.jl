@@ -15,7 +15,7 @@ using GeometryBasics: Point3f, Vec3f, Vec4f
 include(joinpath(@__DIR__, "testbackend.jl"))
 isdefined(@__MODULE__, :tlasprobe!) || include(joinpath(@__DIR__, "hwtlas_helpers.jl"))
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "refit! takes the records a kernel rewrote" begin
     blas = Mantle.build_accel!(Mantle.batchqueue(Mantle.Device(TESTBACKEND))) do ctx
@@ -53,6 +53,4 @@ if Mantle.supports_hwtlas(TESTBACKEND)
     @test !any(tlastrace(down(at), before).hit)     # nothing left at the old places
 end
 
-else
-    @info "no hardware acceleration structures on this backend; skipping"
 end

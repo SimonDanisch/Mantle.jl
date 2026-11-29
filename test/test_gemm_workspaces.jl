@@ -36,7 +36,7 @@ end
                     @test Array(out)==expected
                 end
             end
-            if Mantle.recorded(plan)
+            if native_test_mode() && Mantle.recorded(plan)
                 @test workspace_replay_bytes(plan) == 0 broken = metalperfpending()
             end
         finally

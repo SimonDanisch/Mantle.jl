@@ -89,7 +89,7 @@ function probe(accel, origins; tmax = 1f4)
     return Array(d_t), Array(d_h)
 end
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
 
 @testset "closest_hit on one triangle agrees with Möller–Trumbore" begin
     v0, v1, v2 = Point3f(-1, -1, 5), Point3f(1, -1, 5), Point3f(0, 1, 5)
@@ -171,6 +171,4 @@ end
     @test all(isapprox.(t_hw, t_sw; atol = 1f-3))
 end
 
-else
-    @info "no hardware acceleration structure on this backend; skipping"
 end

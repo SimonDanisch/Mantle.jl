@@ -80,15 +80,16 @@ function referenced_names(path::AbstractString)
         walk(ex)
     end
 
-    # The callee is a reference; its parameters are not, and neither is anything
-    # in the body that they shadow.
+    # A bare function name binds in this scope, including local helpers defined
+    # inside another function. A qualified name still refers to its module.
     function signature(ex, bound)
         while ex isa Expr && ex.head in (:where, :(::))
             ex.head === :where && foreach(walk, ex.args[2:end])
             ex = ex.args[1]
         end
         ex isa Expr && ex.head === :call || return walk(ex)
-        walk(ex.args[1])
+        callee = ex.args[1]
+        callee isa Symbol ? push!(assigned, callee) : walk(callee)
         foreach(a -> param(a, bound), ex.args[2:end])
         return
     end

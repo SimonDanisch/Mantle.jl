@@ -77,7 +77,7 @@ end
     check_masks(sw)
 end
 
-if Mantle.supports_hwtlas(TESTBACKEND)
+test_hwtlas(TESTBACKEND) do
     @testset "the hardware TLAS: a ray sees an instance only through a common mask bit" begin
         hw = Mantle.HWTLAS{Tri}(TESTBACKEND)
         push!(hw, tri_mesh(5f0), Mat4f(LinearAlgebra.I); instance_id = UInt32(1), instance_mask = UInt8(0x01))
@@ -85,6 +85,4 @@ if Mantle.supports_hwtlas(TESTBACKEND)
         Raycore.sync!(hw)
         check_masks(hw)
     end
-else
-    @info "no hardware acceleration structures on this backend; the hardware half is skipped"
 end
