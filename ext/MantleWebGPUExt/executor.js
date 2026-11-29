@@ -159,7 +159,8 @@ export async function open(powerPreference, wanted, maxCanvasScale) {
     if (browserDevice?.key !== key || browserDevice.lost !== null) {
         browserDevice?.device.destroy();
         const adapter = await navigator.gpu.requestAdapter({ powerPreference });
-        if (!adapter) throw new Error("no WebGPU adapter for powerPreference " + powerPreference);
+        if (!adapter) throw new Error(
+            "This browser could not open a WebGPU adapter. Check that graphics acceleration is enabled.");
         const requiredFeatures = wanted.filter((f) => adapter.features.has(f));
         const requiredLimits = {};
         for (const k of LIMITS) requiredLimits[k] = adapter.limits[k];
