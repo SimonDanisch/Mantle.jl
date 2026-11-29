@@ -1131,6 +1131,10 @@ precision."""
     return (tm * SGEMM_BM) * (tn * SGEMM_BN) <= SGEMM_MAXWASTE * M * N
 end
 
+staged_gemm_fits(caps::DeviceCaps) =
+    caps.workgrouplimit >= SGEMM_WG &&
+    caps.sharedbudget >= sizeof(Float32) * (SGEMM_BM + SGEMM_BN) * SGEMM_SHF
+
 # Split K widens small GEMV row grids. Consecutive lanes still walk rows;
 # partials and their reduction use Float32, converting once on final store.
 const GEMV_NOSPLIT_ROWS = 16384
@@ -1219,7 +1223,7 @@ end
 Select strided, staged or split-K GEMV launches without submitting. Operands must
 have representable gemmstrides; callers materialize other layouts explicitly.
 The caller owns explicit split-K partials; otherwise splitscratch provides them."""
-function scalar_gemm_launches(C, A, B, M, N, K, α, β; partials = nothing)
+function scalar_gemm_launches(C, A, B, M, N, K, α, β; partials = nothing, staged::Bool = true)
     a = gemmstrides(A)
     b = gemmstrides(B)
     c = gemmstrides(C)
@@ -1241,7 +1245,7 @@ function scalar_gemm_launches(C, A, B, M, N, K, α, β; partials = nothing)
                          eltype(C)(α), eltype(C)(β)), M, 256)]
         end
     end
-    if staged_gemm_ok(C, A, B, M, N)
+    if staged && staged_gemm_ok(C, A, B, M, N)
         nblk_m = cld(M, SGEMM_BM)
         nblk_n = cld(N, SGEMM_BN)
         # The reference's `is_aligned && is_in_bounds`, decided once on the host:
@@ -1265,8 +1269,9 @@ end
 function gemmlaunch!(C, A, B, M, N, K, α, β)
     Ad = gemmstrides(A) === nothing ? densify(A) : A
     Bd = gemmstrides(B) === nothing ? densify(B) : B
-    runlaunches!(KernelAbstractions.get_backend(gemmstrides(C)[1]),
-                 scalar_gemm_launches(C, Ad, Bd, M, N, K, α, β))
+    backend = KernelAbstractions.get_backend(gemmstrides(C)[1])
+    staged = staged_gemm_fits(caps(Device(backend)))
+    runlaunches!(backend, scalar_gemm_launches(C, Ad, Bd, M, N, K, α, β; staged))
     return C
 end
 
@@ -1275,7 +1280,8 @@ end
 Declare one graph pass per selected scalar GEMM launch."""
 function scalar_gemm_dispatch!(g, C, A, B, M, N, K, α, β;
                                name::AbstractString = "gemm", partials = nothing)
-    dispatchlaunches!(g, scalar_gemm_launches(C, A, B, M, N, K, α, β; partials);
+    staged = staged_gemm_fits(caps(g.dev))
+    dispatchlaunches!(g, scalar_gemm_launches(C, A, B, M, N, K, α, β; partials, staged);
                       name)
     return C
 end

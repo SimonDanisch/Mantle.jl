@@ -214,14 +214,16 @@ const WANTED_FEATURES = ["subgroups", "shader-f16", "timestamp-query", "chromium
 few heaps as the device's storage binding and buffer sizes allow, at most one fewer
 than its storage buffers per shader stage (the arguments take one) and Lava's
 `WEBGPU_MAX_HEAPS`. Set `max_heap_size` to cap each binding for a portable export.
-Every kernel binds every heap. Set `max_canvas_scale` to cap
+Every kernel binds every heap. Set `portable_compute=true` to compile using
+WebGPU's default compute limits for offline captures. Set `max_canvas_scale` to cap
 the number of render pixels per CSS pixel for interactive windows.
 For offline exports, `record_call(name, args)` observes executor commands
 before they are sent, with all shader sources supplied inline.
 """
 function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-performance",
                              memory::Integer = 2^30, max_canvas_scale::Union{Nothing,Real} = nothing,
-                             max_heap_size::Integer = typemax(Int), record_call = nothing)
+                             max_heap_size::Integer = typemax(Int), portable_compute::Bool = false,
+                             record_call = nothing)
     max_heap_size >= HEAP_ALIGN ||
         throw(ArgumentError("max_heap_size must be at least $HEAP_ALIGN bytes"))
     if max_canvas_scale !== nothing
@@ -229,7 +231,7 @@ function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-perf
             throw(ArgumentError("max_canvas_scale must be finite and positive"))
     end
     executor = Bonito.url(session, webgpu_executor_asset())
-    info = call(session, "open", power, WANTED_FEATURES, max_canvas_scale; executor)
+    info = call(session, "open", power, WANTED_FEATURES, max_canvas_scale, portable_compute; executor)
     limits = info["limits"]
     perheap = min(Int(limits["maxStorageBufferBindingSize"]), Int(limits["maxBufferSize"]), max_heap_size)
     perheap = fld(perheap, HEAP_ALIGN) * HEAP_ALIGN

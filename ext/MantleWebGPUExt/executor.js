@@ -146,14 +146,14 @@ async function probeSubgroupSize(device) {
 // Open a device on the adapter matching `powerPreference`, with every feature
 // in `wanted` the adapter has and the adapter's own limits. Returns what the
 // Julia side needs to fill the device's capabilities.
-export async function open(powerPreference, wanted, maxCanvasScale) {
+export async function open(powerPreference, wanted, maxCanvasScale, portableCompute = false) {
     if (!navigator.gpu) {
         if (!globalThis.isSecureContext) {
             throw new Error("WebGPU requires a secure page context. Open the result over HTTPS.");
         }
         throw new Error("This browser does not expose WebGPU on this secure page (navigator.gpu is missing).");
     }
-    const key = JSON.stringify([powerPreference, wanted]);
+    const key = JSON.stringify([powerPreference, wanted, portableCompute]);
     let browserDevice = idleDevice;
     idleDevice = null;
     if (browserDevice?.key !== key || browserDevice.lost !== null) {
@@ -163,7 +163,10 @@ export async function open(powerPreference, wanted, maxCanvasScale) {
             "This browser could not open a WebGPU adapter. Check that graphics acceleration is enabled.");
         const requiredFeatures = wanted.filter((f) => adapter.features.has(f));
         const requiredLimits = {};
-        for (const k of LIMITS) requiredLimits[k] = adapter.limits[k];
+        for (const k of LIMITS) {
+            if (portableCompute && k.startsWith("maxCompute")) continue;
+            requiredLimits[k] = adapter.limits[k];
+        }
         const device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
         browserDevice = new BrowserDevice(key, adapter, device);
     }
