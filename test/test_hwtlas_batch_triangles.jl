@@ -82,13 +82,17 @@ end
 end
 
 end
-test_capability("unsupported BLAS construction", !Mantle.supports_hwtlas(TESTBACKEND),
-                "device without hardware ray tracing") do
-    @testset "build_blas_aabb errors loudly without hardware acceleration structures" begin
-        # Saying so beats a driver-level fault. This used to be checked by
-        # switching a Vulkan context's ray-query flag off by hand.
-        @test_throws ArgumentError Mantle.build_accel!(Mantle.batchqueue(Mantle.Device(TESTBACKEND))) do ctx
+@testset "BLAS construction follows the device capability" begin
+    function build_box()
+        Mantle.build_accel!(Mantle.batchqueue(Mantle.Device(TESTBACKEND))) do ctx
             Mantle.build_blas_aabb(ctx, [Mantle.AABB(Point3f(0, 0, 0), Point3f(1, 1, 1))])
         end
+    end
+    supported = Mantle.supports_hwtlas(TESTBACKEND)
+    @test try
+        build_box() isa Mantle.AccelStructure && supported
+    catch err
+        (!supported && err isa ArgumentError) || rethrow()
+        true
     end
 end

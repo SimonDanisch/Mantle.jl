@@ -24,6 +24,7 @@ test_procedural(f, device; label = "procedural ray tracing") =
 # exception therefore fails CI, like a regular test.
 macro test_known_broken(condition, reason, assertion)
     source = QuoteNode(__source__)
+    test = Expr(:macrocall, GlobalRef(Test, Symbol("@test")), __source__, assertion)
     return quote
         if $(esc(condition))
             if $(esc(assertion)) === false
@@ -33,7 +34,7 @@ macro test_known_broken(condition, reason, assertion)
                 Test.@test false
             end
         else
-            $(esc(:(Test.@test $assertion)))
+            $(esc(test))
         end
     end
 end
