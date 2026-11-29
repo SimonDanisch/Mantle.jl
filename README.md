@@ -4,7 +4,7 @@
 
 Run compute, real-time graphics, and ray tracing in the same GPU graph. Write your kernels and shaders in Julia, then run the same application code across AMD, NVIDIA, Intel, and Apple GPUs.
 
-[Documentation](docs/index.md) · [API guide](docs/api-guide.md) · [Examples](examples/) · [Compute! Paris talk](https://pretalx.com/compute-paris-2026/talk/E9QM8U/)
+[Documentation](docs/index.md) · [API guide](docs/api-guide.md) · [Examples](examples/) · [WebGPU preview](#webgpu-preview) · [Compute! Paris talk](https://pretalx.com/compute-paris-2026/talk/E9QM8U/)
 
 [![Six RayMakie renders show light bending around a black hole and revealing the far side of its accretion disk](docs/assets/showcase/raymakie-black-hole.png)](https://makie.org/website/blogposts/raytracing/)
 
@@ -15,6 +15,12 @@ A custom medium written in Julia bends light around a black hole. Julia compiles
 - **Put simulation, rendering, and inference in one graph.** A compute pass can write geometry or image data that the next pass uses directly on the GPU. The Compute! Paris whirlpool demo combined a fluid simulation with RayMakie path tracing.
 - **Record GPU work and replay it.** Mantle uses the graph’s resource dependencies to schedule passes and reuse temporary GPU memory across them.
 - **Use the features your device exposes.** Mantle targets Vulkan through Lava.jl on AMD, NVIDIA, and Intel, and Metal on Apple GPUs. ROCm compute is available through an optional extension. Mantle selects native features and available fallbacks using device capabilities.
+
+## WebGPU preview
+
+Mantle is bringing the same Julia compute and graphics API to the browser. The experimental backend runs GPU passes in a Bonito session and uses Lava to compile Julia kernels and shaders to WGSL. Try it with a browser that exposes a WebGPU adapter in a secure context. [Mantle WebGPU preview](https://github.com/SimonDanisch/Mantle.jl/pull/7)
+
+The companion previews bring path-traced viewports to the browser and run selected inference workloads on the browser's GPU. [RayMakie preview](https://github.com/MakieOrg/Makie.jl/pull/5929) · [JuliaVision preview](https://github.com/SimonDanisch/JuliaVision/pull/3)
 
 ## Built with Mantle
 
