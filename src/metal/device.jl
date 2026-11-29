@@ -206,6 +206,7 @@ array over the bytes.
 constraintof(::MetalDevice, ::Buffers, ts) = Metal.SharedStorage
 constraintof(::MetalDevice, ::Images, ts) = Metal.PrivateStorage
 constraintof(::MetalDevice, ::Persistent, ts) = Metal.SharedStorage
+constraintof(::MetalDevice, ::Unified, ts) = Metal.SharedStorage
 constraintof(::MetalDevice, ::Mantle.Readback, ts) = Metal.SharedStorage
 
 """
@@ -233,7 +234,7 @@ One device allocation for the pool to suballocate. `max(bytes, 1)` because
 Metal rejects a zero-length buffer and the pool may ask for an empty block.
 Throws `OutOfMemoryError` when Metal returns no buffer.
 """
-function rawalloc(d::MetalDevice, ::Union{Buffers,Persistent,Mantle.Readback}, bytes::Int, storage)
+function rawalloc(d::MetalDevice, ::Union{Buffers,Persistent,Unified,Mantle.Readback}, bytes::Int, storage)
     mode = storage === nothing ? Metal.SharedStorage : storage
     buf = MTL.MTLBuffer(d.dev, max(bytes, 1); storage = mode)
     buf === nothing && throw(OutOfMemoryError())
@@ -320,10 +321,9 @@ awaittoken!(d::MetalDevice, f::UInt64) = awaittoken!(d.queue, f)
 # every retirement is done, so the fence returned has already passed and a region
 # dropped on an idle device needs no drain.
 function fence(q::LegacyQueue)
-    retired = MetalBindings.retirement_snapshot(q.residency)
     if quiet(q)
         q.completed = q.next
-        MetalBindings.forget_drained!(q.residency, retired)
+        MetalBindings.forget_drained!(q.residency)
         return q.completed
     end
     q.next += UInt64(1)
@@ -357,11 +357,10 @@ failed command buffer or device-side exception. Not `Metal.synchronize()`, which
 waits on the current task's queue, a different one for a device selected by name.
 """
 function waitidle(q::LegacyQueue)
-    retired = MetalBindings.retirement_snapshot(q.residency)
     upto = q.next
     Metal.synchronize(q.bq)
     q.completed = max(q.completed, upto)
-    MetalBindings.forget_drained!(q.residency, retired)
+    MetalBindings.forget_drained!(q.residency)
     return nothing
 end
 
@@ -401,7 +400,7 @@ function executesegment!(q::LegacyQueue, s::LegacySubmission, rec, seg)
     if seg.slot < 0
         MetalBindings.execute_commands!(s.enc, rec.icb, seg.first:seg.last)
     else
-        MetalBindings.execute_commands!(s.enc, rec.icb, rec.rangebuf,
+        MetalBindings.execute_commands!(s.enc, rec.icb, rec.scratchbuf,
                                         rec.rangeoff + 8 * seg.slot)
     end
     return nothing
@@ -569,14 +568,14 @@ One recorded dispatch's buffer bindings, built once at record time since a
 recording's addresses do not move: an `MTL4ArgumentTable` on MTL4, a
 `LegacyBindings` list on a legacy queue.
 """
-argtable(d::MetalDevice, args, store::MTL.MTLBuffer) = argtable(d.queue, d, args, store)
+argtable(d::MetalDevice, args, store::MTL.MTLBuffer, base::Int) = argtable(d.queue, d, args, store, base)
 
-function argtable(::MTL4Queue, d::MetalDevice, args, store::MTL.MTLBuffer)
+function argtable(::MTL4Queue, d::MetalDevice, args, store::MTL.MTLBuffer, base::Int)
     nslots = maximum(a -> a.index, args; init = 0)
     t = MetalBindings.argument_table(d.dev, max(nslots, 1))
     for a in args
         buf = a.buffer === nothing ? store : a.buffer
-        off = a.buffer === nothing ? a.offset : a.bufoffset
+        off = a.buffer === nothing ? base + a.offset : a.bufoffset
         MTL.set_address!(t, UInt64(buf.gpuAddress) + UInt64(off), a.index)
     end
     return t
@@ -591,7 +590,6 @@ hazard tracking, so these barriers are the graph's only ordering.
 """
 function encodeplan!(s::MTL4Submission, rec)
     enc = s.enc
-    argbuf = recordbuffer(rec.argstore)
     for c in rec.encoded
         c.barrier && MTL.barrierAfterEncoderStages!(enc, MTL.MTLStageDispatch, MTL.MTLStageDispatch)
         MetalBindings.set_argument_table!(enc, c.table)
@@ -599,13 +597,13 @@ function encodeplan!(s::MTL4Submission, rec)
         if c.slotoff >= 0
             # Device-sized: the grid is the three words core's prepare wrote into
             # the slot, before this command's barrier.
-            MetalBindings.dispatch_threadgroups!(enc, argbuf, c.slotoff, c.threads)
+            MetalBindings.dispatch_threadgroups!(enc, rec.argstore, c.slotoff, c.threads)
         elseif c.gridoff < 0
             MetalBindings.dispatch_threadgroups!(enc, c.groups, c.threads)
         else
             # Gated: `gridoff` counts 4-byte words; a closed gate leaves three
             # zeros, which runs no threadgroups.
-            MetalBindings.dispatch_threadgroups!(enc, rec.gridbuf,
+            MetalBindings.dispatch_threadgroups!(enc, rec.scratchbuf,
                                                  rec.gridoff + 4 * c.gridoff,
                                                  c.threads)
         end
@@ -613,9 +611,9 @@ function encodeplan!(s::MTL4Submission, rec)
     return nothing
 end
 
-function argtable(::LegacyQueue, d::MetalDevice, args, store::MTL.MTLBuffer)
+function argtable(::LegacyQueue, d::MetalDevice, args, store::MTL.MTLBuffer, base::Int)
     return LegacyBindings([(a.buffer === nothing ? store : a.buffer,
-                            a.buffer === nothing ? a.offset : a.bufoffset,
+                            a.buffer === nothing ? base + a.offset : a.bufoffset,
                             a.index) for a in args])
 end
 
@@ -623,7 +621,6 @@ bufferbarrier!(enc::MTL.MTLComputeCommandEncoder) =
     MetalBindings.memory_barrier!(enc, MTL.MTLBarrierScopeBuffers)
 
 function encodecommands!(enc::MTL.MTLComputeCommandEncoder, rec, commands::UnitRange{Int})
-    argbuf = recordbuffer(rec.argstore)
     for c in view(rec.encoded, commands)
         c.barrier && bufferbarrier!(enc)
         MTL.set_function!(enc, c.pipeline)
@@ -631,11 +628,11 @@ function encodecommands!(enc::MTL.MTLComputeCommandEncoder, rec, commands::UnitR
             MTL.set_buffer!(enc, buf, off, index)
         end
         if c.slotoff >= 0
-            MetalBindings.dispatch_threadgroups!(enc, argbuf, c.slotoff, c.threads)
+            MetalBindings.dispatch_threadgroups!(enc, rec.argstore, c.slotoff, c.threads)
         elseif c.gridoff < 0
             MTL.dispatchThreadgroups!(enc, c.groups, c.threads)
         else
-            MetalBindings.dispatch_threadgroups!(enc, rec.gridbuf, rec.gridoff + 4 * c.gridoff,
+            MetalBindings.dispatch_threadgroups!(enc, rec.scratchbuf, rec.gridoff + 4 * c.gridoff,
                                                  c.threads)
         end
     end
@@ -909,23 +906,8 @@ Mantle.save_pipeline_cache!(::MetalDevice) = nothing
 waitidle(d::MetalDevice) = (waitidle(d.queue); foreach(Metal.synchronize, d.channels); nothing)
 
 # Both queues, the MTL4 one through the timeline so the pool sees what passed.
-function waitidle(q::MTL4Queue)
-    retired = MetalBindings.retirement_snapshot(q.residency)
-    waitfor(q, q.next)
-    Metal.synchronize(q.bq)
-    MetalBindings.forget_drained!(q.residency, retired)
-    return nothing
-end
-
-function quiesce_pool!(p::Pool, d::MetalDevice)
-    flush = () -> waitidle(d)
-    drain = () -> begin
-        # The collection between these steps can drop the last owner of a
-        # resident recording buffer. Apply that removal before trim returns.
-        MetalBindings.retirement_snapshot(residency(d)) === nothing || waitidle(d)
-    end
-    return quiesce_pool!(flush, drain, p, d)
-end
+waitidle(q::MTL4Queue) = (waitfor(q, q.next); Metal.synchronize(q.bq);
+                          MetalBindings.forget_drained!(q.residency); nothing)
 
 # `supports_graphics` is in `graphics.jl`.
 

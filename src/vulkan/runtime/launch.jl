@@ -308,9 +308,6 @@ end
 # their argument and indirect slots at compile time.
 
 const ARG_ALIGN = 256                     # BDA alignment for sub-allocations
-"""A block of the [`Unified`](@ref) arena. Small, because BAR memory is scarce on
-a device without resizable BAR and a recording's arguments are kilobytes."""
-const UNIFIED_BLOCK_SIZE = 4 * 1024 * 1024
 """A block of the [`Readback`](@ref) arena. `acquire!` sizes a block to the larger
 of the request and this, so it only sets how many small transfers share one."""
 const READBACK_BLOCK_SIZE = 16 * 1024 * 1024

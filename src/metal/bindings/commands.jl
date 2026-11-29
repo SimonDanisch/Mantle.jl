@@ -247,23 +247,16 @@ function forget_after_drain!(r::Residency, allocation, generation::Int = 0)
 end
 
 """
-    retirement_snapshot(r)
+    forget_drained!(r) -> r
 
-Snapshot the queued removals before checking or waiting for GPU completion.
+Remove what [`forget_after_drain!`](@ref) queued. The caller has seen the device finish every
+submission made before now (a drain, or a queue with nothing in flight).
 """
-retirement_snapshot(r::Residency) = @atomic r.retired
-
-"""
-    forget_drained!(r, snapshot) -> r
-
-Apply the removals if the snapshot still matches. A removal queued during the
-wait may cover newer work, so defer the list to the next drain in that case.
-"""
-function forget_drained!(r::Residency, node)
+function forget_drained!(r::Residency)
+    set = r.set
+    set === nothing && return r
+    node = @atomicswap r.retired = nothing
     node === nothing && return r
-    _, taken = @atomicreplace r.retired node => nothing
-    taken || return r
-    set = r.set::MTL.MTLResidencySet
     Base.@lock r.lock begin
         changed = takedropped!(r, set)
         while node !== nothing

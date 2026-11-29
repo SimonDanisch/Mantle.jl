@@ -564,7 +564,12 @@ function makeargmemory(dev, passes)
     mem === nothing && return nothing
     store, address, ptr = mem
     # Built once: the offsets never move, and a view per record would allocate.
-    indirect = Any[indirectslot(dev, store, indbase + (k - 1) * INDIRECT_STRIDE) for k in 1:nind]
+    indirect = try
+        Any[indirectslot(dev, store, indbase + (k - 1) * INDIRECT_STRIDE) for k in 1:nind]
+    catch
+        retire!(pool(dev), dev, store)
+        rethrow()
+    end
     return ArgMemory(store, address, ptr, Ref(UInt64(0)), indirect, indbase)
 end
 
@@ -575,6 +580,17 @@ Allocate plan-lifetime host-writable device-addressable bytes; return their owne
 address and mapped pointer, or nothing for direct argument binding.
 """
 argbytes(::Device, nbytes) = nothing
+
+# Small blocks for frequently allocated recording arguments. This also limits
+# host-visible VRAM use on Vulkan devices with a small BAR.
+const UNIFIED_BLOCK_SIZE = 4 * 1024 * 1024
+
+function pooledargbytes(dev::Device, nbytes::Int; maywait::Bool = true)
+    region = acquire!(pool(dev), dev, Unified(), nothing, nbytes;
+                      align = 256, blocksize = UNIFIED_BLOCK_SIZE, maywait)
+    ptr, _ = hostspan(dev, memoryof(region))
+    return region, deviceaddress(dev, region), ptr + offset(region)
+end
 
 """
     indirectslot(device, store, offset) -> slot
