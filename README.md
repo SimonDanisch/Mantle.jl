@@ -30,7 +30,7 @@ GPU inference and image processing in Julia, from interactive segmentation and d
 
 ### VideoEditor.jl
 
-A GPU-accelerated video editor built with Makie. Edit footage and keyframe live Julia scenes on the same timeline. Mantle is used for workloads such as motion analysis and video matting. [VideoEditor.jl](https://github.com/SimonDanisch/VideoEditor.jl)
+A GPU-accelerated video editor built with Makie. Edit footage and keyframe live [Makie](https://makie.org/website/) scenes on the same timeline. Mantle is used for workloads such as motion analysis and video matting. [VideoEditor.jl](https://github.com/SimonDanisch/VideoEditor.jl)
 
 ![VideoEditor shows a 3D scene, editable object parameters, and keyframes on the timeline](docs/assets/showcase/videoeditor-scene.png)
 
