@@ -415,7 +415,10 @@ end
     # with `trim_gpu_pool!`, whose core method trims through the default channel: only
     # Vulkan's other channels hold an open recording's frames and retire on their own.
     # 38 with `atomicfloatadd`: Vulkan exposes float atomic add as a feature bit.
-    @test length(lonely) <= 38
+    # The default mesh implementation uses native shading. Metal opts into
+    # compute expansion and packs its shader arguments when required.
+    mesh_hooks = (:uses_mesh_fallback, :mesh_expansion_launch)
+    @test length(setdiff(lonely, mesh_hooks)) <= 38
 end
 
 # 0.9: extension-defined Mantle methods must belong to the declared vocabulary.
