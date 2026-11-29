@@ -615,6 +615,7 @@ function refit!(pl::Plan)
     # The old argument layout is retired, not released: frames in flight may
     # still read it, and `reclaim!` frees it after they complete.
     let am = pl.args
+        pl.args = nothing
         am === nothing || retire!(pool(pl.graph.dev), pl.graph.dev, am.store)
     end
     install!(pl, compile!(Compile(pl)))

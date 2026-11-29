@@ -992,8 +992,14 @@ function recordplan!(dev, pl::Plan)
     empty!(pl.patchtab)
     empty!(pl.pending_patches)
     if length(ranges) == 1
-        emitplan!(e, pl; stores = false)
-        pl.recording = closerecording!(e, pl)
+        try
+            emitplan!(e, pl; stores = false)
+            pl.recording = closerecording!(e, pl)
+        catch
+            abandonrecording!(dev, e)
+            empty!(pl.patchtab)
+            rethrow()
+        end
     else
         pl.recording = recordparts!(dev, pl, e, ranges)
     end

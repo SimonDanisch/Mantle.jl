@@ -272,14 +272,7 @@ end
 A plan's argument bytes: a `Unified` (device-local, host-visible) region the
 plan retires, with its device address and mapped host pointer.
 """
-function argbytes(dev::LavaDevice, nbytes::Int)
-    region = acquire!(pool(dev), dev, Unified(), nothing, nbytes;
-                      align = 256, blocksize = UNIFIED_BLOCK_SIZE)
-    blk = memoryof(region)::BufferBlock
-    base = offset(region)
-    mb = blk.ref[]::VkManagedBuffer
-    return region, blk.address + UInt64(base), mb.mapped_ptr + base
-end
+argbytes(dev::LavaDevice, nbytes::Int) = pooledargbytes(dev, nbytes)
 
 """The indirect command `off` bytes into a plan's argument region, as the
 `LavaArray` a prepare kernel writes and `emit_dispatch!` reads."""

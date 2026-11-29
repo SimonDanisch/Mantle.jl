@@ -100,8 +100,10 @@ end
     # than an aside.
     function cycle!()
         p = markplan(dev, 1024, 500, 2)
-        M.run!(p.plan); M.waitidle(dev)
+        M.run!(p.plan)
         M.free!(p.plan)
+        M.waitidle(dev)
+        @test all(out -> count(==(1f0), Array(out)) == 500, p.outs)
         foreach(M.free!, (p.src, p.count, p.outs...))
         M.waitidle(dev)
         M.reclaim!(sp, dev)
