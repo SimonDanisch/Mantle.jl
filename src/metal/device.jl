@@ -626,7 +626,9 @@ function encodecommands!(enc::MTL.MTLComputeCommandEncoder, rec, commands::UnitR
         for (buf, off, index) in c.table
             MTL.set_buffer!(enc, buf, off, index)
         end
-        if c.gridoff < 0
+        if c.slotoff >= 0
+            MetalBindings.dispatch_threadgroups!(enc, rec.argstore, c.slotoff, c.threads)
+        elseif c.gridoff < 0
             MTL.dispatchThreadgroups!(enc, c.groups, c.threads)
         else
             MetalBindings.dispatch_threadgroups!(enc, rec.gridbuf, rec.gridoff + 4 * c.gridoff,

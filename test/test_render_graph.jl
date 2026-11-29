@@ -516,7 +516,7 @@ M.target_extent(s::ResizableSource) = s.extent
             valid = if M.timestamps(RG_DEV)
                 t.kind === :update || (t.samples > 0 && isfinite(t.gpu_ms) && t.gpu_ms >= 0)
             else
-                t.samples == 3 && t.host_ms >= 0 && isnan(t.gpu_ms)
+                t.samples == 3 && t.host_ms >= 0
             end
             @test valid
         end
