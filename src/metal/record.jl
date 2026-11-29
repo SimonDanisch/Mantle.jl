@@ -9,17 +9,7 @@
 # segments of passes sharing a predicate. Plans with render or copy passes are
 # walked per run instead.
 
-"""
-A plan's argument memory: one shared buffer the plan owns, in the device's residency
-set until the buffer is collected. Shared because `emitupdate!` writes `GPURef` values
-through the host pointer between runs. Returns `(buffer, gpuaddress, hostpointer)`.
-"""
-function Mantle.argbytes(d::MetalDevice, nbytes::Int)
-    buf = MTL.MTLBuffer(d.dev, max(nbytes, 256); storage = Metal.SharedStorage)
-    MetalBindings.resident!(residency(d), buf)
-    ptr = convert(Ptr{UInt8}, MTL.contents(buf))
-    return buf, UInt64(buf.gpuAddress), ptr
-end
+Mantle.argbytes(d::MetalDevice, nbytes::Int) = Mantle.pooledargbytes(d, nbytes)
 
 """
 A device-sized dispatch's 256-byte slot in the plan's argument memory. Words 1-3
@@ -36,8 +26,10 @@ struct MetalIndirectSlot
     grid::Metal.MtlVector{UInt32}
 end
 
-Mantle.indirectslot(d::MetalDevice, store::MTL.MTLBuffer, off::Int) =
-    MetalIndirectSlot(store, off, deviceslice(d, UInt32, (3,), store, off))
+function Mantle.indirectslot(d::MetalDevice, store::Region, off::Int)
+    buf = memoryof(store)::MTL.MTLBuffer
+    return MetalIndirectSlot(buf, off, deviceslice(d, UInt32, (3,), buf, offset(store) + off))
+end
 
 Mantle.slotgrid(s::MetalIndirectSlot) = s.grid
 
@@ -48,7 +40,7 @@ end
 
 Adapt.adapt_storage(::Metal.Adaptor, s::MetalIndirectSlot) =
     ICBGridSlot(reinterpret(Core.LLVMPtr{UInt32,Metal.AS.Device},
-                            s.store.gpuAddress + UInt64(s.offset)))
+                            s.store.gpuAddress + UInt64(s.grid.offset)))
 
 """
 Inside core's prepare: write the grid, and for a replayed recording rewrite the
@@ -68,19 +60,6 @@ command processor sees it from the next `execute`, not the one that wrote it, so
             unsafe_load(p, 7), (groups, UInt32(1), UInt32(1)),
             (unsafe_load(p, 8), UInt32(1), UInt32(1)))
     end
-    return nothing
-end
-
-"""
-Retire a plan's outgoing argument memory (after a refit) without freeing it under
-a frame in flight. It is outside the pool, so it becomes a root of `dev`'s open
-batch and is released when that command buffer completes; collecting it takes it out
-of the residency set.
-"""
-function Mantle.retire!(::Pool, dev::MetalDevice, buf::MTL.MTLBuffer)
-    # `dev`'s batch, not `Metal.global_queue` or the process device: the root must
-    # be held by the command buffer that reads these bytes.
-    Metal.record_operation!(batchqueue(dev), buf)
     return nothing
 end
 
@@ -395,8 +374,9 @@ mutable struct MetalRecorder
     slot::Int
     # The writers' and prepares' arguments, which the plan's argument memory does
     # not cover. Move patches reach them too (`pack_recorded!`).
-    aux::MTL.MTLBuffer
+    scratch::Region
     auxptr::Ptr{UInt8}
+    auxbytes::Int
     auxcursor::Int
     ranges::Metal.MtlVector{UInt32}
     # Encode path: three `UInt32` threadgroup counts per gated dispatch. `templ`
@@ -413,19 +393,16 @@ end
 
 """What a recorded frame replays, and everything it keeps alive for it."""
 struct MetalRecording
+    dev::MetalDevice
     icb::MTL.MTLIndirectCommandBuffer
     segments::Vector{MetalSegment}
     # `segments closed before => call`, in plan order (`replaywithcalls!`).
     calls::Vector{Pair{Int,Any}}
-    rangebuf::MTL.MTLBuffer
+    scratch::Region
+    scratchbuf::MTL.MTLBuffer
     rangeoff::Int
-    ranges::Metal.MtlVector{UInt32}
-    # Grid buffer and template for gated encoded dispatches (`MetalGridWriter`).
-    gridbuf::MTL.MTLBuffer
+    # Grids for gated encoding and ranges for ICB replay share the scratch region.
     gridoff::Int
-    grids::Metal.MtlVector{UInt32}
-    templ::Metal.MtlVector{UInt32}
-    aux::MTL.MTLBuffer
     argstore::MTL.MTLBuffer
     writers::Vector{MetalWriter}
     # Empty unless the queue encodes (`MetalEncodedCommand`).
@@ -474,9 +451,9 @@ function argmanaged(pl::Mantle.Plan)
     return c.records
 end
 
-# The recording's Objective-C objects die with it, and leave the device's residency
-# set when collected (`MetalBindings.Residency`); the argument memory is the plan's.
-Mantle.release!(::MetalRecording) = nothing
+# Argument storage belongs to the plan. The recorder owns just the scratch region.
+Mantle.release!(rec::MetalRecording) = retire!(pool(rec.dev), rec.dev, rec.scratch)
+Mantle.abandonrecording!(d::MetalDevice, e::MetalRecorder) = retire!(pool(d), d, e.scratch)
 
 """
 A render or copy pass needs an encoder an indirect command buffer cannot hold, so
@@ -592,24 +569,30 @@ function Mantle.openrecording(d::MetalDevice, pl::Mantle.Plan,
     # since a calls-only plan has no commands; `encode!` still bounds by `ncommands`.
     icb = MetalBindings.indirect_command_buffer(d.dev, desc, max(ncommands, 1);
                                                 storage = MTL.MTLResourceStorageModeShared)
-    # One 256-byte slot per argument: the range reset takes three, each range
-    # writer its slots, the prepares `prepbytes`. Sized once.
-    aux = MTL.MTLBuffer(d.dev, max(256 * (4 + RANGE_WRITER_SLOTS * nwriters) + prepbytes, 256);
-                        storage = Metal.SharedStorage)
-    # Resident for the recording's life: on MTL4 nothing else makes the indirect
-    # command buffer resident, and reading an unmapped one faults the queue.
-    MetalBindings.resident!(residency(d), (icb, aux))
-    ranges = hostzero!(Metal.MtlVector{UInt32,Metal.SharedStorage}(undef, max(2 * nwriters, 2)))
-    # Three words per command covers every dispatch being gated. One element on a
-    # replaying queue, where nothing reads them; kept so the type stays concrete.
+    MetalBindings.resident!(residency(d), icb)
+    # Share one pool region for packed arguments, replay ranges, and encoded grids.
+    auxbytes = 256 * (4 + RANGE_WRITER_SLOTS * nwriters) + prepbytes
+    nranges = max(2 * nwriters, 2)
     ngrid = encodes(d.queue) && nwriters > 0 ? 3 * ncommands : 1
-    grids = hostzero!(Metal.MtlVector{UInt32,Metal.SharedStorage}(undef, ngrid))
-    templ = hostzero!(Metal.MtlVector{UInt32,Metal.SharedStorage}(undef, ngrid))
-    return MetalRecorder(d, pl, icb, ncommands, 0, false, MetalEncodedCommand[],
-                         MetalSegment[], Pair{Int,Any}[], 1, nothing, -1,
-                         aux, convert(Ptr{UInt8}, MTL.contents(aux)), 0,
-                         ranges, grids, templ, zeros(UInt32, ngrid), 0, 0,
-                         MetalWriter[], nwriters)
+    bytes = auxbytes + sizeof(UInt32) * (nranges + 2 * ngrid)
+    scratch, _, auxptr = Mantle.pooledargbytes(d, bytes; maywait = false)
+    try
+        buf = memoryof(scratch)::MTL.MTLBuffer
+        rangeoff = offset(scratch) + auxbytes
+        gridoff = rangeoff + sizeof(UInt32) * nranges
+        temploff = gridoff + sizeof(UInt32) * ngrid
+        ranges = hostzero!(deviceslice(d, UInt32, (nranges,), buf, rangeoff))
+        grids = hostzero!(deviceslice(d, UInt32, (ngrid,), buf, gridoff))
+        templ = hostzero!(deviceslice(d, UInt32, (ngrid,), buf, temploff))
+        return MetalRecorder(d, pl, icb, ncommands, 0, false, MetalEncodedCommand[],
+                             MetalSegment[], Pair{Int,Any}[], 1, nothing, -1,
+                             scratch, auxptr, auxbytes, 0,
+                             ranges, grids, templ, zeros(UInt32, ngrid), 0, 0,
+                             MetalWriter[], nwriters)
+    catch
+        retire!(pool(d), d, scratch)
+        rethrow()
+    end
 end
 
 """The highest binding slot a dispatch uses, which the descriptor must declare."""
@@ -723,16 +706,18 @@ or the argument's own buffer), grid, and the pending barrier. `e.barrier` is set
 `emitbarriers!` and consumed here, so only a pass's first command carries it.
 """
 function encode!(e::MetalRecorder, pipeline::MTL.MTLComputePipelineState,
-                 args::Vector{RecordedArg}, store::MTL.MTLBuffer,
+                 args::Vector{RecordedArg}, store::Region,
                  groups::MTL.MTLSize, threads::MTL.MTLSize; slotoff::Int = -1)
     e.cursor += 1
     e.cursor <= e.ncommands || error("record!: the recording is longer than the " *
                                      "$(e.ncommands) commands it was sized for")
     cmd = MetalBindings.indirect_compute_command(e.icb, e.cursor)
     MetalBindings.set_pipeline!(cmd, pipeline)
+    storebuf = memoryof(store)::MTL.MTLBuffer
+    base = offset(store)
     for a in args
-        buf = a.buffer === nothing ? store : a.buffer
-        off = a.buffer === nothing ? a.offset : a.bufoffset
+        buf = a.buffer === nothing ? storebuf : a.buffer
+        off = a.buffer === nothing ? base + a.offset : a.bufoffset
         MetalBindings.set_kernel_buffer!(cmd, buf, off, a.index)
     end
     MetalBindings.dispatch_threadgroups!(cmd, groups, threads)
@@ -749,9 +734,10 @@ function encode!(e::MetalRecorder, pipeline::MTL.MTLComputePipelineState,
             e.templhost[goff + 2] = UInt32(groups.height)
             e.templhost[goff + 3] = UInt32(groups.depth)
         end
+        indirectoff = slotoff < 0 ? slotoff : base + slotoff
         push!(e.encoded,
-              MetalEncodedCommand(pipeline, argtable(e.dev, args, store), groups,
-                                  threads, e.barrier, goff, slotoff))
+              MetalEncodedCommand(pipeline, argtable(e.dev, args, storebuf, base), groups,
+                                  threads, e.barrier, goff, indirectoff))
     end
     # MTL4 honours a command's barrier bit despite having no hazard tracking, so
     # an execute need not be split at barriers.
@@ -778,7 +764,7 @@ function Mantle.emitkernel!(e::MetalRecorder, f, args...; ndrange, workgroup_siz
 end
 
 """The recording's auxiliary memory as a pack's destination."""
-auxsite(e::MetalRecorder) = Mantle.PatchSite(e.plan, e.aux, e.auxptr)
+auxsite(e::MetalRecorder) = Mantle.PatchSite(e.plan, e.scratch, e.auxptr)
 
 """
     auxcommand!(e, f, adapted, name; groups = 1, threads = 1, pack = true) -> (kernel, args, state)
@@ -793,11 +779,11 @@ function auxcommand!(e::MetalRecorder, f, adapted::Tuple, name::String;
     state = recorded_state(e.dev, kernel)
     args, nbytes = recorded_args(e.dev, (state, f, adapted...), e.auxcursor)
     e.auxcursor += Mantle.argalign(nbytes)
-    e.auxcursor <= Int(e.aux.length) || error(
-        "record!: the recording's auxiliary memory holds $(Int(e.aux.length)) bytes and " *
+    e.auxcursor <= e.auxbytes || error(
+        "record!: the recording's auxiliary memory holds $(e.auxbytes) bytes and " *
         "its writers and prepares need $(e.auxcursor); `recordbounds` sized it short.")
     pack && pack_recorded!(auxsite(e), args, (state, f, adapted...))
-    encode!(e, kernel.pipeline, args, e.aux, MTL.MTLSize(groups), MTL.MTLSize(threads))
+    encode!(e, kernel.pipeline, args, e.scratch, MTL.MTLSize(groups), MTL.MTLSize(threads))
     return kernel, args, state
 end
 
@@ -937,14 +923,14 @@ function Mantle.closerecording!(e::MetalRecorder, pl::Mantle.Plan)
     closesegment!(e)
     am = pl.args::Mantle.ArgMemory
     if encodes(e.dev.queue)
-        # The grids an open gate restores, uploaded once on the adopted queue.
-        e.gridcursor == 0 || copyto!(e.templ, e.templhost)
+        # This scratch slice has never been submitted. Other slices of the
+        # same buffer can be in use, so write only this view without waiting.
+        e.gridcursor == 0 || copyto!(unsafe_wrap(Array, e.templ), e.templhost)
         markgates!(e)
     end
-    return MetalRecording(e.icb, e.segments, e.calls,
-                          e.ranges.data[].buffer, Int(e.ranges.offset),
-                          e.ranges, e.grids.data[].buffer, Int(e.grids.offset), e.grids,
-                          e.templ, e.aux, am.store, e.writers,
+    return MetalRecording(e.dev, e.icb, e.segments, e.calls,
+                          e.scratch, memoryof(e.scratch), Int(e.ranges.offset),
+                          Int(e.grids.offset), memoryof(am.store), e.writers,
                           e.encoded, MTL.MTLBuffer[],
                           MTL.ObjectiveC.id{MTL.MTLBuffer}[], Metal.Managed[], Ref(-1),
                           argmanaged(pl))
@@ -996,8 +982,9 @@ end
 # A move patch into the recording's auxiliary memory (a prepare's or a writer's
 # arguments), through its host pointer once `openrun` has drained the device, as
 # core's method does for the argument memory.
-function Mantle.emitinline!(::Mantle.Immediate, buf::MTL.MTLBuffer, off::Int, p::Ptr{Cvoid}, n::Int)
-    unsafe_copyto!(convert(Ptr{UInt8}, MTL.contents(buf)) + off, convert(Ptr{UInt8}, p), n)
+function Mantle.emitinline!(::Mantle.Immediate, r::Region, off::Int, p::Ptr{Cvoid}, n::Int)
+    buf = memoryof(r)::MTL.MTLBuffer
+    unsafe_copyto!(convert(Ptr{UInt8}, MTL.contents(buf)) + offset(r) + off, convert(Ptr{UInt8}, p), n)
     return nothing
 end
 
@@ -1065,12 +1052,6 @@ function ensureresident!(d::MetalDevice, rec::MetalRecording)
         end
         p.blockgen[]
     end
-    # The plan's and the recording's own buffers, outside the pool.
-    push!(rec.resources, rec.argstore)
-    push!(rec.resources, rec.aux)
-    push!(rec.resources, rec.rangebuf)
-    push!(rec.resources, rec.gridbuf)
-    push!(rec.resources, rec.templ.data[].buffer)
     # Residency is granted here, on rebuild only: granting per submission left the
     # GPU idle most of a small frame. The arrays the commands reach first, so that
     # each leaves the set once its use record is collected (Metal.jl's buffers have
