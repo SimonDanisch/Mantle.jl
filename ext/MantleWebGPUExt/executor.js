@@ -204,6 +204,11 @@ function dev(id) {
     return d;
 }
 
+export function watchDeviceLoss(id, listener) {
+    dev(id).device.lost.then(info => listener?.(info));
+    return () => { listener = null; };
+}
+
 // The calls Julia does not wait on (buffer writes, submissions) report a failure
 // at the next `finish` or `readBuffer`, which do wait.
 function guarded(id, f) {
