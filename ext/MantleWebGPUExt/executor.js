@@ -215,12 +215,13 @@ function guarded(id, f) {
     }
 }
 
-export function close(id) {
+export function close(id, reuse = true) {
     const d = devices.get(id);
     if (d === undefined) return;
     for (const b of d.buffers.values()) b.destroy();
     for (const t of d.textures.values()) t.destroy();
     d.gateGrid?.destroy();
+    d.status?.destroy();
     for (const gate of d.gates.values()) gate.params.destroy();
     for (const surface of d.canvases.values()) closeCanvas(surface);
     d.device.removeEventListener("uncapturederror", d.onError);
@@ -228,7 +229,7 @@ export function close(id) {
     // Keep one device for a later app in this page. It owns pipelines and
     // layouts only, with the old app's buffers and canvases released above.
     const browserDevice = d.browserDevice;
-    if (d.pendingPipelines === 0 && browserDevice.lost === null && browserDevice.pipelines.size > 0) {
+    if (reuse && d.pendingPipelines === 0 && browserDevice.lost === null && browserDevice.pipelines.size > 0) {
         idleDevice?.device.destroy();
         idleDevice = browserDevice;
     } else {
@@ -263,8 +264,9 @@ export async function readMapped(id, bufid, offset, size) {
 
 // The device's heaps, buffers `ids` of `size` bytes, and the pipeline layout that
 // binds them all after the arguments. Before any pipeline.
-export function createHeaps(id, ids, size) {
+export function createHeaps(id, ids, size, gateShaders) {
     guarded(id, (d) => {
+        d.gateShaders = gateShaders;
         const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST |
                       GPUBufferUsage.INDEX | GPUBufferUsage.INDIRECT;
         d.heaps = ids.map((b) => {
@@ -789,18 +791,14 @@ function begin(d, argbuffer, argdata) {
     return d.device.createCommandEncoder();
 }
 
-// Turn a device-written predicate into a dispatch grid. The grid is bound as
-// storage only during this pass, then read as an indirect command.
-function encodeGate(d, enc, c, staging) {
-    const counted = c.counter !== undefined;
-    if (d.gateGrid === null) {
-        d.gateGrid = d.device.createBuffer({ size: 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT });
-    }
-    if (counted && d.countGatePipeline === null) {
-        const bindings = d.heaps.map((_, heap) =>
+// The same WGSL is used for live execution and offline exports.
+export function gateShaderSource(heapCount, counted) {
+    if (counted) {
+        const heaps = Array.from({ length: heapCount });
+        const bindings = heaps.map((_, heap) =>
             `@group(0) @binding(${heap + 3}) var<storage, read> heap${heap}: array<u32>;`).join("\n");
-        const cases = d.heaps.map((_, heap) => `case ${heap}u: { return heap${heap}[word]; }`).join("\n");
-        const code = `
+        const cases = heaps.map((_, heap) => `case ${heap}u: { return heap${heap}[word]; }`).join("\n");
+        return `
             @group(0) @binding(0) var<storage, read> args: array<u32>;
             @group(0) @binding(1) var<uniform> config: array<vec4u, 2>;
             @group(0) @binding(2) var<storage, read_write> grid: array<u32>;
@@ -819,20 +817,30 @@ function encodeGate(d, enc, c, staging) {
                 grid[1] = 1u;
                 grid[2] = 1u;
             }`;
+    }
+    return `
+        @group(0) @binding(0) var<storage, read> flags: array<u32>;
+        @group(0) @binding(1) var<uniform> config: vec4u;
+        @group(0) @binding(2) var<storage, read_write> grid: array<u32>;
+        @compute @workgroup_size(1) fn main() {
+            grid[0] = select(0u, config.y, flags[config.x] != 0u);
+            grid[1] = config.z;
+            grid[2] = config.w;
+        }`;
+}
+
+// Turn a device-written predicate into a dispatch grid. The grid is bound as
+// storage only during this pass, then read as an indirect command.
+function encodeGate(d, enc, c, staging) {
+    const counted = c.counter !== undefined;
+    if (d.gateGrid === null) {
+        d.gateGrid = d.device.createBuffer({ size: 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT });
+    }
+    const keyForPipeline = counted ? "countGatePipeline" : "gatePipeline";
+    if (d[keyForPipeline] === null) {
+        const code = d.gateShaders?.[counted ? "counted" : "predicate"] ?? gateShaderSource(d.heaps.length, counted);
         const module = d.device.createShaderModule({ code });
-        d.countGatePipeline = d.device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "main" } });
-    } else if (!counted && d.gatePipeline === null) {
-        const code = `
-            @group(0) @binding(0) var<storage, read> flags: array<u32>;
-            @group(0) @binding(1) var<uniform> config: vec4u;
-            @group(0) @binding(2) var<storage, read_write> grid: array<u32>;
-            @compute @workgroup_size(1) fn main() {
-                grid[0] = select(0u, config.y, flags[config.x] != 0u);
-                grid[1] = config.z;
-                grid[2] = config.w;
-            }`;
-        const module = d.device.createShaderModule({ code });
-        d.gatePipeline = d.device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "main" } });
+        d[keyForPipeline] = d.device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "main" } });
     }
     const [heap, offset] = c.gate;
     const pipeline = counted ? d.countGatePipeline : d.gatePipeline;

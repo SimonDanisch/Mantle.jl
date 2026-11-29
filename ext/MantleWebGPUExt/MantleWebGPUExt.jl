@@ -185,16 +185,26 @@ function call(session::Bonito.Session, name::String, args...; timeout = 300.0, e
     return r["value"]
 end
 device_executor(d::WebGPUDevice) = get(d.info, :executor_url, nothing)
-call(d::WebGPUDevice, name::String, args...; kw...) =
-    call(d.session, name, args...; executor=device_executor(d), kw...)
+function record_call!(d::WebGPUDevice, name, args)
+    recorder = get(d.info, :record_call, nothing)
+    recorder === nothing || recorder(name, args)
+    return nothing
+end
+
+function call(d::WebGPUDevice, name::String, args...; kw...)
+    record_call!(d, name, args)
+    return call(d.session, name, args...; executor=device_executor(d), kw...)
+end
 
 """Send `name(args...)` to the executor without waiting; a failure shows at the next [`call`](@ref) that waits."""
 function post(session::Bonito.Session, name::String, args...; executor=nothing)
     module_import = executor_import(executor)
     return Bonito.evaljs(session, js"""$(module_import).then(M => M[$(name)](...$(collect(Any, args))))""")
 end
-post(d::WebGPUDevice, name::String, args...) =
-    post(d.session, name, args...; executor=device_executor(d))
+function post(d::WebGPUDevice, name::String, args...)
+    record_call!(d, name, args)
+    return post(d.session, name, args...; executor=device_executor(d))
+end
 
 const WANTED_FEATURES = ["subgroups", "shader-f16", "timestamp-query", "chromium-experimental-subgroup-matrix",
                          "float32-filterable", "float32-blendable", "indirect-first-instance"]
@@ -203,11 +213,17 @@ const WANTED_FEATURES = ["subgroups", "shader-f16", "timestamp-query", "chromium
 `Mantle.webgpudevice(page; memory)`: `memory`, 1 GiB by default, is split into as
 few heaps as the device's storage binding and buffer sizes allow, at most one fewer
 than its storage buffers per shader stage (the arguments take one) and Lava's
-`WEBGPU_MAX_HEAPS`. Every kernel binds every heap. Set `max_canvas_scale` to cap
+`WEBGPU_MAX_HEAPS`. Set `max_heap_size` to cap each binding for a portable export.
+Every kernel binds every heap. Set `max_canvas_scale` to cap
 the number of render pixels per CSS pixel for interactive windows.
+For offline exports, `record_call(name, args)` observes executor commands
+before they are sent, with all shader sources supplied inline.
 """
 function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-performance",
-                             memory::Integer = 2^30, max_canvas_scale::Union{Nothing,Real} = nothing)
+                             memory::Integer = 2^30, max_canvas_scale::Union{Nothing,Real} = nothing,
+                             max_heap_size::Integer = typemax(Int), record_call = nothing)
+    max_heap_size >= HEAP_ALIGN ||
+        throw(ArgumentError("max_heap_size must be at least $HEAP_ALIGN bytes"))
     if max_canvas_scale !== nothing
         isfinite(max_canvas_scale) && max_canvas_scale > 0 ||
             throw(ArgumentError("max_canvas_scale must be finite and positive"))
@@ -215,7 +231,8 @@ function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-perf
     executor = Bonito.url(session, webgpu_executor_asset())
     info = call(session, "open", power, WANTED_FEATURES, max_canvas_scale; executor)
     limits = info["limits"]
-    perheap = min(Int(limits["maxStorageBufferBindingSize"]), Int(limits["maxBufferSize"])) ÷ HEAP_ALIGN * HEAP_ALIGN
+    perheap = min(Int(limits["maxStorageBufferBindingSize"]), Int(limits["maxBufferSize"]), max_heap_size)
+    perheap = fld(perheap, HEAP_ALIGN) * HEAP_ALIGN
     maxheaps = min(Int(limits["maxStorageBuffersPerShaderStage"]) - 1, Lava.WEBGPU_MAX_HEAPS)
     nheaps = cld(Int(memory), perheap)
     nheaps <= maxheaps || throw(ArgumentError(
@@ -230,6 +247,7 @@ function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-perf
                      Mantle.Pool(), Mantle.AccessCache(), Mantle.BufferLedger(), UInt64(0),
                      Dict{String, Any}[], UInt8[], 0, nheaps + 1, nothing, false)
     d.info[:executor_url] = executor
+    record_call === nothing || (d.info[:record_call] = record_call)
     post(d, "createBuffer", d.id, d.args, ARGBUFFER)
     post(d, "createHeaps", d.id, heaps, heapsize)
     return d
@@ -882,7 +900,8 @@ function Mantle.buildpasspipelines!(d::WebGPUDevice, c::Mantle.Compile)
     keys = get(d.info, "pipelineKeys", nothing)
     # A Bonito page can still be running an older executor module.
     keys === nothing && return Mantle.buildpasspipelines!(c)
-    batch = ComputePipelineBatch(d, Set{String}(keys), ComputePipelineRequest[], 0)
+    cached = haskey(d.info, :record_call) ? Set{String}() : Set{String}(keys)
+    batch = ComputePipelineBatch(d, cached, ComputePipelineRequest[], 0)
     return task_local_storage(Mantle.buildpasspipelines!, batch) do
         result = Mantle.buildpasspipelines!(c)
         flush_compute_pipelines!(batch)
@@ -936,7 +955,8 @@ page. A shader the page rejects is an error showing its compiler diagnostics.
     # Large assets served through Bonito's proxy can arrive as a different
     # response body. Use the same connection as the dispatches for proxied
     # sessions. The executor still keys its pipeline cache by shader content.
-    local_assets = d.session.asset_server isa Union{Bonito.HTTPAssetServer,Bonito.ChildAssetServer}
+    local_assets = !haskey(d.info, :record_call) &&
+                   d.session.asset_server isa Union{Bonito.HTTPAssetServer,Bonito.ChildAssetServer}
     r = if local_assets && haskey(d.info, "pipelineKeys") && ncodeunits(wgsl) >= 128*1024
         bytes = Vector{UInt8}(codeunits(wgsl))
         asset = Bonito.BinaryAsset(bytes, "text/plain")
