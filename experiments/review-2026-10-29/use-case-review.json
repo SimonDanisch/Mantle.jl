@@ -9,8 +9,8 @@
       "head": "a30a423da24cfc841e09943b409ea091383f93cc",
       "dirty": true
     },
-    "JuliaVision": {
-      "path": "/sim/Programmieren/VideoEdit/dev/JuliaVision",
+    "MantleToolbox": {
+      "path": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl",
       "head": "d99a87ca7905fbc4b4b85732a5588ba88471ca6f",
       "dirty": true
     },
@@ -35,10 +35,10 @@
     "/sim/Programmieren/VideoEdit/dev/Mantle/docs/api.md": "c84908f7e809e17b7c7959a827f5d08a18965e0a6ead33a00d4f64c93bc4ddde",
     "/sim/Programmieren/VideoEdit/dev/Mantle/docs/recording-plan.md": "314d03b8872b06f51a8b935ed4db0900801ce3b736bb79ab658d0b816d8a0791",
     "/sim/Programmieren/VideoEdit/dev/Mantle/docs/execution-contracts.md": "a52df28f722a12652a0dc1eaa129e48aa74f77b5c8144287895834878949d421",
-    "/sim/Programmieren/VideoEdit/dev/JuliaVision/DNNKernels/src/emit.jl": "2b9805540e93834a0de7a380ddbacc9d50ff76d7485a8e8048e8e097356875e9",
-    "/sim/Programmieren/VideoEdit/dev/JuliaVision/DNNKernels/src/memory.jl": "29d2e1e58356a5db4b34a91d95e7cc00c8bdcc8bd88699347ff4a18cad77c021",
-    "/sim/Programmieren/VideoEdit/dev/JuliaVision/BonsaiRunner/src/BonsaiRunner.jl": "5b57989e9bf023855eecd0bf6a9dbf3254303359b6b15ba4784c754caa2774a8",
-    "/sim/Programmieren/VideoEdit/dev/JuliaVision/MatAnyoneRunner/src/MatAnyoneRunner.jl": "24e0aa065dc37de148e1ebe692417938af190dac0f090ccb0c586a25c27d60f1",
+    "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/DNNKernels/src/emit.jl": "2b9805540e93834a0de7a380ddbacc9d50ff76d7485a8e8048e8e097356875e9",
+    "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/DNNKernels/src/memory.jl": "29d2e1e58356a5db4b34a91d95e7cc00c8bdcc8bd88699347ff4a18cad77c021",
+    "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/BonsaiRunner/src/BonsaiRunner.jl": "5b57989e9bf023855eecd0bf6a9dbf3254303359b6b15ba4784c754caa2774a8",
+    "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/MatAnyoneRunner/src/MatAnyoneRunner.jl": "24e0aa065dc37de148e1ebe692417938af190dac0f090ccb0c586a25c27d60f1",
     "/sim/Programmieren/VideoEdit/dev/PrintSim/src/launch.jl": "828b46ca05176c12bdd13722457284fc7633e98fc93fd1df21436657eb5b520d",
     "/sim/Programmieren/VideoEdit/dev/PrintSim/src/dynamics/coupled.jl": "b0ced1ee2186aef68895d56b0e6c40fe87f1deefa763d9140518fb90045f3042",
     "/sim/Programmieren/VideoEdit/dev/PrintSim/src/dynamics/world_energy.jl": "862babc73bda06787e2c8a6fc9c479de0709ffb975d4903bd39f1a0017c0f27f",
@@ -191,12 +191,12 @@
           "symbol": "function world_cg_check!"
         },
         {
-          "file": "/sim/Programmieren/VideoEdit/dev/JuliaVision/DNNKernels/src/emit.jl",
+          "file": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/DNNKernels/src/emit.jl",
           "line": 147,
           "symbol": "function emitgraph!"
         },
         {
-          "file": "/sim/Programmieren/VideoEdit/dev/JuliaVision/DNNKernels/src/memory.jl",
+          "file": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/DNNKernels/src/memory.jl",
           "line": 331,
           "symbol": "function recordmemread"
         }
@@ -234,12 +234,12 @@
       "problem": "DNNKernels currently returns unbound module outputs, including views, as owner-graph temporaries for subsequent caller nodes. A mechanical switch to persistent-default constructors makes all intermediates persistent and defeats arena reuse; prohibiting any returned scratch handle would instead break same-graph composition. GPU-written scratch size metadata is arena-local too and cannot be host-read after the run.",
       "evidence": [
         {
-          "file": "/sim/Programmieren/VideoEdit/dev/JuliaVision/DNNKernels/src/emit.jl",
+          "file": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/DNNKernels/src/emit.jl",
           "line": 144,
           "symbol": "Nothing escapes a composed"
         },
         {
-          "file": "/sim/Programmieren/VideoEdit/dev/JuliaVision/DNNKernels/src/emit.jl",
+          "file": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/DNNKernels/src/emit.jl",
           "line": 147,
           "symbol": "function emitgraph!"
         },
@@ -285,17 +285,17 @@
           "symbol": "`call!(target,Array,a)`"
         },
         {
-          "file": "/sim/Programmieren/VideoEdit/dev/JuliaVision/MatAnyoneRunner/src/MatAnyoneRunner.jl",
+          "file": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/MatAnyoneRunner/src/MatAnyoneRunner.jl",
           "line": 286,
           "symbol": "for _ in 1:warmup"
         },
         {
-          "file": "/sim/Programmieren/VideoEdit/dev/JuliaVision/BonsaiRunner/src/BonsaiRunner.jl",
+          "file": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/BonsaiRunner/src/BonsaiRunner.jl",
           "line": 957,
           "symbol": "function step!"
         },
         {
-          "file": "/sim/Programmieren/VideoEdit/dev/JuliaVision/BonsaiRunner/src/BonsaiRunner.jl",
+          "file": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/BonsaiRunner/src/BonsaiRunner.jl",
           "line": 1020,
           "symbol": "function generate("
         },
@@ -499,12 +499,12 @@
       "problem": "Bonsai kv_page rounds growth of contiguous Int8 K/V and Float32 scale arrays; it does not demonstrate a GPU page table, page reuse or per-request ownership. The plan names paged access but provides no corresponding layout/membership/lifetime qualification. Core span refinement on ordinary strided views alone is not proof of non-affine page-table access or useful overlap.",
       "evidence": [
         {
-          "file": "/sim/Programmieren/VideoEdit/dev/JuliaVision/BonsaiRunner/src/BonsaiRunner.jl",
+          "file": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/BonsaiRunner/src/BonsaiRunner.jl",
           "line": 274,
           "symbol": "function _q8cache"
         },
         {
-          "file": "/sim/Programmieren/VideoEdit/dev/JuliaVision/BonsaiRunner/src/BonsaiRunner.jl",
+          "file": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/BonsaiRunner/src/BonsaiRunner.jl",
           "line": 362,
           "symbol": "function _ensure_kv!"
         },
@@ -602,7 +602,7 @@
         "sha256": "b0ced1ee2186aef68895d56b0e6c40fe87f1deefa763d9140518fb90045f3042"
       },
       {
-        "file": "/sim/Programmieren/VideoEdit/dev/JuliaVision/DNNKernels/src/emit.jl",
+        "file": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/DNNKernels/src/emit.jl",
         "symbol": "emitgraph!(g,aten,weights,dims;...)",
         "role": "graph builder",
         "observed_boundary_and_required_change": "Explicitly emits into caller graph, runs nothing and returns resource handles. Generalize target support and classify scratch/output lifetimes; no whole-module call! adapter is required.",
@@ -618,7 +618,7 @@
         "sha256": "56c07910713e01d6b2ffc594ad355746b424e1e1834488aa7cdfd863caddb11f"
       },
       {
-        "file": "/sim/Programmieren/VideoEdit/dev/JuliaVision/BonsaiRunner/src/BonsaiRunner.jl",
+        "file": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/BonsaiRunner/src/BonsaiRunner.jl",
         "symbol": "_recordstep / _declarestep! / step!(session,token)",
         "role": "builder versus host controller",
         "observed_boundary_and_required_change": "_recordstep constructs graph/scratch and calls _declarestep!. Public step! grows cache as needed, updates GPURefs, run!s plan and advances host position. Public step! is not the recorded builder despite its name.",
@@ -640,8 +640,8 @@
     "date": "2026-10-30",
     "scope": "Readback request lifecycle and scratch handle/data distinction; docs/source review only",
     "source_paths": [
-      "JuliaVision/MatAnyoneRunner/src/MatAnyoneRunner.jl: runmatanyone / propagatematte warmup",
-      "JuliaVision/DNNKernels/src/emit.jl: emitgraph! returned handles/views"
+      "MantleToolbox/MatAnyoneRunner/src/MatAnyoneRunner.jl: runmatanyone / propagatematte warmup",
+      "MantleToolbox/DNNKernels/src/emit.jl: emitgraph! returned handles/views"
     ],
     "corrections": [
       "Removed stale eager Readback(img) migration recommendation.",
@@ -689,15 +689,15 @@
     "scope": "Selected allocation/emission source seams; target mapping only, no consumer modifications",
     "seams": [
       {
-        "file": "/sim/Programmieren/VideoEdit/dev/JuliaVision/DNNKernels/src/emit.jl",
+        "file": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/DNNKernels/src/emit.jl",
         "sha256": "2b9805540e93834a0de7a380ddbacc9d50ff76d7485a8e8048e8e097356875e9"
       },
       {
-        "file": "/sim/Programmieren/VideoEdit/dev/JuliaVision/DNNKernels/src/activationprep.jl",
+        "file": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/DNNKernels/src/activationprep.jl",
         "sha256": "ebfec4a5f0af05fbd7d0aa4daf3f08894418b94db05d172ff380257e174867a6"
       },
       {
-        "file": "/sim/Programmieren/VideoEdit/dev/JuliaVision/DNNKernels/src/memory.jl",
+        "file": "/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/DNNKernels/src/memory.jl",
         "sha256": "29d2e1e58356a5db4b34a91d95e7cc00c8bdcc8bd88699347ff4a18cad77c021"
       }
     ],

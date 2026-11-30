@@ -30,7 +30,7 @@ code/comment columns are measured, buckets are estimates.
 |---|---|---|---|---|---|---|---|---|
 | `src/array/gemm.jl` | 2926 | 1343 | 1583 | fp16 cooperative-matrix GEMM in 8 kernel families × 7 tilings, an fp32 staged GEMM, a per-element GEMM, a split-K GEMV, their tiling tables, flags, selection chain and eager/declared entry pairs | 1300 | 0 | 1626 | 0 |
 | `src/array/gemm_tensile.jl` | 264 | 138 | 126 | the shipping fp16 GEMM: rocBLAS's RDNA3 kernel structure ported (128×128×16, 2 LDS buffers, 128-bit loads), bias+epilogue in the store | 224 | 0 | 40 | 0 |
-| `src/array/gemm_cm2.jl` | 371 | 151 | 220 | two coopmat2 (tensor-addressed) GEMM kernels, "not routed to" (`gemm_cm2.jl:4-5`), reached only by `test/test_gemm_cm2.jl` and `JuliaVision/tools/gemm_cm2_*.jl` | 0 | 0 | 371 | 0 |
+| `src/array/gemm_cm2.jl` | 371 | 151 | 220 | two coopmat2 (tensor-addressed) GEMM kernels, "not routed to" (`gemm_cm2.jl:4-5`), reached only by `test/test_gemm_cm2.jl` and `MantleToolbox/tools/gemm_cm2_*.jl` | 0 | 0 | 371 | 0 |
 | `src/array/gemv.jl` | 598 | 218 | 380 | two `@eval`-generated GEMV kernel families (K-contiguous llama.cpp port; M-contiguous with bias+epilogue), their configs, eager and declared entry points, load-time pregeneration | 200 | 0 | 398 | 0 |
 | `src/array/fft.jl` | 1018 | 546 | 472 | batched 1-D FFT: a radix-8 power-of-two kernel, a mixed-radix code generator, real FFT via half-length trick, eager and declared twins of each, STFT and Hann window | 640 | 0 | 296 | 82 |
 | `src/array/launch.jl` | 120 | 46 | 74 | `ArrayLaunch` value + `runlaunches!`/`kilaunch!`/`dispatchlaunches!`: the eager-vs-declared split the plan deletes (`recording-plan.md:1962-1964`) | 0 | 0 | 120 | 0 |
@@ -59,11 +59,11 @@ Notes on the table:
   `src/graph/build.jl:58`, `src/vulkan/access.jl:118`.
 - `gemv.jl` (c) = 398: the K-contiguous family (`gemv.jl:139-227`, `420-439`, `441-470`,
   `544-550`) has no caller outside `test/test_gemv.jl` (every DNNKernels call is the
-  `Transpose` form, `JuliaVision/DNNKernels/src/kernels/extern/matmul.jl:284`,
+  `Transpose` form, `MantleToolbox/DNNKernels/src/kernels/extern/matmul.jl:284`,
   `src/emit.jl:4643`); pregeneration `555-598`; `SHARED_ID` `127-137`; prose `1-124`,
   `336-412`.
 - `fft.jl` (d) = 82: `stft`/`stft_frames_kernel!`/`hannwindow` (`fft.jl:937-1018`) are a
-  DSP front end, consumed by `JuliaVision/DNNKernels/src/kernels/extern/spectral.jl` and
+  DSP front end, consumed by `MantleToolbox/DNNKernels/src/kernels/extern/spectral.jl` and
   `WhisperRunner`; neither `api.md` nor the plan names them.
 - Geometry (d): `gjk`, `epa`, `narrow_phase_*`, `ConvexShape`, `UnitCube` have **no caller
   in `/sim/Programmieren/VideoEdit/dev` outside Mantle's own tests** (grep over every `.jl`
@@ -111,7 +111,7 @@ or the exported-by-name entry points DNNKernels calls (`coopmat_gemm!`,
 | 7 | `coopmat_gemm_staged_kernel_{1..7}!` (scalar shared) | `gemm.jl:1062-1131` | 70 ×7 | as 2 with `Float16` shared | only `vec2=false` (`2531-2532`); every tiling has a vec2 twin (checked: all seven satisfy `1142-1143`) | dead |
 | 8 | `…_db!` ×7 | `gemm.jl:1424-1519` | 95 ×7 | double-buffered | only `doublebuf=true`; default `false` (`367`); "MEASURED, and it does not pay" (`874-921`) | dead |
 | 9 | `…_v4!` ×7 | `gemm.jl:1536-1605` | 70 ×7 | 4-wide shared | only `vec4=true`; default `false` (`371`); measured −4% (`961-1003`) | dead |
-| 10 | `…_abl!` ×7 | `gemm.jl:1626-1693` | 68 ×7 | wrong answers on purpose (`1005-1015`) | never in `coopmat_gemm_launches` (`GEMM_STAGED_ABL_KERNELS` appears only at `1015`, `1693`); `JuliaVision/tools/gemm_ablate.jl` | debug only |
+| 10 | `…_abl!` ×7 | `gemm.jl:1626-1693` | 68 ×7 | wrong answers on purpose (`1005-1015`) | never in `coopmat_gemm_launches` (`GEMM_STAGED_ABL_KERNELS` appears only at `1015`, `1693`); `MantleToolbox/tools/gemm_ablate.jl` | debug only |
 | 11 | `gemm_cm2!` | `gemm_cm2.jl:134-222` | 89 | fp16→fp16/fp32 workgroup-scope matrices, device-derived tiling (`111-122`) | `coopmat_gemm_cm2!` (`339-371`), no caller but tests/tools | dead |
 | 12 | `gemm_cm2_sg!` | `gemm_cm2.jl:252-301` | 50 | subgroup-scope tensor loads | `coopmat_gemm_cm2_sg!` (`309-327`), tests/tools | dead |
 | 13 | `scalar_gemm_staged_kernel!` | `gemm.jl:2178-2280` | 103 | fp32 out, fp16/fp32 in; 64×64×32; α, β, strides, masked | `staged_gemm_ok` (`2689-2696`, `2877-2889`) | shipping (fp32) |
@@ -146,7 +146,7 @@ The fp16-tensor-core decision is made three times with three different predicate
    is refused by the `isa LavaArray` test and lands on the scalar path too (`gemm.jl:1891-1895`).
 2. `coopmat_gemm_launches` (`gemm.jl:2454-2575`): a 122-line chain of `tensile → staged_gemm_tiling
    → gather → vec2/vec4/narrow/doublebuf/prefetch Dict lookups → block kernel → split-K`.
-3. DNNKernels' own planner (`JuliaVision/DNNKernels/src/kernelplans.jl:42`, `mm_coopmat_plan`)
+3. DNNKernels' own planner (`MantleToolbox/DNNKernels/src/kernelplans.jl:42`, `mm_coopmat_plan`)
    reads `GEMM_TILE` (93 references in 3 files), `gemm_tiling` (21), `GEMM_TILINGS` (23),
    `coopmat_gemm_shape` (9), `gemm_padn` (7), `staged_gemm_tile` (8), `SGEMM_BM/BN/MINTILES/MAXWASTE`
    and decides, before calling Mantle, which Mantle kernel will run. The consumer has a copy
@@ -324,7 +324,7 @@ function. Those owner rules are not violated here. The others are.
     `gemm_tensile.jl:26-30`, `gemm_cm2.jl:13-23`; "FIXED: … the paragraphs above are kept because
     they are the measurement" (`gemm.jl:1995-1998`, 52 lines on a bug that no longer exists);
     "the first version of this note missed that" (`745`); a docstring that inverts an earlier
-    docstring (`242-247`); 12 dated entries. The tools cited exist (`JuliaVision/tools/gemm_ablate.jl`,
+    docstring (`242-247`); 12 dated entries. The tools cited exist (`MantleToolbox/tools/gemm_ablate.jl`,
     `gemm_tiling_sweep.jl`, `gemm_cm2_ab.jl`, `gemm_cm2_why.jl`, `gemm_doublebuf_ab.jl`,
     `gemm_vs_cublas.jl`, `bench_gemm_padn.jl`, `bench_sam2.jl`); `mwe_tensor_gemm_nonsquare.jl`
     (`gemm_cm2.jl:69`) does not. The plan's comment rule (`recording-plan.md:1672-1681`) keeps
@@ -347,7 +347,7 @@ function. Those owner rules are not violated here. The others are.
     (`vulkan/array/gemm.jl:124-191`) are GPUArrays' bodies; `strided_gemm_kernel!` (`1935-2029`)
     is `GPUArrays.generic_matmatmul!` with a widened accumulator (`1879-1898`), i.e. a 10-line
     upstream change; `hannwindow` (`fft.jl:1005-1018`) is `DSP.hanning`; `densify` (`2335-2339`)
-    exists again as DNNKernels' own `densify` (`JuliaVision/DNNKernels/src/kernels/extern/attention.jl:302-325`);
+    exists again as DNNKernels' own `densify` (`MantleToolbox/DNNKernels/src/kernels/extern/attention.jl:302-325`);
     `launchgroup` (`indexing.jl:70-83`) restates KernelAbstractions' default group heuristic.
     The ported kernels (llama.cpp `mul_mm.comp`/`mul_mat_vec.comp`, VkFFT, rocBLAS Tensile,
     Bullet GJK/EPA) are legitimately "ours" under the plan's candidate list

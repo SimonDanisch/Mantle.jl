@@ -65,7 +65,7 @@ Source: /sim/Programmieren/VideoEdit/dev/PrintSim/src/dynamics/coupled.jl
 
 emitgraph!(g,aten,weights,dims;...) — graph builder
 Explicitly emits into caller graph, runs nothing and returns resource handles. Generalize target support and classify scratch/output lifetimes; no whole-module call! adapter is required.
-Source: /sim/Programmieren/VideoEdit/dev/JuliaVision/DNNKernels/src/emit.jl
+Source: /sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/DNNKernels/src/emit.jl
 
 sample_graph(dev,state,refs,max_depth;...) — graph factory plus target-aware builders
 Constructs Graph, calls setup/round/accumulate builders and returns it. For composition, reuse the emission bodies with an explicit target; do not claim existing factory already accepts Group or wrap it in call!.
@@ -73,7 +73,7 @@ Source: /sim/Programmieren/VideoEdit/dev/Hikari/src/integrators/volpath/graph.jl
 
 _recordstep / _declarestep! / step!(session,token) — builder versus host controller
 _recordstep constructs graph/scratch and calls _declarestep!. Public step! grows cache as needed, updates GPURefs, run!s plan and advances host position. Public step! is not the recorded builder despite its name.
-Source: /sim/Programmieren/VideoEdit/dev/JuliaVision/BonsaiRunner/src/BonsaiRunner.jl
+Source: /sim/Programmieren/VideoEdit/dev/MantleToolbox.jl/BonsaiRunner/src/BonsaiRunner.jl
 
 frame_plan! / frame_draws! — host plan cache plus draw builder
 frame_plan! selects/rebinds cached plans or constructs graph/metadata; frame_draws! emits draws. Do not record the cache controller through call!; preserve same-frame metadata/output obligations.

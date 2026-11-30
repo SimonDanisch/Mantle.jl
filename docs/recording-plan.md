@@ -756,7 +756,7 @@ API flexibility and passing scalar models are not performance evidence.
 
 | Use case | Actual consumer gate |
 |---|---|
-| DNNs | DNNKernels/JuliaVision models, precision/quantized layouts/views, repeated broadcast+matmul+reduction, candidate growth/workspace. |
+| DNNs | DNNKernels/MantleToolbox models, precision/quantized layouts/views, repeated broadcast+matmul+reduction, candidate growth/workspace. |
 | Ray tracing | Current Hikari query/wavefront typed material queues, alpha/media/lights, empty/odd/even bounces, deform -> trace and partial-prefix dirtiness; future programmable hit groups have a separate capability profile, not a deleted consumer path to restore. |
 | FEM | PrintSim assembly or matrix-free operator, independently checked solve, preconditioned Krylov/Newton/line search nesting, FP64 eligibility/convergence. |
 | Particles | AScanner/PrintSim retained birth/death/contact timesteps, compaction/sparse conversion/SpMV, zero/partial groups and GPU sizes. |

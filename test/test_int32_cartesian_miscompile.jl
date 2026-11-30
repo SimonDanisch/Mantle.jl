@@ -11,7 +11,7 @@
 # RTX 4000 Ada, and is exact on lavapipe. That is one file of Khronos-produced
 # SPIR-V failing on one driver and passing on another; our emitter is not in the
 # loop at all. (`tools/` + the GLSL sources are described in
-# `dev/JuliaVision/plans/projects/lava-core/REPORT.md`.)
+# `dev/MantleToolbox.jl/plans/projects/lava-core/REPORT.md`.)
 #
 #   producer  \  consumer      NVIDIA RTX 4000 Ada 595.336   lavapipe / LLVM 22.1.8
 #   Lava (this kernel)                    WRONG                       exact
