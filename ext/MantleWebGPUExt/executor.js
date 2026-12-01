@@ -56,7 +56,10 @@ class MantleDevice {
         this.canvases = new Map();
         this.renderLayout = null;
         this.errors = [];
-        this.onError = (e) => this.errors.push(e.error.message);
+        this.onError = (e) => this.errors.push(
+            globalThis.GPUOutOfMemoryError && e.error instanceof GPUOutOfMemoryError
+                ? "GPU memory ran out. Free GPU memory or choose a smaller workload."
+                : e.error.message);
         device.addEventListener("uncapturederror", this.onError);
         this.heaps = [];              // the heaps' GPUBuffers, heap 0 first (`createHeaps`)
         this.computeLayout = null;
@@ -143,10 +146,58 @@ async function probeSubgroupSize(device) {
     }
 }
 
-// Open a device on the adapter matching `powerPreference`, with every feature
-// in `wanted` the adapter has and the adapter's own limits. Returns what the
-// Julia side needs to fill the device's capabilities.
-export async function open(powerPreference, wanted, maxCanvasScale, portableCompute = false) {
+function unsupportedCapabilities(device, required) {
+    const missing = (required.features ?? []).filter(feature => !device.features.has(feature));
+    const limits = Object.entries(required.limits ?? {}).flatMap(([name, value]) => {
+        const available = device.limits[name];
+        return available >= value ? [] : [`${name} needs ${value}, adapter provides ${available ?? "no value"}`];
+    });
+    if (missing.length) limits.unshift(`missing ${missing.join(", ")}`);
+    return limits;
+}
+
+async function openAdapter(key, powerPreference, wanted, portableCompute, required) {
+    const failures = new Set();
+    const preferences = new Set([powerPreference, undefined, "high-performance", "low-power"]);
+    for (const preference of preferences) {
+        let adapter;
+        try {
+            adapter = await navigator.gpu.requestAdapter(preference ? { powerPreference: preference } : {});
+        } catch (error) {
+            failures.add(error.message);
+            continue;
+        }
+        if (!adapter) continue;
+        const unsupported = unsupportedCapabilities(adapter, required);
+        const info = adapter.info;
+        if (required.subgroup && info?.subgroupMinSize && info?.subgroupMaxSize &&
+            (required.subgroup < info.subgroupMinSize || required.subgroup > info.subgroupMaxSize)) {
+            unsupported.push(`needs ${required.subgroup}-lane subgroups, adapter reports ${info.subgroupMinSize}–${info.subgroupMaxSize}`);
+        }
+        if (unsupported.length) {
+            failures.add(unsupported.join("; "));
+            continue;
+        }
+        const requiredFeatures = [...new Set([...(required.features ?? []), ...wanted.filter(f => adapter.features.has(f))])];
+        const requiredLimits = {};
+        for (const name of LIMITS) {
+            if (portableCompute && name.startsWith("maxCompute") && !(name in (required.limits ?? {}))) continue;
+            if (adapter.limits[name] !== undefined) requiredLimits[name] = adapter.limits[name];
+        }
+        try {
+            const device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
+            return new BrowserDevice(key, adapter, device);
+        } catch (error) {
+            failures.add(`could not create a device (${error.message})`);
+        }
+    }
+    if (failures.size) throw new Error(`No WebGPU adapter could run this workload. ${[...failures].join(". ")}.`);
+    throw new Error("This browser could not open a WebGPU adapter. Check that graphics acceleration is enabled.");
+}
+
+// Prefer the requested adapter and try the other browser hints if it is
+// unavailable or lacks the workload's required features and limits.
+export async function open(powerPreference, wanted, maxCanvasScale, portableCompute = false, required = {}) {
     if (!navigator.gpu) {
         if (!globalThis.isSecureContext) {
             throw new Error("WebGPU requires a secure page context. Open the result over HTTPS.");
@@ -156,19 +207,11 @@ export async function open(powerPreference, wanted, maxCanvasScale, portableComp
     const key = JSON.stringify([powerPreference, wanted, portableCompute]);
     let browserDevice = idleDevice;
     idleDevice = null;
-    if (browserDevice?.key !== key || browserDevice.lost !== null) {
+    if (browserDevice?.key !== key || browserDevice.lost !== null ||
+        unsupportedCapabilities(browserDevice.device, required).length ||
+        (required.subgroup && browserDevice.subgroupSize !== required.subgroup)) {
         browserDevice?.device.destroy();
-        const adapter = await navigator.gpu.requestAdapter({ powerPreference });
-        if (!adapter) throw new Error(
-            "This browser could not open a WebGPU adapter. Check that graphics acceleration is enabled.");
-        const requiredFeatures = wanted.filter((f) => adapter.features.has(f));
-        const requiredLimits = {};
-        for (const k of LIMITS) {
-            if (portableCompute && k.startsWith("maxCompute")) continue;
-            requiredLimits[k] = adapter.limits[k];
-        }
-        const device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
-        browserDevice = new BrowserDevice(key, adapter, device);
+        browserDevice = await openAdapter(key, powerPreference, wanted, portableCompute, required);
     }
     const { adapter, device } = browserDevice;
     const features = Array.from(device.features);
@@ -176,17 +219,21 @@ export async function open(powerPreference, wanted, maxCanvasScale, portableComp
     const d = new MantleDevice(browserDevice);
     d.maxCanvasScale = maxCanvasScale ?? Infinity;
     if (browserDevice.subgroupSize === undefined) {
-        browserDevice.subgroupSize = info.subgroupMaxSize || 0;
+        browserDevice.subgroupSize = features.includes("subgroups") ? info.subgroupMaxSize || 0 : 0;
     }
-    if (info.vendor === "apple" && features.includes("subgroups") && !browserDevice.probedSubgroups) {
-        try {
+    try {
+        if (features.includes("subgroups") && !browserDevice.probedSubgroups &&
+            (info.vendor === "apple" || !browserDevice.subgroupSize)) {
             browserDevice.subgroupSize = await probeSubgroupSize(device);
-            d.check();
             browserDevice.probedSubgroups = true;
-        } catch (error) {
-            device.destroy();
-            throw error;
         }
+        // A request can resolve with a device that is already lost.
+        await Promise.race([device.lost, Promise.resolve()]);
+        d.check();
+    } catch (error) {
+        device.removeEventListener("uncapturederror", d.onError);
+        device.destroy();
+        throw error;
     }
     const id = ++nextDeviceId;
     devices.set(id, d);
@@ -275,6 +322,11 @@ export async function readMapped(id, bufid, offset, size) {
 // binds them all after the arguments. Before any pipeline.
 export function createHeaps(id, ids, size, gateShaders) {
     guarded(id, (d) => {
+        const unsupported = unsupportedCapabilities(d.device, { limits: {
+            maxBufferSize: size, maxStorageBufferBindingSize: size,
+            maxStorageBuffersPerShaderStage: ids.length + 1,
+        } });
+        if (unsupported.length) throw new Error(`The WebGPU heap does not fit. ${unsupported.join("; ")}.`);
         d.gateShaders = gateShaders;
         const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST |
                       GPUBufferUsage.INDEX | GPUBufferUsage.INDIRECT;
@@ -1075,10 +1127,13 @@ export async function finish(id) {
     const status = d.status;
     if (status === null) return 0;
     d.status = null;
-    await status.mapAsync(GPUMapMode.READ);
-    const word = new Uint32Array(status.getMappedRange())[0];
-    status.unmap();
-    status.destroy();
+    let word;
+    try {
+        await status.mapAsync(GPUMapMode.READ);
+        word = new Uint32Array(status.getMappedRange())[0];
+    } finally {
+        status.destroy();
+    }
     if (word !== 0) d.device.queue.writeBuffer(d.heaps[0], 0, new Uint32Array([0]));
     return word;
 }

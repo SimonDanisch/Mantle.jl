@@ -210,7 +210,8 @@ const WANTED_FEATURES = ["subgroups", "shader-f16", "timestamp-query", "chromium
                          "float32-filterable", "float32-blendable", "indirect-first-instance"]
 
 """
-`Mantle.webgpudevice(page; memory)`: `memory`, 1 GiB by default, is split into as
+`Mantle.webgpudevice(page; memory)`: `memory` defaults to up to 1 GiB, capped by
+the adapter's storage limits. The budget is split into as
 few heaps as the device's storage binding and buffer sizes allow, at most one fewer
 than its storage buffers per shader stage (the arguments take one) and Lava's
 `WEBGPU_MAX_HEAPS`. Set `max_heap_size` to cap each binding for a portable export.
@@ -221,38 +222,49 @@ For offline exports, `record_call(name, args)` observes executor commands
 before they are sent, with all shader sources supplied inline.
 """
 function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-performance",
-                             memory::Integer = 2^30, max_canvas_scale::Union{Nothing,Real} = nothing,
+                             memory::Union{Nothing,Integer} = nothing, max_canvas_scale::Union{Nothing,Real} = nothing,
                              max_heap_size::Integer = typemax(Int), portable_compute::Bool = false,
                              record_call = nothing)
     max_heap_size >= HEAP_ALIGN ||
         throw(ArgumentError("max_heap_size must be at least $HEAP_ALIGN bytes"))
+    memory === nothing || memory > 0 || throw(ArgumentError("memory must be positive"))
     if max_canvas_scale !== nothing
         isfinite(max_canvas_scale) && max_canvas_scale > 0 ||
             throw(ArgumentError("max_canvas_scale must be finite and positive"))
     end
     executor = Bonito.url(session, webgpu_executor_asset())
     info = call(session, "open", power, WANTED_FEATURES, max_canvas_scale, portable_compute; executor)
-    limits = info["limits"]
-    perheap = min(Int(limits["maxStorageBufferBindingSize"]), Int(limits["maxBufferSize"]), max_heap_size)
-    perheap = fld(perheap, HEAP_ALIGN) * HEAP_ALIGN
-    maxheaps = min(Int(limits["maxStorageBuffersPerShaderStage"]) - 1, Lava.WEBGPU_MAX_HEAPS)
-    nheaps = cld(Int(memory), perheap)
-    nheaps <= maxheaps || throw(ArgumentError(
-        "$memory bytes need $nheaps heaps of at most $perheap bytes; this device binds $maxheaps"))
-    heapsize = cld(cld(Int(memory), nheaps), HEAP_ALIGN) * HEAP_ALIGN
-    heaps = collect(2:nheaps + 1)
-    sub = Int(get(info, "subgroupSize", info["subgroupMaxSize"]))
-    caps = Mantle.DeviceCaps(false, 0, sub, 0, Int(limits["maxComputeWorkgroupStorageSize"]),
-                             Int(limits["maxComputeInvocationsPerWorkgroup"]), 0, 0)
-    d = WebGPUDevice(session, Int(info["id"]), heaps, 1, heapsize, [HeapAllocator(heapsize) for _ in heaps],
-                     Tuple{Int, Int, Int}[], Int[], Threads.SpinLock(), info, caps, Dict(), Dict(), 0, ReentrantLock(),
-                     Mantle.Pool(), Mantle.AccessCache(), Mantle.BufferLedger(), UInt64(0),
-                     Dict{String, Any}[], UInt8[], 0, nheaps + 1, nothing, false)
-    d.info[:executor_url] = executor
-    record_call === nothing || (d.info[:record_call] = record_call)
-    post(d, "createBuffer", d.id, d.args, ARGBUFFER)
-    post(d, "createHeaps", d.id, heaps, heapsize)
-    return d
+    id = Int(info["id"])
+    try
+        limits = info["limits"]
+        perheap = min(Int(limits["maxStorageBufferBindingSize"]), Int(limits["maxBufferSize"]), max_heap_size)
+        perheap = fld(perheap, HEAP_ALIGN) * HEAP_ALIGN
+        maxheaps = min(Int(limits["maxStorageBuffersPerShaderStage"]) - 1, Lava.WEBGPU_MAX_HEAPS)
+        perheap > HEAP_ALIGN && maxheaps > 0 ||
+            throw(ArgumentError("The WebGPU adapter has insufficient storage-buffer capacity"))
+        budget = memory === nothing ? min(2^30, maxheaps * perheap) : Int(memory)
+        nheaps = cld(budget, perheap)
+        nheaps <= maxheaps || throw(ArgumentError(
+            "The WebGPU workload needs $budget bytes of heap space. This adapter can bind $maxheaps heaps of up to $perheap bytes each. Choose a smaller memory budget."))
+        heapsize = max(2 * HEAP_ALIGN, cld(cld(budget, nheaps), HEAP_ALIGN) * HEAP_ALIGN)
+        heaps = collect(2:nheaps + 1)
+        sub = Int(get(info, "subgroupSize", info["subgroupMaxSize"]))
+        caps = Mantle.DeviceCaps(false, 0, sub, 0, Int(limits["maxComputeWorkgroupStorageSize"]),
+                                 Int(limits["maxComputeInvocationsPerWorkgroup"]), 0, 0)
+        d = WebGPUDevice(session, id, heaps, 1, heapsize, [HeapAllocator(heapsize) for _ in heaps],
+                         Tuple{Int, Int, Int}[], Int[], Threads.SpinLock(), info, caps, Dict(), Dict(), 0, ReentrantLock(),
+                         Mantle.Pool(), Mantle.AccessCache(), Mantle.BufferLedger(), UInt64(0),
+                         Dict{String, Any}[], UInt8[], 0, nheaps + 1, nothing, false)
+        d.info[:executor_url] = executor
+        record_call === nothing || (d.info[:record_call] = record_call)
+        post(d, "createBuffer", d.id, d.args, ARGBUFFER)
+        post(d, "createHeaps", d.id, heaps, heapsize)
+        call(d, "finish", d.id)
+        return d
+    catch
+        post(session, "close", id, false; executor)
+        rethrow()
+    end
 end
 
 """
@@ -463,7 +475,7 @@ function kigrid(d::WebGPUDevice, groups::Dims{3})
     (groups[1] > maxgroups[1] && groups[2] == 1 && groups[3] == 1) || return groups, false
     return Mantle.pad_to_3d(maxgroups, (groups[1],)), true
 end
-KI.sub_group_size(d::WebGPUDevice) = Int(d.info["subgroupMaxSize"])
+KI.sub_group_size(d::WebGPUDevice) = d.caps.subgroup
 
 # ── arrays ────────────────────────────────────────────────────────────────────
 

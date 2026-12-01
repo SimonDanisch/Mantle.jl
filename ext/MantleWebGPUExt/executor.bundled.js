@@ -46,7 +46,7 @@ class MantleDevice {
         this.canvases = new Map();
         this.renderLayout = null;
         this.errors = [];
-        this.onError = (e)=>this.errors.push(e.error.message);
+        this.onError = (e)=>this.errors.push(globalThis.GPUOutOfMemoryError && e.error instanceof GPUOutOfMemoryError ? "GPU memory ran out. Free GPU memory or choose a smaller workload." : e.error.message);
         device.addEventListener("uncapturederror", this.onError);
         this.heaps = [];
         this.computeLayout = null;
@@ -167,7 +167,72 @@ async function probeSubgroupSize(device) {
         result.destroy();
     }
 }
-async function open(powerPreference, wanted, maxCanvasScale) {
+function unsupportedCapabilities(device, required) {
+    const missing = (required.features ?? []).filter((feature)=>!device.features.has(feature));
+    const limits = Object.entries(required.limits ?? {}).flatMap(([name, value])=>{
+        const available = device.limits[name];
+        return available >= value ? [] : [
+            `${name} needs ${value}, adapter provides ${available ?? "no value"}`
+        ];
+    });
+    if (missing.length) limits.unshift(`missing ${missing.join(", ")}`);
+    return limits;
+}
+async function openAdapter(key, powerPreference, wanted, portableCompute, required) {
+    const failures = new Set();
+    const preferences = new Set([
+        powerPreference,
+        undefined,
+        "high-performance",
+        "low-power"
+    ]);
+    for (const preference of preferences){
+        let adapter;
+        try {
+            adapter = await navigator.gpu.requestAdapter(preference ? {
+                powerPreference: preference
+            } : {});
+        } catch (error) {
+            failures.add(error.message);
+            continue;
+        }
+        if (!adapter) continue;
+        const unsupported = unsupportedCapabilities(adapter, required);
+        const info = adapter.info;
+        if (required.subgroup && info?.subgroupMinSize && info?.subgroupMaxSize && (required.subgroup < info.subgroupMinSize || required.subgroup > info.subgroupMaxSize)) {
+            unsupported.push(`needs ${required.subgroup}-lane subgroups, adapter reports ${info.subgroupMinSize}–${info.subgroupMaxSize}`);
+        }
+        if (unsupported.length) {
+            failures.add(unsupported.join("; "));
+            continue;
+        }
+        const requiredFeatures = [
+            ...new Set([
+                ...required.features ?? [],
+                ...wanted.filter((f)=>adapter.features.has(f))
+            ])
+        ];
+        const requiredLimits = {};
+        for (const name of LIMITS){
+            if (portableCompute && name.startsWith("maxCompute") && !(name in (required.limits ?? {}))) continue;
+            if (adapter.limits[name] !== undefined) requiredLimits[name] = adapter.limits[name];
+        }
+        try {
+            const device = await adapter.requestDevice({
+                requiredFeatures,
+                requiredLimits
+            });
+            return new BrowserDevice(key, adapter, device);
+        } catch (error) {
+            failures.add(`could not create a device (${error.message})`);
+        }
+    }
+    if (failures.size) throw new Error(`No WebGPU adapter could run this workload. ${[
+        ...failures
+    ].join(". ")}.`);
+    throw new Error("This browser could not open a WebGPU adapter. Check that graphics acceleration is enabled.");
+}
+async function open(powerPreference, wanted, maxCanvasScale, portableCompute = false, required = {}) {
     if (!navigator.gpu) {
         if (!globalThis.isSecureContext) {
             throw new Error("WebGPU requires a secure page context. Open the result over HTTPS.");
@@ -176,24 +241,14 @@ async function open(powerPreference, wanted, maxCanvasScale) {
     }
     const key = JSON.stringify([
         powerPreference,
-        wanted
+        wanted,
+        portableCompute
     ]);
     let browserDevice = idleDevice;
     idleDevice = null;
-    if (browserDevice?.key !== key || browserDevice.lost !== null) {
+    if (browserDevice?.key !== key || browserDevice.lost !== null || unsupportedCapabilities(browserDevice.device, required).length || required.subgroup && browserDevice.subgroupSize !== required.subgroup) {
         browserDevice?.device.destroy();
-        const adapter = await navigator.gpu.requestAdapter({
-            powerPreference
-        });
-        if (!adapter) throw new Error("no WebGPU adapter for powerPreference " + powerPreference);
-        const requiredFeatures = wanted.filter((f)=>adapter.features.has(f));
-        const requiredLimits = {};
-        for (const k of LIMITS)requiredLimits[k] = adapter.limits[k];
-        const device = await adapter.requestDevice({
-            requiredFeatures,
-            requiredLimits
-        });
-        browserDevice = new BrowserDevice(key, adapter, device);
+        browserDevice = await openAdapter(key, powerPreference, wanted, portableCompute, required);
     }
     const { adapter , device  } = browserDevice;
     const features = Array.from(device.features);
@@ -201,17 +256,22 @@ async function open(powerPreference, wanted, maxCanvasScale) {
     const d = new MantleDevice(browserDevice);
     d.maxCanvasScale = maxCanvasScale ?? Infinity;
     if (browserDevice.subgroupSize === undefined) {
-        browserDevice.subgroupSize = info.subgroupMaxSize || 0;
+        browserDevice.subgroupSize = features.includes("subgroups") ? info.subgroupMaxSize || 0 : 0;
     }
-    if (info.vendor === "apple" && features.includes("subgroups") && !browserDevice.probedSubgroups) {
-        try {
+    try {
+        if (features.includes("subgroups") && !browserDevice.probedSubgroups && (info.vendor === "apple" || !browserDevice.subgroupSize)) {
             browserDevice.subgroupSize = await probeSubgroupSize(device);
-            d.check();
             browserDevice.probedSubgroups = true;
-        } catch (error) {
-            device.destroy();
-            throw error;
         }
+        await Promise.race([
+            device.lost,
+            Promise.resolve()
+        ]);
+        d.check();
+    } catch (error) {
+        device.removeEventListener("uncapturederror", d.onError);
+        device.destroy();
+        throw error;
     }
     const id = ++nextDeviceId;
     devices.set(id, d);
@@ -238,6 +298,12 @@ function dev(id) {
     if (d === undefined) throw new Error("no Mantle WebGPU device " + id);
     return d;
 }
+function watchDeviceLoss(id, listener) {
+    dev(id).device.lost.then((info)=>listener?.(info));
+    return ()=>{
+        listener = null;
+    };
+}
 function guarded(id, f) {
     try {
         f(dev(id));
@@ -247,18 +313,19 @@ function guarded(id, f) {
         d.errors.push(e.message);
     }
 }
-function close(id) {
+function close(id, reuse = true) {
     const d = devices.get(id);
     if (d === undefined) return;
     for (const b of d.buffers.values())b.destroy();
     for (const t of d.textures.values())t.destroy();
     d.gateGrid?.destroy();
+    d.status?.destroy();
     for (const gate of d.gates.values())gate.params.destroy();
     for (const surface of d.canvases.values())closeCanvas(surface);
     d.device.removeEventListener("uncapturederror", d.onError);
     devices.delete(id);
     const browserDevice = d.browserDevice;
-    if (d.pendingPipelines === 0 && browserDevice.lost === null && browserDevice.pipelines.size > 0) {
+    if (reuse && d.pendingPipelines === 0 && browserDevice.lost === null && browserDevice.pipelines.size > 0) {
         idleDevice?.device.destroy();
         idleDevice = browserDevice;
     } else {
@@ -289,8 +356,17 @@ async function readMapped(id, bufid, offset, size) {
     d.check();
     return bytes;
 }
-function createHeaps(id, ids, size) {
+function createHeaps(id, ids, size, gateShaders) {
     guarded(id, (d)=>{
+        const unsupported = unsupportedCapabilities(d.device, {
+            limits: {
+                maxBufferSize: size,
+                maxStorageBufferBindingSize: size,
+                maxStorageBuffersPerShaderStage: ids.length + 1
+            }
+        });
+        if (unsupported.length) throw new Error(`The WebGPU heap does not fit. ${unsupported.join("; ")}.`);
+        d.gateShaders = gateShaders;
         const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST | GPUBufferUsage.INDEX | GPUBufferUsage.INDIRECT;
         d.heaps = ids.map((b)=>{
             const buf = d.device.createBuffer({
@@ -1109,18 +1185,14 @@ function begin(d, argbuffer, argdata) {
     if (argdata.length > 0) d.device.queue.writeBuffer(d.buffers.get(argbuffer), 0, argdata);
     return d.device.createCommandEncoder();
 }
-function encodeGate(d, enc, c, staging) {
-    const counted = c.counter !== undefined;
-    if (d.gateGrid === null) {
-        d.gateGrid = d.device.createBuffer({
-            size: 12,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT
+function gateShaderSource(heapCount, counted) {
+    if (counted) {
+        const heaps = Array.from({
+            length: heapCount
         });
-    }
-    if (counted && d.countGatePipeline === null) {
-        const bindings = d.heaps.map((_, heap)=>`@group(0) @binding(${heap + 3}) var<storage, read> heap${heap}: array<u32>;`).join("\n");
-        const cases = d.heaps.map((_, heap)=>`case ${heap}u: { return heap${heap}[word]; }`).join("\n");
-        const code = `
+        const bindings = heaps.map((_, heap)=>`@group(0) @binding(${heap + 3}) var<storage, read> heap${heap}: array<u32>;`).join("\n");
+        const cases = heaps.map((_, heap)=>`case ${heap}u: { return heap${heap}[word]; }`).join("\n");
+        return `
             @group(0) @binding(0) var<storage, read> args: array<u32>;
             @group(0) @binding(1) var<uniform> config: array<vec4u, 2>;
             @group(0) @binding(2) var<storage, read_write> grid: array<u32>;
@@ -1139,30 +1211,32 @@ function encodeGate(d, enc, c, staging) {
                 grid[1] = 1u;
                 grid[2] = 1u;
             }`;
+    }
+    return `
+        @group(0) @binding(0) var<storage, read> flags: array<u32>;
+        @group(0) @binding(1) var<uniform> config: vec4u;
+        @group(0) @binding(2) var<storage, read_write> grid: array<u32>;
+        @compute @workgroup_size(1) fn main() {
+            grid[0] = select(0u, config.y, flags[config.x] != 0u);
+            grid[1] = config.z;
+            grid[2] = config.w;
+        }`;
+}
+function encodeGate(d, enc, c, staging) {
+    const counted = c.counter !== undefined;
+    if (d.gateGrid === null) {
+        d.gateGrid = d.device.createBuffer({
+            size: 12,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT
+        });
+    }
+    const keyForPipeline = counted ? "countGatePipeline" : "gatePipeline";
+    if (d[keyForPipeline] === null) {
+        const code = d.gateShaders?.[counted ? "counted" : "predicate"] ?? gateShaderSource(d.heaps.length, counted);
         const module = d.device.createShaderModule({
             code
         });
-        d.countGatePipeline = d.device.createComputePipeline({
-            layout: "auto",
-            compute: {
-                module,
-                entryPoint: "main"
-            }
-        });
-    } else if (!counted && d.gatePipeline === null) {
-        const code = `
-            @group(0) @binding(0) var<storage, read> flags: array<u32>;
-            @group(0) @binding(1) var<uniform> config: vec4u;
-            @group(0) @binding(2) var<storage, read_write> grid: array<u32>;
-            @compute @workgroup_size(1) fn main() {
-                grid[0] = select(0u, config.y, flags[config.x] != 0u);
-                grid[1] = config.z;
-                grid[2] = config.w;
-            }`;
-        const module = d.device.createShaderModule({
-            code
-        });
-        d.gatePipeline = d.device.createComputePipeline({
+        d[keyForPipeline] = d.device.createComputePipeline({
             layout: "auto",
             compute: {
                 module,
@@ -1452,10 +1526,13 @@ async function finish(id) {
     const status = d.status;
     if (status === null) return 0;
     d.status = null;
-    await status.mapAsync(GPUMapMode.READ);
-    const word = new Uint32Array(status.getMappedRange())[0];
-    status.unmap();
-    status.destroy();
+    let word;
+    try {
+        await status.mapAsync(GPUMapMode.READ);
+        word = new Uint32Array(status.getMappedRange())[0];
+    } finally{
+        status.destroy();
+    }
     if (word !== 0) d.device.queue.writeBuffer(d.heaps[0], 0, new Uint32Array([
         0
     ]));
@@ -1463,6 +1540,7 @@ async function finish(id) {
 }
 export { ARGS_WINDOW as ARGS_WINDOW };
 export { open as open };
+export { watchDeviceLoss as watchDeviceLoss };
 export { close as close };
 export { createBuffer as createBuffer };
 export { createReadback as createReadback };
@@ -1484,6 +1562,7 @@ export { createTexture as createTexture };
 export { uploadTexture as uploadTexture };
 export { readAttachment as readAttachment };
 export { submit as submit };
+export { gateShaderSource as gateShaderSource };
 export { retireTextures as retireTextures };
 export { record as record };
 export { forget as forget };
