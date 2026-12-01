@@ -108,12 +108,14 @@ end
 
     # dtype: the shared blocks are Float32, so anything wider has to keep the
     # per-element kernel or it would silently round through Float32.
-    @testset "only fp32 destinations take the staged path" begin
+    @testset "staged destination precision" begin
         M = N = K = 512
         c32 = KA.allocate(back, Float32, M, N)
         a32 = KA.allocate(back, Float32, M, K)
         b32 = KA.allocate(back, Float32, K, N)
         @test Mantle.staged_gemm_ok(c32, a32, b32, M, N)
+        c16 = KA.allocate(back, Float16, M, N)
+        @test Mantle.staged_gemm_ok(c16, a32, b32, M, N)
 
         if extended_test_precision()
             c64 = KA.allocate(back, Float64, M, N)
@@ -173,12 +175,9 @@ end
         @test checked >= 10
     end
 
-    # The per-element kernel reduces in `gemmaccum(eltype(C))`, not in `eltype(C)`.
-    # Reducing in `eltype(C)` sums the whole K loop in fp16 for an fp16
-    # destination, which is reachable and not rare: `mul!`'s coopmat gate and
-    # `staged_gemm_ok` both require an fp32 destination, so every fp16-into-fp16
-    # product lands there. Instrumenting MatAnyone found 29 of its 132 `matmul!`
-    # calls doing exactly this at K = 256..769.
+    # Both scalar kernels accumulate in fp32 for an fp16 destination.
+    # Instrumenting MatAnyone found 29 of its 132 `matmul!` calls using this
+    # precision at K = 256..769.
     #
     # The tolerances below are the point. Reducing in fp32 and storing once lands
     # at fp16's own store floor, ~3e-4 (eps(Float16)/2); reducing in fp16 grows as
@@ -201,13 +200,16 @@ end
             A = KA.allocate(back, Float16, M, K); copyto!(A, Ah)
             B = KA.allocate(back, Float16, K, N); copyto!(B, Bh)
             C = KA.allocate(back, Float16, M, N)
-            # fp16 operands into an fp16 destination: declines coopmat (fp32
-            # destination required) and declines the staged kernel (likewise), so
-            # this is the per-element kernel by construction.
-            @test !Mantle.staged_gemm_ok(C, A, B, M, N)
-            mul!(C, A, B); KA.synchronize(back)
-            ref = Float64.(Ah) * Float64.(Bh)
-            @test maximum(abs.(Float64.(Array(C)) .- ref)) / maximum(abs, ref) < 1.5e-3
+            initial = fill(Float16(0.5), M, N)
+            α, β = 0.9f0, 0.25f0
+            ref = α .* (Float64.(Ah) * Float64.(Bh)) .+ β .* initial
+            for tile_depth in (0, Mantle.staged_gemm_depth(Mantle.caps(back)))
+                copyto!(C, initial)
+                launches = Mantle.scalar_gemm_launches(C, A, B, M, N, K, α, β; tile_depth)
+                Mantle.runlaunches!(back, launches)
+                KA.synchronize(back)
+                @test maximum(abs.(Float64.(Array(C)) .- ref)) / maximum(abs, ref) < 1.5e-3
+            end
         end
     end
 

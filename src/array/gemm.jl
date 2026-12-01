@@ -780,6 +780,7 @@ end
 const SGEMM_BM = 64
 const SGEMM_BN = 64
 const SGEMM_BK = 32
+const SGEMM_COMPACT_BK = 16
 
 """Minimum scalar GEMM tile count, also used by DNNKernels.planewise_worth."""
 const SGEMM_MINTILES = 16
@@ -800,19 +801,19 @@ const SGEMM_WNITER = (SGEMM_WM * SGEMM_WN) ÷
                      (SGEMM_WARP * SGEMM_TM * SGEMM_TN * SGEMM_WMITER)
 const SGEMM_WSUBM = SGEMM_WM ÷ SGEMM_WMITER
 const SGEMM_WSUBN = SGEMM_WN ÷ SGEMM_WNITER
-const SGEMM_AREPS = (SGEMM_BM * SGEMM_BK) ÷ SGEMM_WG
-const SGEMM_BREPS = (SGEMM_BK * SGEMM_BN) ÷ SGEMM_WG
-const SGEMM_NKSTEP = SGEMM_BK ÷ SGEMM_BKSTEP
-
-@eval begin
+for bk in (SGEMM_BK, SGEMM_COMPACT_BK)
+    stride = bk + 2
+    areps = (SGEMM_BM * bk) ÷ SGEMM_WG
+    breps = (bk * SGEMM_BN) ÷ SGEMM_WG
+    nkstep = bk ÷ SGEMM_BKSTEP
     # M/N/K and FAST specialize address/bounds arithmetic. FAST requires exact tiles
     # and unit row strides; the general path zero-fills partial shared tiles and guards
     # stores. Precompile representative shapes to avoid compilation on first use.
-    function scalar_gemm_staged_kernel!(
-            C, A, B, ::Val{M}, ::Val{N}, ::Val{K}, ::Val{FAST},
+    @eval function scalar_gemm_staged_kernel!(
+            C, A, B, ::Val{M}, ::Val{N}, ::Val{K}, ::Val{FAST}, ::Val{$bk},
             co, cr, cc_, ao, ar, ac, bo, br, bc, α, β, nblk_m) where {M,N,K,FAST}
-        bufa = KI.localmemory(Float32, Val(($SGEMM_BM * $SGEMM_SHF,)))
-        bufb = KI.localmemory(Float32, Val(($SGEMM_BN * $SGEMM_SHF,)))
+        bufa = KI.localmemory(Float32, Val(($SGEMM_BM * $stride,)))
+        bufb = KI.localmemory(Float32, Val(($SGEMM_BN * $stride,)))
 
         tid = KI.get_local_id().x - 1
         blk = KI.get_group_id().x - 1
@@ -828,28 +829,28 @@ const SGEMM_NKSTEP = SGEMM_BK ÷ SGEMM_BKSTEP
 
         Base.Cartesian.@nexprs $SGEMM_WNITER wsic -> Base.Cartesian.@nexprs $SGEMM_TN cn ->
             Base.Cartesian.@nexprs $SGEMM_WMITER wsir -> Base.Cartesian.@nexprs $SGEMM_TM jj ->
-                s_wsic_cn_wsir_jj = zero(eltype(C))
+                s_wsic_cn_wsir_jj = 0.0f0
 
-        for kb in 0:(cld(K, $SGEMM_BK) - 1)
-            k0 = kb * $SGEMM_BK
+        for kb in 0:(cld(K, $bk) - 1)
+            k0 = kb * $bk
             # A block: rows [ir, ir+BM) x cols [k0, k0+BK); `m` runs fastest, so
             # consecutive lanes read consecutive addresses when `ar == 1`.
-            @inbounds for r in 0:($SGEMM_AREPS - 1)
+            @inbounds for r in 0:($areps - 1)
                 idx = tid + r * $SGEMM_WG
                 m, kk = splitidx(idx, Val($SGEMM_BM))
                 i = ir + m; k = k0 + kk
-                bufa[1 + m * $SGEMM_SHF + kk] = if FAST
+                bufa[1 + m * $stride + kk] = if FAST
                     Float32(A[ao + i + k * ac])
                 else
                     (i < M) & (k < K) ? Float32(A[ao + i * ar + k * ac]) : 0.0f0
                 end
             end
             # B block: rows [k0, k0+BK) x cols [ic, ic+BN); `k` runs fastest.
-            @inbounds for r in 0:($SGEMM_BREPS - 1)
+            @inbounds for r in 0:($breps - 1)
                 idx = tid + r * $SGEMM_WG
-                kk, n = splitidx(idx, Val($SGEMM_BK))
+                kk, n = splitidx(idx, Val($bk))
                 k = k0 + kk; j = ic + n
-                bufb[1 + n * $SGEMM_SHF + kk] = if FAST
+                bufb[1 + n * $stride + kk] = if FAST
                     Float32(B[bo + k + j * bc])
                 else
                     (k < K) & (j < N) ? Float32(B[bo + k * br + j * bc]) : 0.0f0
@@ -857,13 +858,13 @@ const SGEMM_NKSTEP = SGEMM_BK ÷ SGEMM_BKSTEP
             end
             KI.barrier()
 
-            @inbounds Base.Cartesian.@nexprs $SGEMM_NKSTEP ii -> begin
+            @inbounds Base.Cartesian.@nexprs $nkstep ii -> begin
                 kof = (ii - 1) * $SGEMM_BKSTEP
                 # cache_a[WMITER*TM], four k-values each: the reference's V4.
                 Base.Cartesian.@nexprs $SGEMM_WMITER wsir ->
                     Base.Cartesian.@nexprs $SGEMM_TM jj -> begin
                         ab_wsir_jj = 1 + (warp_r * $SGEMM_WM + (wsir - 1) * $SGEMM_WSUBM +
-                                          tiwr * $SGEMM_TM + (jj - 1)) * $SGEMM_SHF + kof
+                                          tiwr * $SGEMM_TM + (jj - 1)) * $stride + kof
                         a_wsir_jj_0 = bufa[ab_wsir_jj]
                         a_wsir_jj_1 = bufa[ab_wsir_jj + 1]
                         a_wsir_jj_2 = bufa[ab_wsir_jj + 2]
@@ -873,7 +874,7 @@ const SGEMM_NKSTEP = SGEMM_BK ÷ SGEMM_BKSTEP
                 Base.Cartesian.@nexprs $SGEMM_WNITER wsic ->
                     Base.Cartesian.@nexprs $SGEMM_TN cn -> begin
                         bb = 1 + (warp_c * $SGEMM_WN + (wsic - 1) * $SGEMM_WSUBN +
-                                  tiwc * $SGEMM_TN + (cn - 1)) * $SGEMM_SHF + kof
+                                  tiwc * $SGEMM_TN + (cn - 1)) * $stride + kof
                         b0 = bufb[bb]; b1 = bufb[bb + 1]
                         b2 = bufb[bb + 2]; b3 = bufb[bb + 3]
                         Base.Cartesian.@nexprs $SGEMM_WMITER wsir ->
@@ -901,8 +902,9 @@ const SGEMM_NKSTEP = SGEMM_BK ÷ SGEMM_BKSTEP
                         j = dcw_wsic_wsir + (cn - 1)
                         if FAST | ((i < M) & (j < N))
                             ci = FAST ? co + i + j * cc_ : co + i * cr + j * cc_
-                            C[ci] = iszero(β) ? s_wsic_cn_wsir_jj * α :
-                                    muladd(s_wsic_cn_wsir_jj, α, C[ci] * β)
+                            s = s_wsic_cn_wsir_jj
+                            C[ci] = eltype(C)(iszero(β) ? s * α :
+                                    muladd(s, α, Float32(C[ci]) * β))
                         end
                     end
             end
@@ -1118,12 +1120,12 @@ function coopmat_gemm_dispatch!(g, C, A, B, M::Int, N::Int, K::Int;
 end
 
 
-"""Whether Float32 output with Float16/Float32 inputs has enough scalar GEMM tiles
+"""Whether Float16/Float32 output and inputs have enough scalar GEMM tiles
 and acceptable padding waste (measured heuristics, not device thresholds).
 Float64/complex keep the strided kernel; Float32 shared buffers would lose their
 precision."""
 @inline function staged_gemm_ok(C, A, B, M, N)
-    eltype(C) === Float32 || return false
+    eltype(C) in (Float16, Float32) || return false
     (eltype(A) === Float32 || eltype(A) === Float16) || return false
     (eltype(B) === Float32 || eltype(B) === Float16) || return false
     tm, tn = cld(M, SGEMM_BM), cld(N, SGEMM_BN)
@@ -1131,9 +1133,15 @@ precision."""
     return (tm * SGEMM_BM) * (tn * SGEMM_BN) <= SGEMM_MAXWASTE * M * N
 end
 
-staged_gemm_fits(caps::DeviceCaps) =
+staged_gemm_fits(caps::DeviceCaps, depth::Int=SGEMM_BK) =
     caps.workgrouplimit >= SGEMM_WG &&
-    caps.sharedbudget >= sizeof(Float32) * (SGEMM_BM + SGEMM_BN) * SGEMM_SHF
+    caps.sharedbudget >= sizeof(Float32) * (SGEMM_BM + SGEMM_BN) * (depth + 2)
+
+function staged_gemm_depth(caps::DeviceCaps)
+    staged_gemm_fits(caps) && return SGEMM_BK
+    staged_gemm_fits(caps, SGEMM_COMPACT_BK) && return SGEMM_COMPACT_BK
+    return 0
+end
 
 # Split K widens small GEMV row grids. Consecutive lanes still walk rows;
 # partials and their reduction use Float32, converting once on final store.
@@ -1223,7 +1231,8 @@ end
 Select strided, staged or split-K GEMV launches without submitting. Operands must
 have representable gemmstrides; callers materialize other layouts explicitly.
 The caller owns explicit split-K partials; otherwise splitscratch provides them."""
-function scalar_gemm_launches(C, A, B, M, N, K, α, β; partials = nothing, staged::Bool = true)
+function scalar_gemm_launches(C, A, B, M, N, K, α, β; partials = nothing,
+                              staged::Bool = true, tile_depth::Int = SGEMM_BK)
     a = gemmstrides(A)
     b = gemmstrides(B)
     c = gemmstrides(C)
@@ -1245,17 +1254,17 @@ function scalar_gemm_launches(C, A, B, M, N, K, α, β; partials = nothing, stag
                          eltype(C)(α), eltype(C)(β)), M, 256)]
         end
     end
-    if staged && staged_gemm_ok(C, A, B, M, N)
+    if staged && tile_depth > 0 && staged_gemm_ok(C, A, B, M, N)
         nblk_m = cld(M, SGEMM_BM)
         nblk_n = cld(N, SGEMM_BN)
         # The reference's `is_aligned && is_in_bounds`, decided once on the host:
         # exact tiling in all three extents and unit row stride on every operand.
-        fast = M % SGEMM_BM == 0 && N % SGEMM_BN == 0 && K % SGEMM_BK == 0 &&
+        fast = M % SGEMM_BM == 0 && N % SGEMM_BN == 0 && K % tile_depth == 0 &&
                a[3] == 1 && b[3] == 1 && c[3] == 1
         return [ArrayLaunch(scalar_gemm_staged_kernel!,
-                    (c[1], a[1], b[1], Val(M), Val(N), Val(K), Val(fast),
+                    (c[1], a[1], b[1], Val(M), Val(N), Val(K), Val(fast), Val(tile_depth),
                      c[2], c[3], c[4], a[2], a[3], a[4], b[2], b[3], b[4],
-                     eltype(C)(α), eltype(C)(β), nblk_m),
+                     Float32(α), Float32(β), nblk_m),
                     nblk_m * nblk_n * SGEMM_WG, SGEMM_WG)]
     end
     # Use 256 threads; the native maximum underfills small output grids.
@@ -1270,8 +1279,8 @@ function gemmlaunch!(C, A, B, M, N, K, α, β)
     Ad = gemmstrides(A) === nothing ? densify(A) : A
     Bd = gemmstrides(B) === nothing ? densify(B) : B
     backend = KernelAbstractions.get_backend(gemmstrides(C)[1])
-    staged = staged_gemm_fits(caps(Device(backend)))
-    runlaunches!(backend, scalar_gemm_launches(C, Ad, Bd, M, N, K, α, β; staged))
+    tile_depth = staged_gemm_depth(caps(Device(backend)))
+    runlaunches!(backend, scalar_gemm_launches(C, Ad, Bd, M, N, K, α, β; tile_depth))
     return C
 end
 
@@ -1280,8 +1289,8 @@ end
 Declare one graph pass per selected scalar GEMM launch."""
 function scalar_gemm_dispatch!(g, C, A, B, M, N, K, α, β;
                                name::AbstractString = "gemm", partials = nothing)
-    staged = staged_gemm_fits(caps(g.dev))
-    dispatchlaunches!(g, scalar_gemm_launches(C, A, B, M, N, K, α, β; partials, staged);
+    tile_depth = staged_gemm_depth(caps(g.dev))
+    dispatchlaunches!(g, scalar_gemm_launches(C, A, B, M, N, K, α, β; partials, tile_depth);
                       name)
     return C
 end
