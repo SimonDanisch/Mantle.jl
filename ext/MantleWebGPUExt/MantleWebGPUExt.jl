@@ -400,7 +400,13 @@ Mantle.devicename(d::WebGPUDevice) = "WebGPU $(d.info["vendor"]) $(d.info["archi
 Mantle.syncbackend(::WebGPUDevice) = WebGPUAPI()
 @inline Mantle.retype_pointer(::Type{T}, p::Lava.HeapPtr) where {T} = Lava.HeapPtr{T}(p.offset, p.heap)
 Mantle.waitidle(d::WebGPUDevice) = KI.synchronize(d)
-Mantle.Raycore.refit_by_depth(::WebGPUDevice) = true
+if isdefined(Mantle.Raycore, :refit_by_depth)
+    Mantle.Raycore.refit_by_depth(::WebGPUDevice) = true
+else
+    function Mantle.Raycore.refit_lbvh!(nodes, n::Integer, leaves, ::WebGPUDevice)
+        throw(ArgumentError("WebGPU BVH refits require depth-ordered refit support from Raycore. Use Raycore#sd/webgpu with this Mantle branch."))
+    end
+end
 
 Mantle.caps(d::WebGPUDevice) = d.caps
 

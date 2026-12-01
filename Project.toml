@@ -47,7 +47,8 @@ Hikari = {url = "https://github.com/JuliaGraphics/Hikari.jl", rev = "d9ef5fc0ce7
 Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/webgpu"}
 # The graphics compiler uses Metal.jl's stage compiler extension API.
 Metal = {url = "https://github.com/JuliaGPU/Metal.jl", rev = "main"}
-Raycore = {url = "https://github.com/JuliaGeometry/Raycore.jl", rev = "master"}
+# WebGPU BVHs refit one depth at a time to order storage writes across workgroups.
+Raycore = {url = "https://github.com/JuliaGeometry/Raycore.jl", rev = "8f851f7bdd8c596caf15f0ea96e5407e8f1395c1"}
 
 [compat]
 AMDGPU = "2"
