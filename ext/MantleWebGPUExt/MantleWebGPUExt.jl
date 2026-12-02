@@ -675,7 +675,14 @@ function writeheap!(d::WebGPUDevice, heap::Int, byte::Int, bytes::Vector{UInt8})
         words[byte - first + 1:byte - first + length(bytes)] = bytes
         bytes = words
     end
-    enqueue!(d, Dict{String, Any}("op" => "write", "dst" => heapbuffer(d, heap), "offset" => first, "data" => bytes))
+    if all(iszero, bytes)
+        # Zeros are not sent: the page clears the range. What is made on the host and
+        # uploaded is zeros more often than not (the planes of a film, the counters of a
+        # queue): 92 of the 161 MB a notebook with two figures sent its page at the start.
+        enqueue!(d, Dict{String, Any}("op" => "clear", "dst" => heapbuffer(d, heap), "offset" => first, "size" => length(bytes)))
+    else
+        enqueue!(d, Dict{String, Any}("op" => "write", "dst" => heapbuffer(d, heap), "offset" => first, "data" => bytes))
+    end
     return nothing
 end
 

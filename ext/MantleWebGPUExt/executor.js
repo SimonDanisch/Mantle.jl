@@ -845,6 +845,7 @@ function encodeRender(d, enc, command, staging) {
 //   { op: "dispatch", pipeline, groups: [x, y, z], args, argoffset }
 //   { op: "copy", src, srcoffset, dst, dstoffset, size }
 //   { op: "write", dst, offset, data }   (a Uint8Array of whole words)
+//   { op: "clear", dst, offset, size }   (whole words: what a write of zeros does)
 // in order. `argdata` (a Uint8Array) is written to `argbuffer` first: the
 // dispatches' argument blocks.
 export function submit(id, commands, argbuffer, argdata) {
@@ -992,6 +993,8 @@ function encode(d, enc, commands, staging, profile = null) {
             s.unmap();
             enc.copyBufferToBuffer(s, 0, d.buffers.get(c.dst), c.offset, n);
             staging.push(s);
+        } else if (c.op === "clear") {
+            enc.clearBuffer(d.buffers.get(c.dst), c.offset, c.size);
         } else {
             throw new Error("unknown command " + c.op);
         }
