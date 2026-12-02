@@ -1038,9 +1038,13 @@ page. A shader the page rejects is an error showing its compiler diagnostics.
 end
 
 @noinline Base.@nospecializeinfer function generate_shader(@nospecialize(f), @nospecialize(tt), items, heaps, linear)
-    # A recorded plan can launch a kernel defined after its caller's world.
-    compiled = Base.invokelatest(compilewebgpu, f, tt, items)::Lava.LavaGPUKernel
-    return compiled.push_info, compute_wgsl(compiled.spirv_bytes, heaps, linear)
+    layout, source, digest = Mantle.keptresult(Mantle.keptkey(:compute, typeof(f), tt, items, heaps, linear)) do
+        # A recorded plan can launch a kernel defined after its caller's world.
+        compiled = Base.invokelatest(compilewebgpu, f, tt, items)::Lava.LavaGPUKernel
+        wgsl = compute_wgsl(compiled.spirv_bytes, heaps, linear)
+        (compiled.push_info, wgsl.source, wgsl.digest)
+    end::Tuple{Lava.PushConstantInfo, String, String}
+    return layout, ComputeWGSL(source, digest)
 end
 
 compilewebgpu(@nospecialize(f), @nospecialize(tt), items::Dims{3}) =

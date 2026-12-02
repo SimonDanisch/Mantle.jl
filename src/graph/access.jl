@@ -419,14 +419,17 @@ such as a ray-tracing shader over its material; `argtypes` start at 2. Throws
 function accessof(interp, @nospecialize(f), @nospecialize(argtypes);
                   maxdepth::Int = 24, cache = nothing)
     sig = Tuple{typeof(f), argtypes...}
-    w = Walk(interp, summaries!(cache), Base.IdSet{Any}(), maxdepth, sig)
-    touches = signaturetouches(w, sig, 0)
-    touches === nothing && throw(UnanalysableAccess(sig, Int[],
-        "a signature it cannot infer: either no single method applies, or every " *
-        "path through it throws", sig))
-    # The cached summary keeps its conditions for later callers; a dispatch's
-    # arguments come from the host, where nothing claimed a slot.
-    return map(settle, touches)
+    # (the same for the same signature and interpreter: a build keeps it, `kept.jl`)
+    return keptresult(keptkey(:access, typeof(interp), sig, maxdepth)) do
+        w = Walk(interp, summaries!(cache), Base.IdSet{Any}(), maxdepth, sig)
+        touches = signaturetouches(w, sig, 0)
+        touches === nothing && throw(UnanalysableAccess(sig, Int[],
+            "a signature it cannot infer: either no single method applies, or every " *
+            "path through it throws", sig))
+        # The cached summary keeps its conditions for later callers; a dispatch's
+        # arguments come from the host, where nothing claimed a slot.
+        map(settle, touches)
+    end::Vector{Touch}
 end
 
 """

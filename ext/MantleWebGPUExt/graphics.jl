@@ -229,10 +229,12 @@ struct WebGPUDraw
 end
 
 function raster_shader(f, tt, stage; flip_y, heaps)
-    features = Lava.TargetFeatures(webgpu = true)
-    job = Lava.lava_gfx_job(f, tt; features)
-    s = Lava.lava_compile_gfx_shader(f, tt; stage, validate = false, job)
-    return Lava.spirv_to_wgsl(reinterpret(UInt32, s.spirv_bytes); heaps, flip_y), s.push_info
+    return Mantle.keptresult(Mantle.keptkey(:raster, typeof(f), tt, stage, flip_y, heaps)) do
+        features = Lava.TargetFeatures(webgpu = true)
+        job = Lava.lava_gfx_job(f, tt; features)
+        s = Lava.lava_compile_gfx_shader(f, tt; stage, validate = false, job)
+        (Lava.spirv_to_wgsl(reinterpret(UInt32, s.spirv_bytes); heaps, flip_y), s.push_info)
+    end::Tuple{String, Lava.PushConstantInfo}
 end
 
 function raster_pipeline(d::WebGPUDevice, p::Mantle.GraphicsPipeline, colors, depth, vtt, ftt, textures;
