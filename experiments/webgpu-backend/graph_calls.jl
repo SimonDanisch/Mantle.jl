@@ -30,9 +30,9 @@ function test_webgpu_graph_calls()
             @test length(only(desc.batches)) > 1
             @test all(slot -> slot.shape == (1,) && slot.elementbytes == 4, desc.inputs)
 
-            start = count(==("replay"), calls)
+            start = count(==("runGraph"), calls)
             Mantle.run!(plan)
-            @test count(==("replay"), calls) - start == 1
+            @test count(==("runGraph"), calls) - start == 1
             @test all(==(6), Array(Mantle.storage(out)))
             pipelines = count(name -> name in ("createPipeline", "createComputePipelines"), calls)
 
@@ -41,7 +41,12 @@ function test_webgpu_graph_calls()
                 $(executor).then(async M => {
                     const id = $(device.id);
                     const graph = M.prepareGraph(id, $(desc));
-                    M.callGraph(graph, [new Int32Array([3]), new Int32Array([7])]);
+                    await M.callGraph(graph, [new Int32Array([3]), new Int32Array([99])], {
+                        batchesPerFence: 2, shouldContinue: () => false,
+                    });
+                    await M.callGraph(graph, [new Int32Array([3]), new Int32Array([7])], {
+                        batchesPerFence: 2, maxCommands: 8,
+                    });
 
                     // A module exporting a function that forwards its two
                     // arguments to the imported call_graph(i32, i64).

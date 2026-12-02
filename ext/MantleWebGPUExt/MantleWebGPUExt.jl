@@ -1676,7 +1676,8 @@ function Mantle.submitrecording!(d::WebGPUDevice, pieces::Union{Tuple{WebGPUReco
             push!(capture[2], (name = row["name"], pipeline = row["pipeline"], ns = row["ns"]))
         end
     else
-        post(d, "replay", d.id, recids, commands, d.args, args)
+        prefix = (; commands, argbuffer=d.args, argdata=args)
+        post(d, "runGraph", d.id, (; batches=[recids], prefix))
     end
     submitted!(d)
     return nothing

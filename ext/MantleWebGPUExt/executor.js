@@ -849,12 +849,7 @@ function encodeRender(d, enc, command, staging) {
 // in order. `argdata` (a Uint8Array) is written to `argbuffer` first: the
 // dispatches' argument blocks.
 export function submit(id, commands, argbuffer, argdata) {
-    guarded(id, (d) => {
-        const enc = begin(d, argbuffer, argdata);
-        const staging = [];
-        encode(d, enc, commands, staging);
-        end(d, enc, staging);
-    });
+    runGraph(id, submissionGraph("submit", [commands, argbuffer, argdata]), Infinity);
 }
 
 function begin(d, argbuffer, argdata) {
@@ -1056,9 +1051,15 @@ function recordedCommands(d, recids) {
     });
 }
 
-// Prepare the existing recorded plan. The optional inputs name fixed slots
-// in its device buffers, so host data can change without repacking arguments.
-export function prepareGraph(id, { batches, inputs = [] }) {
+// Translate version 1 capture submissions at the transport boundary.
+export function submissionGraph(name, args) {
+    const [recids, commands, argbuffer, argdata] = name === "submit" ? [[], ...args] : args;
+    return { batches: [recids], prefix: { commands, argbuffer, argdata } };
+}
+
+// Resolve a plan against the resources installed on this device. Inputs name
+// fixed slots, so callers can supply data without repacking shader arguments.
+export function prepareGraph(id, { batches, inputs = [], prefix }) {
     const d = dev(id);
     const recordings = batches.map(recids => recordedCommands(d, recids));
     const slots = inputs.map(({ buffer, offset, size }) => {
@@ -1070,31 +1071,98 @@ export function prepareGraph(id, { batches, inputs = [] }) {
         return { buffer, offset, size, target };
     });
     const sources = [...new Set(batches.flat())].map(r => [r, d.recordings.get(r)]);
-    return { id, d, recordings, slots, sources };
+    return { id, d, recordings, slots, sources, prefix, schedules: new Map() };
 }
 
-// Each run keeps the same device allocations and WGSL pipelines. Typed-array
-// views may come directly from JS or from the caller's WebAssembly memory.
-export function callGraph(graph, inputs = []) {
-    const { id, d, recordings, slots, sources } = graph;
+// Compute command-buffer boundaries once per prepared plan and size. WebGPU
+// command buffers are single-use, so each call encodes these same lists again.
+function graphSchedule(graph, maxCommands) {
+    const cached = graph.schedules.get(maxCommands);
+    if (cached) return cached;
+    const schedule = [];
+    for (const [i, batch] of graph.recordings.entries()) {
+        const lists = i === 0 && graph.prefix ? [graph.prefix.commands, ...batch] : batch;
+        let chunk = [];
+        for (const list of lists) {
+            for (const command of list) {
+                if (chunk.length === maxCommands) {
+                    schedule.push(chunk);
+                    chunk = [];
+                }
+                chunk.push(command);
+            }
+        }
+        schedule.push(chunk);
+    }
+    graph.schedules.set(maxCommands, schedule);
+    return schedule;
+}
+
+function checkGraph(graph) {
+    const { id, d, slots, sources } = graph;
     if (devices.get(id) !== d) throw new Error("Graph device is closed");
     if (sources.some(([key, commands]) => d.recordings.get(key) !== commands)) {
         throw new Error("Graph recording was released");
     }
+    for (const { buffer, target } of slots) {
+        if (d.buffers.get(buffer) !== target) throw new Error("Graph input buffer was released");
+    }
+}
+
+// Both JS and Wasm call the same prepared plan. A finite queue window lets an
+// interactive caller stop between command buffers and bounds work in flight.
+export function callGraph(graph, inputs = [], {
+    batchesPerFence = Infinity, shouldContinue = () => true, maxCommands = REPLAY_COMMANDS_PER_BUFFER,
+} = {}) {
+    const { d, slots, prefix } = graph;
+    checkGraph(graph);
+    if (maxCommands !== Infinity && (!Number.isSafeInteger(maxCommands) || maxCommands < 1)) {
+        throw new RangeError("Invalid graph command-buffer size");
+    }
+    if (batchesPerFence !== Infinity && (!Number.isSafeInteger(batchesPerFence) || batchesPerFence < 1)) {
+        throw new RangeError("Invalid graph queue window");
+    }
     if (inputs.length !== slots.length) throw new RangeError("Wrong number of graph inputs");
     for (let i = 0; i < slots.length; i++) {
-        const { buffer, size, target } = slots[i];
-        if (d.buffers.get(buffer) !== target) throw new Error("Graph input buffer was released");
-        if (!ArrayBuffer.isView(inputs[i]) || inputs[i].byteLength !== size) {
+        if (!ArrayBuffer.isView(inputs[i]) || inputs[i].byteLength !== slots[i].size) {
             throw new RangeError("Wrong size for graph input " + i);
         }
     }
-    guarded(id, () => {
+    const schedule = graphSchedule(graph, maxCommands);
+    function* submitBatches() {
         slots.forEach(({ target, offset }, i) => d.device.queue.writeBuffer(target, offset, inputs[i]));
-        for (const batch of recordings) {
-            for (const _ of replayBatches(d, batch, [], 0, [], REPLAY_COMMANDS_PER_BUFFER)) {}
+        if (prefix?.argdata.length) d.device.queue.writeBuffer(d.buffers.get(prefix.argbuffer), 0, prefix.argdata);
+        for (const [i, commands] of schedule.entries()) {
+            const enc = d.device.createCommandEncoder();
+            const staging = [];
+            encode(d, enc, commands, staging);
+            end(d, enc, staging, i === schedule.length - 1);
+            yield;
         }
-    });
+    }
+    if (batchesPerFence === Infinity) {
+        for (const _ of submitBatches()) {}
+        return;
+    }
+    return (async () => {
+        const full = () => d.submitted - d.completed >= batchesPerFence;
+        const wait = async () => {
+            await waitForSubmissions(d);
+            checkGraph(graph);
+            d.check();
+        };
+        if (full()) await wait();
+        if (!shouldContinue()) return;
+        for (const _ of submitBatches()) {
+            if (full()) await wait();
+            if (!shouldContinue()) return;
+        }
+    })();
+}
+
+// Julia's notification transport defers errors to finish/readBuffer.
+export function runGraph(id, description, maxCommands = REPLAY_COMMANDS_PER_BUFFER) {
+    guarded(id, () => callGraph(prepareGraph(id, description), [], { maxCommands }));
 }
 
 // Host imports for Wasm. Bindings are pairs of little-endian u64 byte offsets
@@ -1114,56 +1182,14 @@ export function graphImports(memory, graphs) {
     };
 }
 
-// Submit the open batch and recordings in order, preserving the argument
-// upload and exception word across command buffers.
-function* replayBatches(d, recordings, commands, argbuffer, argdata, maxCommands) {
-    let enc = begin(d, argbuffer, argdata);
-    let staging = [];
-    const batch = [];
-    for (const recording of [commands, ...recordings]) {
-        for (const command of recording) {
-            if (batch.length === maxCommands) {
-                encode(d, enc, batch, staging);
-                end(d, enc, staging, false);
-                yield;
-                enc = d.device.createCommandEncoder();
-                staging = [];
-                batch.length = 0;
-            }
-            batch.push(command);
-        }
-    }
-    encode(d, enc, batch, staging);
-    end(d, enc, staging);
-    yield;
-}
-
 export function replay(id, recids, commands, argbuffer, argdata) {
-    guarded(id, (d) => {
-        const recordings = recordedCommands(d, recids);
-        for (const _ of replayBatches(d, recordings, commands, argbuffer, argdata, REPLAY_COMMANDS_PER_BUFFER)) {}
-    });
+    runGraph(id, submissionGraph("replay", [recids, commands, argbuffer, argdata]));
 }
 
-// A single long recording can otherwise queue hundreds of command buffers
-// before the caller reaches its next synchronization point.
 export async function replayPaced(id, recids, commands, argbuffer, argdata, batchesPerFence,
                                   shouldContinue = () => true, maxCommands = REPLAY_COMMANDS_PER_BUFFER) {
-    if (!Number.isSafeInteger(maxCommands) || maxCommands < 1) throw new RangeError("Invalid replay batch size");
-    const d = dev(id);
-    const recordings = recordedCommands(d, recids);
-    const full = () => d.submitted - d.completed >= batchesPerFence;
-    const wait = async () => {
-        await waitForSubmissions(d);
-        if (devices.get(id) !== d) throw new DOMException("Replay stopped", "AbortError");
-        d.check();
-    };
-    if (full()) await wait();
-    if (!shouldContinue()) return;
-    for (const _ of replayBatches(d, recordings, commands, argbuffer, argdata, maxCommands)) {
-        if (full()) await wait();
-        if (!shouldContinue()) return;
-    }
+    const graph = prepareGraph(id, submissionGraph("replay", [recids, commands, argbuffer, argdata]));
+    return callGraph(graph, [], { batchesPerFence, shouldContinue, maxCommands });
 }
 
 // The open batch is submitted as usual. Give each recorded dispatch its own
