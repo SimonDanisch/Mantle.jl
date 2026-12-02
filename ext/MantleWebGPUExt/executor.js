@@ -1034,39 +1034,58 @@ export function forget(id, recid) {
 }
 
 
-// Replay the open batch and then the recordings in queue order. Bound the
-// command buffers for long recordings so they can yield the GPU between
-// submissions.
+// Submit the open batch and recordings in order, preserving the argument
+// upload and exception word across command buffers.
+function* replayBatches(d, recids, commands, argbuffer, argdata) {
+    const recordings = [commands];
+    for (const r of recids) {
+        const c = d.recordings.get(r);
+        if (c === undefined) throw new Error("no recording " + r);
+        recordings.push(c);
+    }
+    const maxCommands = 16;
+    let enc = begin(d, argbuffer, argdata);
+    let staging = [];
+    let count = 0;
+    for (const recording of recordings) {
+        for (let offset = 0; offset < recording.length;) {
+            if (count === maxCommands) {
+                end(d, enc, staging, false);
+                yield;
+                enc = d.device.createCommandEncoder();
+                staging = [];
+                count = 0;
+            }
+            const length = Math.min(recording.length - offset, maxCommands - count);
+            const chunk = offset === 0 && length === recording.length ? recording :
+                recording.slice(offset, offset + length);
+            encode(d, enc, chunk, staging);
+            count += length;
+            offset += length;
+        }
+    }
+    end(d, enc, staging);
+    yield;
+}
+
 export function replay(id, recids, commands, argbuffer, argdata) {
     guarded(id, (d) => {
-        const recordings = [commands];
-        for (const r of recids) {
-            const c = d.recordings.get(r);
-            if (c === undefined) throw new Error("no recording " + r);
-            recordings.push(c);
-        }
-        const maxCommands = 16;
-        let enc = begin(d, argbuffer, argdata);
-        let staging = [];
-        let count = 0;
-        for (const recording of recordings) {
-            for (let offset = 0; offset < recording.length;) {
-                if (count === maxCommands) {
-                    end(d, enc, staging, false);
-                    enc = d.device.createCommandEncoder();
-                    staging = [];
-                    count = 0;
-                }
-                const length = Math.min(recording.length - offset, maxCommands - count);
-                const chunk = offset === 0 && length === recording.length ? recording :
-                    recording.slice(offset, offset + length);
-                encode(d, enc, chunk, staging);
-                count += length;
-                offset += length;
-            }
-        }
-        end(d, enc, staging);
+        for (const _ of replayBatches(d, recids, commands, argbuffer, argdata)) {}
     });
+}
+
+// A single long recording can otherwise queue hundreds of command buffers
+// before the caller reaches its next synchronization point.
+export async function replayPaced(id, recids, commands, argbuffer, argdata, batchesPerFence) {
+    const d = dev(id);
+    let submitted = 0;
+    for (const _ of replayBatches(d, recids, commands, argbuffer, argdata)) {
+        if (++submitted < batchesPerFence) continue;
+        await d.device.queue.onSubmittedWorkDone();
+        if (devices.get(id) !== d) throw new DOMException("Replay stopped", "AbortError");
+        d.check();
+        submitted = 0;
+    }
 }
 
 // The open batch is submitted as usual. Give each recorded dispatch its own
