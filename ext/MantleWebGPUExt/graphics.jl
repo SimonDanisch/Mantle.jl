@@ -134,6 +134,8 @@ end
 
 function readattachment(a::WebGPUAttachment, ::Type{T}) where {T}
     d = a.dev
+    # (a page that is not there has drawn nothing: `absent.jl`)
+    haspage(d) || return zeros(T, a.dims)
     commands, args = takebatch!(d)
     result = GC.@preserve a call(d, "readAttachment", d.id, a.id, a.dims[1] * sizeof(T),
                                 commands, d.args, args)

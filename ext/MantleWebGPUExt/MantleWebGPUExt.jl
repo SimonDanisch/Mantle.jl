@@ -193,6 +193,11 @@ end
 
 function call(d::WebGPUDevice, name::String, args...; kw...)
     record_call!(d, name, args)
+    if !haspage(d)
+        # sent as to a page, so that sending it is compiled; the answer is given here
+        post(d.session, name, args...; executor=device_executor(d))
+        return unasked(d, Val(Symbol(name)), args...)
+    end
     return call(d.session, name, args...; executor=device_executor(d), kw...)
 end
 
@@ -220,11 +225,14 @@ WebGPU's default compute limits for offline captures. Set `max_canvas_scale` to 
 the number of render pixels per CSS pixel for interactive windows.
 For offline exports, `record_call(name, args)` observes executor commands
 before they are sent, with all shader sources supplied inline.
+`page = false` is a device whose page is not there, for a precompile workload: it
+sends nothing and answers what its page would be asked itself, as a page does whose
+GPU has run nothing, with `adapter` for what that page says about its device.
 """
 function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-performance",
                              memory::Union{Nothing,Integer} = nothing, max_canvas_scale::Union{Nothing,Real} = nothing,
                              max_heap_size::Integer = typemax(Int), portable_compute::Bool = false,
-                             record_call = nothing)
+                             record_call = nothing, page::Bool = true, adapter::AbstractDict = portable_adapter())
     max_heap_size >= HEAP_ALIGN ||
         throw(ArgumentError("max_heap_size must be at least $HEAP_ALIGN bytes"))
     memory === nothing || memory > 0 || throw(ArgumentError("memory must be positive"))
@@ -233,7 +241,8 @@ function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-perf
             throw(ArgumentError("max_canvas_scale must be finite and positive"))
     end
     executor = Bonito.url(session, webgpu_executor_asset())
-    info = call(session, "open", power, WANTED_FEATURES, max_canvas_scale, portable_compute; executor)
+    info = page ? call(session, "open", power, WANTED_FEATURES, max_canvas_scale, portable_compute; executor) :
+                  Dict{Any, Any}(adapter)
     id = Int(info["id"])
     try
         limits = info["limits"]
@@ -256,6 +265,7 @@ function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-perf
                          Mantle.Pool(), Mantle.AccessCache(), Mantle.BufferLedger(), UInt64(0),
                          Dict{String, Any}[], UInt8[], 0, nheaps + 1, nothing, false)
         d.info[:executor_url] = executor
+        d.info[:page] = page
         record_call === nothing || (d.info[:record_call] = record_call)
         post(d, "createBuffer", d.id, d.args, ARGBUFFER)
         post(d, "createHeaps", d.id, heaps, heapsize)
@@ -390,7 +400,7 @@ function Mantle.retire!(d::WebGPUDevice)
         d.window = nothing
     else
         page = Bonito.root_session(d.session)
-        isopen(page) && post(page, "close", d.id; executor=device_executor(d))
+        haspage(d) && isopen(page) && post(page, "close", d.id; executor=device_executor(d))
     end
     return nothing
 end
@@ -1667,6 +1677,7 @@ function submitrun!(d::WebGPUDevice, pl::Mantle.Plan)
 end
 Mantle.closerun!(d::WebGPUDevice, pl::Mantle.Plan, ::Union{WebGPURun, Nothing}) = submitrun!(d, pl)
 
+include("absent.jl")
 include("graphics.jl")
 
 function __init__()
