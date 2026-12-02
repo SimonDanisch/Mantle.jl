@@ -75,6 +75,8 @@ class MantleDevice {
         this.status = null;
         this.recordings = new Map();  // recording id -> its commands
         this.pendingPipelines = 0;
+        this.submitted = 0;
+        this.completed = 0;
     }
 
     check() {
@@ -722,7 +724,7 @@ function buildMipmaps(d, texture) {
         pass.draw(3);
         pass.end();
     }
-    d.device.queue.submit([enc.finish()]);
+    submitCommandBuffer(d, enc);
 }
 
 function getSampler(d, descriptor) {
@@ -1015,12 +1017,23 @@ function end(d, enc, staging, captureStatus = true) {
     const status = captureStatus ? d.device.createBuffer(
         { size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : null;
     if (status !== null) enc.copyBufferToBuffer(d.heaps[0], 0, status, 0, 4);
-    d.device.queue.submit([enc.finish()]);
+    submitCommandBuffer(d, enc);
     // Destroyed buffers live until the submissions using them are done.
     for (const s of staging) s.destroy();
     // An unread earlier status is covered: the word stays raised until `finish` clears it.
     if (d.status !== null) d.status.destroy();
     d.status = status;
+}
+
+function submitCommandBuffer(d, enc) {
+    d.device.queue.submit([enc.finish()]);
+    d.submitted++;
+}
+
+async function waitForSubmissions(d) {
+    const submitted = d.submitted;
+    await d.device.queue.onSubmittedWorkDone();
+    d.completed = Math.max(d.completed, submitted);
 }
 
 // A plan's recording: commands `replay` encodes into a command buffer each run.
@@ -1078,13 +1091,15 @@ export function replay(id, recids, commands, argbuffer, argdata) {
 // before the caller reaches its next synchronization point.
 export async function replayPaced(id, recids, commands, argbuffer, argdata, batchesPerFence) {
     const d = dev(id);
-    let submitted = 0;
-    for (const _ of replayBatches(d, recids, commands, argbuffer, argdata)) {
-        if (++submitted < batchesPerFence) continue;
-        await d.device.queue.onSubmittedWorkDone();
+    const full = () => d.submitted - d.completed >= batchesPerFence;
+    const wait = async () => {
+        await waitForSubmissions(d);
         if (devices.get(id) !== d) throw new DOMException("Replay stopped", "AbortError");
         d.check();
-        submitted = 0;
+    };
+    if (full()) await wait();
+    for (const _ of replayBatches(d, recids, commands, argbuffer, argdata)) {
+        if (full()) await wait();
     }
 }
 
@@ -1148,7 +1163,7 @@ export async function profileReplay(id, recids, commands, argbuffer, argdata) {
 // by that submission.
 export async function finish(id) {
     const d = dev(id);
-    await d.device.queue.onSubmittedWorkDone();
+    await waitForSubmissions(d);
     d.check();
     const status = d.status;
     if (status === null) return 0;
