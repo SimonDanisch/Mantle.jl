@@ -1089,7 +1089,7 @@ export function replay(id, recids, commands, argbuffer, argdata) {
 
 // A single long recording can otherwise queue hundreds of command buffers
 // before the caller reaches its next synchronization point.
-export async function replayPaced(id, recids, commands, argbuffer, argdata, batchesPerFence) {
+export async function replayPaced(id, recids, commands, argbuffer, argdata, batchesPerFence, shouldContinue = () => true) {
     const d = dev(id);
     const full = () => d.submitted - d.completed >= batchesPerFence;
     const wait = async () => {
@@ -1098,8 +1098,10 @@ export async function replayPaced(id, recids, commands, argbuffer, argdata, batc
         d.check();
     };
     if (full()) await wait();
+    if (!shouldContinue()) return;
     for (const _ of replayBatches(d, recids, commands, argbuffer, argdata)) {
         if (full()) await wait();
+        if (!shouldContinue()) return;
     }
 }
 
