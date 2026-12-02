@@ -1065,19 +1065,32 @@ eager launch passes `nothing`.
 function packargs!(p::Ptr{UInt8}, site, layout::Lava.PushConstantInfo, all_args::Tuple)
     argblockbytes(layout) <= ARGS_WINDOW ||
         error("$(argblockbytes(layout)) bytes of arguments; the binding holds $ARGS_WINDOW")
-    slots = Mantle.passedslots([Core.Typeof(a) for a in all_args])
-    length(slots) == length(layout.arg_layout) ||
-        error("$(length(slots)) passed arguments for $(length(layout.arg_layout)) kernel parameters")
-    for (k, i) in enumerate(slots)
-        offset, size = layout.arg_layout[k]
-        x = all_args[i]
-        isbits(x) || error("argument $i, a $(typeof(x)), is not isbits: WebGPU kernels take values and heap pointers")
-        # Of the type: `sizeof` of an array value is its elements' bytes.
-        sizeof(typeof(x)) == size || error("argument $i: $(sizeof(typeof(x))) bytes for a $size-byte parameter")
-        Mantle.storebits!(p + offset, x)
-        Mantle.notepacked!(site, typeof(x), p + offset)
+    return packslots!(p, site, layout, all_args)
+end
+
+# Generated for the argument types: which arguments are passed is known from them, and
+# each one is taken from the tuple by a constant index. Finding the slots at run time
+# and indexing by them allocated a vector and a box per argument, at every dispatch of
+# every frame (40 % of what a page allocated while it only rendered).
+@generated function packslots!(p::Ptr{UInt8}, site, layout::Lava.PushConstantInfo, all_args::T) where {T<:Tuple}
+    slots = Mantle.passedslots(T.parameters)
+    stores = map(enumerate(slots)) do (k, i)
+        quote
+            let (offset, size) = layout.arg_layout[$k], x = all_args[$i]
+                isbits(x) || error($("argument $i, a ") * string(typeof(x)) * ", is not isbits: WebGPU kernels take values and heap pointers")
+                # Of the type: `sizeof` of an array value is its elements' bytes.
+                sizeof(typeof(x)) == size || error($("argument $i: ") * string(sizeof(typeof(x))) * " bytes for a " * string(size) * "-byte parameter")
+                Mantle.storebits!(p + offset, x)
+                Mantle.notepacked!(site, typeof(x), p + offset)
+            end
+        end
     end
-    return nothing
+    return quote
+        $(length(slots)) == length(layout.arg_layout) ||
+            error($("$(length(slots)) passed arguments for ") * string(length(layout.arg_layout)) * " kernel parameters")
+        $(stores...)
+        return nothing
+    end
 end
 
 function packargs(layout::Lava.PushConstantInfo, all_args::Tuple)
