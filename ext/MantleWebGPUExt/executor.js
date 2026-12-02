@@ -13,6 +13,7 @@ let nextDeviceId = 0;
 let idleDevice = null;
 const MAX_PIPELINE_CACHE_BYTES = 32 * 1024 * 1024;
 const MAX_PIPELINE_CACHE_ENTRIES = 256;
+const REPLAY_COMMANDS_PER_BUFFER = 16;
 
 class BrowserDevice {
     constructor(key, adapter, device) {
@@ -899,9 +900,9 @@ export function gateShaderSource(heapCount, counted) {
         }`;
 }
 
-// Turn a device-written predicate into a dispatch grid. The grid is bound as
-// storage only during this pass, then read as an indirect command.
-function encodeGate(d, enc, c, staging) {
+// Turn a device-written predicate into a dispatch grid. The gate dispatch
+// writes it as storage, then the next dispatch reads it as indirect input.
+function encodeGate(d, pass, c, staging) {
     const counted = c.counter !== undefined;
     if (d.gateGrid === null) {
         d.gateGrid = d.device.createBuffer({ size: 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT });
@@ -944,11 +945,9 @@ function encodeGate(d, enc, c, staging) {
         }
         d.gates.set(key, gate);
     }
-    const pass = enc.beginComputePass();
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, gate.bind);
     pass.dispatchWorkgroups(1);
-    pass.end();
 }
 
 // A write is a copy from a staging buffer, so it lands in command order: a
@@ -957,11 +956,13 @@ function encode(d, enc, commands, staging, profile = null) {
     let pass = null;
     for (const c of commands) {
         if (c.op === "dispatch") {
-            if (c.gate !== undefined) {
-                if (pass !== null) { pass.end(); pass = null; }
-                encodeGate(d, enc, c, staging);
+            if (profile !== null && c.gate !== undefined) {
+                const gatePass = enc.beginComputePass();
+                encodeGate(d, gatePass, c, staging);
+                gatePass.end();
             }
             if (pass === null) pass = enc.beginComputePass(profile?.descriptor(c));
+            if (profile === null && c.gate !== undefined) encodeGate(d, pass, c, staging);
             pass.setPipeline(d.pipelines.get(c.pipeline));
             pass.setBindGroup(0, d.bindGroup(c.args), [c.argoffset]);
             if (c.gate !== undefined) {
@@ -1047,50 +1048,110 @@ export function forget(id, recid) {
 }
 
 
-// Submit the open batch and recordings in order, preserving the argument
-// upload and exception word across command buffers.
-function* replayBatches(d, recids, commands, argbuffer, argdata) {
-    const recordings = [commands];
-    for (const r of recids) {
+function recordedCommands(d, recids) {
+    return recids.map(r => {
         const c = d.recordings.get(r);
         if (c === undefined) throw new Error("no recording " + r);
-        recordings.push(c);
+        return c;
+    });
+}
+
+// Prepare the existing recorded plan. The optional inputs name fixed slots
+// in its device buffers, so host data can change without repacking arguments.
+export function prepareGraph(id, { batches, inputs = [] }) {
+    const d = dev(id);
+    const recordings = batches.map(recids => recordedCommands(d, recids));
+    const slots = inputs.map(({ buffer, offset, size }) => {
+        const target = d.buffers.get(buffer);
+        if (!target || !Number.isSafeInteger(offset) || !Number.isSafeInteger(size) ||
+            offset < 0 || size <= 0 || offset % 4 || size % 4 || size > target.size - offset) {
+            throw new RangeError("Invalid graph input slot");
+        }
+        return { buffer, offset, size, target };
+    });
+    const sources = [...new Set(batches.flat())].map(r => [r, d.recordings.get(r)]);
+    return { id, d, recordings, slots, sources };
+}
+
+// Each run keeps the same device allocations and WGSL pipelines. Typed-array
+// views may come directly from JS or from the caller's WebAssembly memory.
+export function callGraph(graph, inputs = []) {
+    const { id, d, recordings, slots, sources } = graph;
+    if (devices.get(id) !== d) throw new Error("Graph device is closed");
+    if (sources.some(([key, commands]) => d.recordings.get(key) !== commands)) {
+        throw new Error("Graph recording was released");
     }
-    const maxCommands = 16;
+    if (inputs.length !== slots.length) throw new RangeError("Wrong number of graph inputs");
+    for (let i = 0; i < slots.length; i++) {
+        const { buffer, size, target } = slots[i];
+        if (d.buffers.get(buffer) !== target) throw new Error("Graph input buffer was released");
+        if (!ArrayBuffer.isView(inputs[i]) || inputs[i].byteLength !== size) {
+            throw new RangeError("Wrong size for graph input " + i);
+        }
+    }
+    guarded(id, () => {
+        slots.forEach(({ target, offset }, i) => d.device.queue.writeBuffer(target, offset, inputs[i]));
+        for (const batch of recordings) {
+            for (const _ of replayBatches(d, batch, [], 0, [], REPLAY_COMMANDS_PER_BUFFER)) {}
+        }
+    });
+}
+
+// Host imports for Wasm. Bindings are pairs of little-endian u64 byte offsets
+// and lengths in linear memory. The caller owns the graph handles and decides
+// when to await finish or read back results.
+export function graphImports(memory, graphs) {
+    return {
+        call_graph(handle, bindings) {
+            const graph = graphs.get(handle);
+            if (!graph) throw new RangeError("Unknown graph handle");
+            const bytes = memory.buffer;
+            const table = new DataView(bytes, Number(bindings), graph.slots.length * 16);
+            const inputs = graph.slots.map((_, i) => new Uint8Array(bytes,
+                Number(table.getBigUint64(i * 16, true)), Number(table.getBigUint64(i * 16 + 8, true))));
+            callGraph(graph, inputs);
+        },
+    };
+}
+
+// Submit the open batch and recordings in order, preserving the argument
+// upload and exception word across command buffers.
+function* replayBatches(d, recordings, commands, argbuffer, argdata, maxCommands) {
     let enc = begin(d, argbuffer, argdata);
     let staging = [];
-    let count = 0;
-    for (const recording of recordings) {
-        for (let offset = 0; offset < recording.length;) {
-            if (count === maxCommands) {
+    const batch = [];
+    for (const recording of [commands, ...recordings]) {
+        for (const command of recording) {
+            if (batch.length === maxCommands) {
+                encode(d, enc, batch, staging);
                 end(d, enc, staging, false);
                 yield;
                 enc = d.device.createCommandEncoder();
                 staging = [];
-                count = 0;
+                batch.length = 0;
             }
-            const length = Math.min(recording.length - offset, maxCommands - count);
-            const chunk = offset === 0 && length === recording.length ? recording :
-                recording.slice(offset, offset + length);
-            encode(d, enc, chunk, staging);
-            count += length;
-            offset += length;
+            batch.push(command);
         }
     }
+    encode(d, enc, batch, staging);
     end(d, enc, staging);
     yield;
 }
 
 export function replay(id, recids, commands, argbuffer, argdata) {
     guarded(id, (d) => {
-        for (const _ of replayBatches(d, recids, commands, argbuffer, argdata)) {}
+        const recordings = recordedCommands(d, recids);
+        for (const _ of replayBatches(d, recordings, commands, argbuffer, argdata, REPLAY_COMMANDS_PER_BUFFER)) {}
     });
 }
 
 // A single long recording can otherwise queue hundreds of command buffers
 // before the caller reaches its next synchronization point.
-export async function replayPaced(id, recids, commands, argbuffer, argdata, batchesPerFence, shouldContinue = () => true) {
+export async function replayPaced(id, recids, commands, argbuffer, argdata, batchesPerFence,
+                                  shouldContinue = () => true, maxCommands = REPLAY_COMMANDS_PER_BUFFER) {
+    if (!Number.isSafeInteger(maxCommands) || maxCommands < 1) throw new RangeError("Invalid replay batch size");
     const d = dev(id);
+    const recordings = recordedCommands(d, recids);
     const full = () => d.submitted - d.completed >= batchesPerFence;
     const wait = async () => {
         await waitForSubmissions(d);
@@ -1099,7 +1160,7 @@ export async function replayPaced(id, recids, commands, argbuffer, argdata, batc
     };
     if (full()) await wait();
     if (!shouldContinue()) return;
-    for (const _ of replayBatches(d, recids, commands, argbuffer, argdata)) {
+    for (const _ of replayBatches(d, recordings, commands, argbuffer, argdata, maxCommands)) {
         if (full()) await wait();
         if (!shouldContinue()) return;
     }
