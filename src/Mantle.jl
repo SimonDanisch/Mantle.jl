@@ -141,6 +141,7 @@ include("graph/packing.jl")
 
 include("raytracing/batches.jl")
 include("raytracing/accel.jl")
+include("raytracing/software.jl")
 include("raytracing/geometry.jl")
 include("raytracing/instances.jl")
 include("raytracing/mutation.jl")

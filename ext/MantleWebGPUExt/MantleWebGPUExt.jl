@@ -592,6 +592,35 @@ Adapt.adapt_storage(::WebGPUAdaptor, a::WebGPUArray) = deviceview(a)
 KI.argconvert(::WebGPUDevice, x) = Adapt.adapt(WebGPUAdaptor(), x)
 Adapt.adapt_storage(d::WebGPUDevice, x::Array{T, N}) where {T, N} = copyto!(WebGPUArray{T}(d, size(x)), x)
 
+struct WebGPUReadOnlyVector{T,C} <: AbstractVector{T}
+    chunks::C
+    len::Int
+    shift::Int32
+end
+Adapt.@adapt_structure WebGPUReadOnlyVector
+WebGPUReadOnlyVector(chunks, len, shift) = WebGPUReadOnlyVector{eltype(first(chunks)),typeof(chunks)}(chunks, len, shift)
+Base.size(words::WebGPUReadOnlyVector) = (words.len,)
+Base.IndexStyle(::Type{<:WebGPUReadOnlyVector}) = IndexLinear()
+
+@inline function Base.getindex(words::WebGPUReadOnlyVector, i::Integer)
+    @boundscheck checkbounds(words, i)
+    j = i - one(i)
+    chunk = j >> words.shift
+    @inbounds return words.chunks[chunk + 1][j - (chunk << words.shift) + 1]
+end
+
+function Mantle.readonlyvector(d::WebGPUDevice, data::Vector{T}) where {T}
+    limit = (d.heapsize - HEAP_ALIGN) ÷ sizeof(T)
+    length(data) <= limit && return Mantle.devicearray(d, data)
+    block = prevpow(2, limit)
+    chunks = ntuple(cld(length(data), block)) do i
+        start = (i - 1) * block + 1
+        count = min(block, length(data) - start + 1)
+        copyto!(WebGPUArray{T}(d, (count,)), 1, data, start, count)
+    end
+    return WebGPUReadOnlyVector(chunks, length(data), Int32(trailing_zeros(block)))
+end
+
 """The bytes a read of the page returned: a typed array arrives as a MsgPack extension."""
 received(x::AbstractVector{UInt8}) = x
 received(x) = getfield(x, :data)::Vector{UInt8}

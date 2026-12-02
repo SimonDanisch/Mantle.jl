@@ -487,10 +487,17 @@ async function buildComputePipeline(d, pid, source, entry, digest, inlineDigest 
     }
     const scope = await validation;
     if (!pipeline || scope) {
-        const info = module && await module.getCompilationInfo();
-        const messages = info ? info.messages.map(m => ({
-            type: m.type, line: m.lineNum, column: m.linePos, message: m.message,
-        })) : [];
+        const messages = [];
+        if (module) {
+            try {
+                const info = await module.getCompilationInfo();
+                for (const m of info.messages) {
+                    messages.push({ type: m.type, line: m.lineNum, column: m.linePos, message: m.message });
+                }
+            } catch (e) {
+                messages.push({ type: "error", line: 0, column: 0, message: String(e.message || e) });
+            }
+        }
         for (const error of [failure, scope]) {
             if (error) messages.push({ type: "error", line: 0, column: 0, message: String(error.message || error) });
         }

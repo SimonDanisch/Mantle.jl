@@ -121,6 +121,9 @@ function devicearray(backend, data::AbstractArray)
     return a
 end
 
+"""Read-only device storage for a vector that may exceed a single buffer."""
+readonlyvector(backend, data::AbstractVector) = devicearray(backend, data)
+
 """devicearray(x, T, dims...; unified) -> AbstractGPUArray
 
 Allocate uninitialized storage on a device/backend; forward allocation keywords."""
