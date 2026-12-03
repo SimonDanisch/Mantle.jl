@@ -21,11 +21,11 @@ VulkanCore = "16167f82-ea26-5cba-b1de-ed6fd5e30a11"
 [sources]
 Mantle = {path = "../.."}
 Hikari = {url = "https://github.com/JuliaGraphics/Hikari.jl", rev = "master"}
-Raycore = {url = "https://github.com/JuliaGeometry/Raycore.jl", rev = "sd/with-texture"}
+Raycore = {url = "https://github.com/JuliaGeometry/Raycore.jl", rev = "master"}
 Makie = {url = "https://github.com/MakieOrg/Makie.jl", rev = "sd/lava-refactor", subdir = "Makie"}
 ComputePipeline = {url = "https://github.com/MakieOrg/Makie.jl", rev = "sd/lava-refactor", subdir = "ComputePipeline"}
 RayMakie = {url = "https://github.com/MakieOrg/Makie.jl", rev = "sd/lava-refactor", subdir = "RayMakie"}
-Metal = {url = "https://github.com/SimonDanisch/Metal.jl", rev = "sd/lava-refactor"}
+Metal = {url = "https://github.com/JuliaGPU/Metal.jl", rev = "main"}
 Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "main"}
 
 [compat]

@@ -366,7 +366,7 @@ Mantle.retired(d::WebGPUDevice) = d.retired
 
 Mantle.devicename(d::WebGPUDevice) = "WebGPU $(d.info["vendor"]) $(d.info["architecture"])"
 Mantle.syncbackend(::WebGPUDevice) = WebGPUAPI()
-@inline Mantle.retype_pointer(::Type{T}, p::Lava.HeapPtr) where {T} = Lava.HeapPtr{T}(p.offset, p.heap)
+@inline Mantle.retype_pointer(::Type{T}, p::Lava.HeapPtr) where {T} = Lava.reinterpret_pointer(T, p)
 Mantle.waitidle(d::WebGPUDevice) = KI.synchronize(d)
 Mantle.Raycore.refit_by_depth(::WebGPUDevice) = true
 
