@@ -164,7 +164,8 @@ end
 
     origins = gridorigins()
     t_hw, h_hw = probe(Adapt.adapt(TESTBACKEND, hw), origins)
-    t_sw, h_sw = probe(Adapt.adapt(TESTBACKEND, sw), origins)
+    # The adapted BVH borrows its arrays from `sw`, whose finalizer frees them.
+    t_sw, h_sw = GC.@preserve sw probe(Adapt.adapt(TESTBACKEND, sw), origins)
     # Something is hit, or the agreement is vacuous.
     @test count(==(UInt32(1)), h_sw) > 0
     @test h_hw == h_sw

@@ -1,4 +1,4 @@
-# Consumer patterns of JuliaVision's model calls, written against Mantle alone
+# Consumer patterns of MantleToolbox's model calls, written against Mantle alone
 # (recording-plan.md "One call, one graph"; api.md 2.2-2.5; examples.jl 11-21
 # and 38-41).
 #
@@ -242,7 +242,7 @@ end
     free!(g)
 end
 
-# DNN-02: one graph per input shape, cached by the caller (JuliaVision's
+# DNN-02: one graph per input shape, cached by the caller (MantleToolbox's
 # per-shape plans). A new shape compiles one plan and no kernel (the kernels'
 # bodies do not depend on the shape); a known shape compiles nothing. Each
 # call is one run of one graph: one submission, no host wait in run!, the

@@ -11,8 +11,8 @@ an explicit target change requires a different result.
 
 | Evidence | What already exists | Actual remaining delta |
 |---|---|---|
-| [DNNKernels migration](../../../JuliaVision/plans/2026-08-07-dnnkernels-on-mantle.md), [declared-graph baseline](../../../JuliaVision/plans/2026-09-15-declare-dont-capture-baseline.md), current emit.jl/launch.jl/plan.jl | Real Mantle graph emission, arena/view planning, SAM 2 correctness/memory/timing baselines; capture/allocator work has already been done. | Adapt changed target signatures/ownership and explicit Group propagation; preserve exporter/kernel decisions and compare with existing baselines. |
-| [ROCm model measurements](../../../JuliaVision/plans/2026-09-21-rocm-baseline.md) | Actual HIP/Mantle model results and operator-level comparisons; identifies attention/convolution gaps specifically. | Preserve existing integrations and measure changed operator selection/workspaces; do not call the entire backend/model stack unproven. |
+| [DNNKernels migration](../../../MantleToolbox.jl/plans/2026-08-07-dnnkernels-on-mantle.md), [declared-graph baseline](../../../MantleToolbox.jl/plans/2026-09-15-declare-dont-capture-baseline.md), current emit.jl/launch.jl/plan.jl | Real Mantle graph emission, arena/view planning, SAM 2 correctness/memory/timing baselines; capture/allocator work has already been done. | Adapt changed target signatures/ownership and explicit Group propagation; preserve exporter/kernel decisions and compare with existing baselines. |
+| [ROCm model measurements](../../../MantleToolbox.jl/plans/2026-09-21-rocm-baseline.md) | Actual HIP/Mantle model results and operator-level comparisons; identifies attention/convolution gaps specifically. | Preserve existing integrations and measure changed operator selection/workspaces; do not call the entire backend/model stack unproven. |
 | [Consumer source map](consumer-coverage.md): Hikari graph.jl/per_material_queues.jl/rt-pipeline.jl | Declared integrators, paired bounce rounds, typed shading queues AND actual typed closest-hit programs. | Map to new core resources/Group/program contracts and preserve numerical/image behavior; fix the specifically documented opaque-alpha shortcut rather than adopt it as reference. |
 | [Consumer source map](consumer-coverage.md): RayMakie overlay_rendering.jl/screen.jl | Real frame planning, raster/traced composition, picking, FXAA, shadows and atlas updates. | Replace old bindings/signature walks and handle invalidation with the new slots/pieces/AS lifecycle while retaining the existing features/tests. |
 | [Consumer source map](consumer-coverage.md): GPUFiltering, editor/decoder/GL bridge | GPUFiltering already depends directly on Mantle and has graph launches. The editor has a real decode/preview/interop path. | Port changed API boundaries and preserve ownership/fences until their replacement is working. This is continuation of existing ports. |
@@ -42,7 +42,7 @@ not claim that all these mechanisms are missing or necessarily slow.
 
 Mantle already has [native host import](../../src/vulkan/runtime/external.jl),
 [importablehost allocation and usage notes](../../src/runtime/api.jl), and a
-[DNNKernels cache consumer](../../../JuliaVision/DNNKernels/src/quantcache.jl).
+[DNNKernels cache consumer](../../../MantleToolbox.jl/DNNKernels/src/quantcache.jl).
 Carry these implementations and measurements forward as references. A query in
 this review session found VK_EXT_external_memory_host with 4096-byte alignment
 on the RX 7900 XTX, RTX 4000 Ada, Ryzen 7900X integrated GPU and llvmpipe. This is

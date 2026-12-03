@@ -363,7 +363,7 @@ Acceptance:
 USE-CASE COVERAGE
 
 DNN inference
-Existing: Real DNNKernels/JuliaVision ports and numerical/performance evidence exist
+Existing: Real DNNKernels/MantleToolbox ports and numerical/performance evidence exist
 Target gaps: MR-05, MR-09, MR-11, MR-13, MR-16
 
 Ray tracing

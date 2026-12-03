@@ -20,17 +20,17 @@ A custom medium written in Julia bends light around a black hole. Julia compiles
 
 Mantle is bringing the same Julia compute and graphics API to the browser. The experimental backend runs GPU passes in a Bonito session and uses Lava to compile Julia kernels and shaders to WGSL. Try it with a browser that exposes a WebGPU adapter in a secure context. [Mantle WebGPU preview](https://github.com/SimonDanisch/Mantle.jl/pull/7)
 
-The companion previews bring path-traced viewports to the browser and run selected inference workloads on the browser's GPU. [RayMakie preview](https://github.com/MakieOrg/Makie.jl/pull/5929) · [JuliaVision preview](https://github.com/SimonDanisch/JuliaVision/pull/3)
+The companion previews bring path-traced viewports to the browser and run selected inference workloads on the browser's GPU. [RayMakie preview](https://github.com/MakieOrg/Makie.jl/pull/5929) · [MantleToolbox preview](https://github.com/SimonDanisch/MantleToolbox.jl/pull/3)
 
 ## Built with Mantle
 
-### JuliaVision
+### MantleToolbox.jl
 
-GPU inference and image processing in Julia, from interactive segmentation and depth estimation to image generation and 3D reconstruction. At Compute! Paris, the same one-click SAM 2 workload ran on five GPUs from AMD, NVIDIA, and Apple. [JuliaVision](https://github.com/SimonDanisch/JuliaVision)
+GPU algorithms and model runners for Julia, including image filtering, meshing, speech, text, and 3D reconstruction. At Compute! Paris, the same one-click SAM 2 workload ran on five GPUs from AMD, NVIDIA, and Apple. [MantleToolbox](https://github.com/SimonDanisch/MantleToolbox.jl)
 
-![SAM 2 selects a fox from a single click and produces a cutout](docs/assets/showcase/juliavision-sam2.jpg)
+![SAM 2 selects a fox from a single click and produces a cutout](docs/assets/showcase/mantle-toolbox-sam2.jpg)
 
-![A generated apple image followed by three RayMakie views of the mesh reconstructed with Hunyuan3D](docs/assets/showcase/juliavision-hunyuan3d.jpg)
+![A generated apple image followed by three RayMakie views of the mesh reconstructed with Hunyuan3D](docs/assets/showcase/mantle-toolbox-hunyuan3d.jpg)
 
 *One-click segmentation with SAM 2, and an image reconstructed with Hunyuan3D and rendered with RayMakie.*
 

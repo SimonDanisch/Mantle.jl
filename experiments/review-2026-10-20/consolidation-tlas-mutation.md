@@ -24,7 +24,7 @@ is silently changed to match the other. Negative batch counts now refuse before
 creating geometry, like oversized counts.
 
 Caller search covered `src`, `ext`, `test`, Raycore, Hikari, RayMakie and
-JuliaVision. No consumer referenced the removed private registration helpers or
+MantleToolbox. No consumer referenced the removed private registration helpers or
 the deleted backend metadata fields. Existing consumer-facing `dirty`,
 `instances`, `blas_list` and adapted-form access remain available.
 

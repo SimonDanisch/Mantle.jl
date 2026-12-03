@@ -8,7 +8,7 @@ barriers, index widths and register/shared-memory layouts. Four unused tuning
 constants are deleted. Native compilation caches remain separate, open work.
 
 DNNKernels and its tuning tools now query eligibility and request the callable
-directly (JuliaVision `904d4ce`). A planning-only convolution test no longer allocates multi-gigabyte
+directly (MantleToolbox `904d4ce`). A planning-only convolution test no longer allocates multi-gigabyte
 operands. It forces gathering while checking chunk geometry: its previous
 automatic-selection assumption fails on 96 cores (684 groups versus 768 needed).
 The occupancy rule and production convolution algorithms are unchanged.

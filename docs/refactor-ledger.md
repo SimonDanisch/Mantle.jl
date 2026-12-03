@@ -142,7 +142,7 @@ Every comment and docstring checked against the code and the plan (plan,
 | id | item | baseline at 5c2d4c6 | status | evidence |
 |---|---|---|---|---|
 | P0.A6 | whole-plan benchmark (`experiments/header_indirection/plan_*.txt` shape) on the joined devices | - | open | |
-| P0.A7 | each suite's model calls timed (JuliaVision runners, Hikari, RayMakie, VideoEditor) | - | open | |
+| P0.A7 | each suite's model calls timed (MantleToolbox runners, Hikari, RayMakie, VideoEditor) | - | open | |
 | P0.A8 | new-API suite/test hooks, diagnostics/counters, FaultDevice interception and nonempty phase gates; migrate changed lifetime/Group/size/timeout/readback expectations before implementation, preserving their invariants and negative controls | - | open | |
 | P0.A9 | before/after benchmarks through the consumers' unchanged APIs (`/sim/Programmieren/VideoEdit/benchmarks/`: Makie on GLMakie, RayMakie raster and traced; SAM 2, QwenImage, TRELLIS; VideoEditor; RayDemo `run_benchmarks.jl`); baseline environment `VideoEdit-baseline` kept on each worker; the batch comparison alternates separate warm baseline/replacement workers with an A/A pair as the noise floor; fresh processes are reserved for cold-start measurements | - | open | existing benchmarks/jobs.jl and consumer acceptance baselines already provide the harness/workloads; run replacement delta against frozen baseline; evidence-index.md |
 
@@ -590,7 +590,7 @@ Every comment and docstring checked against the code and the plan (plan,
 | P6.D36 | delete `vulkan/array/gpuarrays.jl`'s duplicated paths and the eager `mapreduce.jl`/`accumulate.jl` implementations | - | open | |
 | P6.D37 | delete the Vulkan and Metal KernelInterface host copies | - | open | |
 | P6.D38 | delete the pass-level `dispatch!(p, …)`, `pass!`/`blit!`/`draw!` on a device | - | open | |
-| P6.D39 | delete the `SGEMM_*` constants; DNNKernels' direct calls of `coopmat_gemm_dispatch!` | 9 hits of `coopmat_gemm_dispatch!` in JuliaVision | open | |
+| P6.D39 | delete the `SGEMM_*` constants; DNNKernels' direct calls of `coopmat_gemm_dispatch!` | 9 hits of `coopmat_gemm_dispatch!` in MantleToolbox | open | |
 
 | id | item | baseline at 5c2d4c6 | status | evidence |
 |---|---|---|---|---|
@@ -872,15 +872,15 @@ Every comment and docstring checked against the code and the plan (plan,
 | P11.D5 | VideoEditor: `onthread` for Mantle renderers goes (the plan removes only those uses) | 10 hits of `onthread`, 3 files (VideoEditor ab160d9) | open | |
 | P11.D6 | Hikari: `fill_aux_buffers!` and `postprocess!` become methods, not deleted (plan, phase 11); what goes is their `waitidle` (P11.D16); the add side is P11.A2 | 9 hits of `fill_aux_buffers!`, 6 files (Hikari c5ca85a) | open | |
 | P11.D7 | Hikari: `notify_scene_changed` and `invalidate!` dropping plans go (scene changes never free the integrator graph). Includes P11.D15 (numbered P11.D14 before the renumbering) | 18 + 8 hits (Hikari c5ca85a), 3 files for `notify_scene_changed` | open | |
-| P11.D8 | JuliaVision: `replay!` goes (as the plan says for it) | 52 hits, 29 files (JuliaVision 2f0c3ed) | open | |
-| P11.D9 | JuliaVision: `planfor` goes (as the plan says for it) | 47 hits, 25 files (JuliaVision 2f0c3ed) | open | |
-| P11.D10 | JuliaVision: `recordedplan` goes (as the plan says for it) | 14 hits, 7 files (JuliaVision 2f0c3ed) | open | |
-| P11.D11 | JuliaVision: helper work run as its own plan or through `runonce!` becomes part of the call's graph (the plan lists `runonce!` as a pattern, "Where JuliaVision is today", not as a named delete) | 61 hits of `runonce!`, 18 files (JuliaVision 2f0c3ed) | open | |
+| P11.D8 | MantleToolbox: `replay!` goes (as the plan says for it) | 52 hits, 29 files (MantleToolbox 2f0c3ed) | open | |
+| P11.D9 | MantleToolbox: `planfor` goes (as the plan says for it) | 47 hits, 25 files (MantleToolbox 2f0c3ed) | open | |
+| P11.D10 | MantleToolbox: `recordedplan` goes (as the plan says for it) | 14 hits, 7 files (MantleToolbox 2f0c3ed) | open | |
+| P11.D11 | MantleToolbox: helper work run as its own plan or through `runonce!` becomes part of the call's graph (the plan lists `runonce!` as a pattern, "Where MantleToolbox is today", not as a named delete) | 61 hits of `runonce!`, 18 files (MantleToolbox 2f0c3ed) | open | |
 | P11.D12 | VideoEditor: the `repeat!(g, 1; while_nonzero = gate)` idiom becomes one `when!` per kernel with a `Bool` gate | 9 hits of `while_nonzero` | open | |
 | P11.A1 | VideoEditor: the engine's device passed everywhere | - | open | |
 | P11.A2 | Hikari: `fill_aux_buffers!` and `postprocess!` become methods; builds and refits are operations; one `VolPath` rendered by one task at a time through its graph's lock | - | open | |
 | P11.A3 | RayMakie: frame graphs recorded; overlay compositing through the one path | - | open | |
-| P11.A4 | JuliaVision: one graph per call; DNNKernels' GEMM, attention and convolution as `mul!`, `conv!`, `attention!` on graph arrays; `call`, `replay!`, `planfor`, `recordedplan`'s hooks go | - | open | |
+| P11.A4 | MantleToolbox: one graph per call; DNNKernels' GEMM, attention and convolution as `mul!`, `conv!`, `attention!` on graph arrays; `call`, `replay!`, `planfor`, `recordedplan`'s hooks go | - | open | |
 | P11.A5 | comments contradicting Mantle corrected in the commit that makes them wrong | - | open | |
 | P11.G1 | green: each consumer suite with two devices open; each runner's per-call assertion (one run per call, no bytes copied outside the graph, host waits only for outputs and at host nodes) | - | open | |
 
@@ -903,11 +903,11 @@ Every comment and docstring checked against the code and the plan (plan,
 | P11.A14 | RayMakie: glyph UVs in texels, normalized in the shader, so atlas growth rewrites no UV | - | open | |
 | P11.A15 | RayMakie: per-frame values (the camera matrix) as one-element arrays written by stores, inline from their upload region up to the `caps(dev)` limit | - | open | |
 | P11.A16 | RayMakie: render objects' finalizers push their hold drops through the pool's inbox | - | open | |
-| P11.A17 | JuliaVision: load is a call: load-time transposes, `hoistconstants` and quantization become one load graph per model (plan, "What removes every split", item 10) | 37 hits of `hoistconstants`, 11 files (JuliaVision 2f0c3ed) | open | |
-| P11.D17 | GPUFiltering: its internal `synchronize` and readbacks go (plan, "What removes every split", item 2) | 22 hits of `synchronize`, 12 files (JuliaVision 2f0c3ed, `GPUFiltering/`) | doing | the `synchronize` calls are gone (JuliaVision c2f859b; 3 hits left at 1018c51, all comments); readbacks remain in `goodfeatures` (`features.jl:86`) and `fitaffine`/`fithomography` (`flow.jl:117`, `:333`, fits on the CPU over the flow field), which need device reductions |
-| P11.D18 | GPUFiltering replaces launch! with shared dispatch!(target,...), retaining explicit Device/Graph/Group forwarding; no-target KA calls remain eager. Workspace uses MantleArray(target,...;scratch=true), never a graph inferred from output arrays | 31 hits of `launch!(`, 12 files (JuliaVision 1018c51, `GPUFiltering/src`) | open | GPUFiltering depends on Mantle directly since 1018c51 |
+| P11.A17 | MantleToolbox: load is a call: load-time transposes, `hoistconstants` and quantization become one load graph per model (plan, "What removes every split", item 10) | 37 hits of `hoistconstants`, 11 files (MantleToolbox 2f0c3ed) | open | |
+| P11.D17 | GPUFiltering: its internal `synchronize` and readbacks go (plan, "What removes every split", item 2) | 22 hits of `synchronize`, 12 files (MantleToolbox 2f0c3ed, `GPUFiltering/`) | doing | the `synchronize` calls are gone (MantleToolbox c2f859b; 3 hits left at 1018c51, all comments); readbacks remain in `goodfeatures` (`features.jl:86`) and `fitaffine`/`fithomography` (`flow.jl:117`, `:333`, fits on the CPU over the flow field), which need device reductions |
+| P11.D18 | GPUFiltering replaces launch! with shared dispatch!(target,...), retaining explicit Device/Graph/Group forwarding; no-target KA calls remain eager. Workspace uses MantleArray(target,...;scratch=true), never a graph inferred from output arrays | 31 hits of `launch!(`, 12 files (MantleToolbox 1018c51, `GPUFiltering/src`) | open | GPUFiltering depends on Mantle directly since 1018c51 |
 | P11.D19 | Paperhawk (github.com/SimonDanisch/Paperhawk.jl): `DeviceArrays` (`src/gpu.jl`) goes | not checked out here: count at its port | open | |
-| P11.D20 | `Mantle.storage(...)` calls go in Paperhawk, PPOCRRunner and UVDocRunner (`MantleArray` is the array; P6.D58 for `devicearray`) | 10 hits, 2 files in PPOCRRunner/UVDocRunner (JuliaVision 1018c51); Paperhawk: count at its port | open | |
+| P11.D20 | `Mantle.storage(...)` calls go in Paperhawk, PPOCRRunner and UVDocRunner (`MantleArray` is the array; P6.D58 for `devicearray`) | 10 hits, 2 files in PPOCRRunner/UVDocRunner (MantleToolbox 1018c51); Paperhawk: count at its port | open | |
 | P11.A18 | Paperhawk one graph per semantic call with nested reusable regions; persistent outputs/explicit scratch and coherent dynamic snapshots replace manual step-plan partitioning | - | open | |
 
 | id | item | baseline at 5c2d4c6 | status | evidence |
@@ -922,7 +922,7 @@ Every comment and docstring checked against the code and the plan (plan,
 
 | id | item | baseline at 5c2d4c6 | status | evidence |
 |---|---|---|---|---|
-| P12.G1 | full applicable Mantle/Hikari/RayMakie/VideoEditor/JuliaVision/Paperhawk/PrintSim and AScanner qualification on joined Linux devices; include focused FEM/particle and communication/training gates without claiming unsupported native features | - | open | |
+| P12.G1 | full applicable Mantle/Hikari/RayMakie/VideoEditor/MantleToolbox.jl/Paperhawk/PrintSim and AScanner qualification on joined Linux devices; include focused FEM/particle and communication/training gates without claiming unsupported native features | - | open | |
 | P12.G2 | Mantle, Hikari, RayMakie on the Mac | - | open | |
 | P12.A1 | a "State" section written from the results | - | open | |
 

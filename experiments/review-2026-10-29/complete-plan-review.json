@@ -736,7 +736,7 @@
   "coverage": [
     {
       "use_case": "DNN inference",
-      "baseline": "Real DNNKernels/JuliaVision ports and numerical/performance evidence exist",
+      "baseline": "Real DNNKernels/MantleToolbox ports and numerical/performance evidence exist",
       "target_gaps": [
         "MR-05",
         "MR-09",
