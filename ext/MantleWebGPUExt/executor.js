@@ -65,6 +65,7 @@ class MantleDevice {
         this.heaps = [];              // the heaps' GPUBuffers, heap 0 first (`createHeaps`)
         this.computeLayout = null;
         this.pipelineLayout = null;
+        this.computeLibrary = null;
         this.bindGroups = new Map();  // argument buffer id -> GPUBindGroup
         this.gatePipeline = null;
         this.countGatePipeline = null;
@@ -288,7 +289,8 @@ export function close(id, reuse = true) {
     // Keep one device for a later app in this page. It owns pipelines and
     // layouts only, with the old app's buffers and canvases released above.
     const browserDevice = d.browserDevice;
-    if (reuse && d.pendingPipelines === 0 && browserDevice.lost === null && browserDevice.pipelines.size > 0) {
+    if (reuse && d.pendingPipelines === 0 && browserDevice.lost === null &&
+        (d.computeLibrary !== null || browserDevice.pipelines.size > 0)) {
         idleDevice?.device.destroy();
         idleDevice = browserDevice;
     } else {
@@ -323,7 +325,30 @@ export async function readMapped(id, bufid, offset, size) {
 
 // The device's heaps, buffers `ids` of `size` bytes, and the pipeline layout that
 // binds them all after the arguments. Before any pipeline.
-export function createHeaps(id, ids, size, gateShaders) {
+function heapLayouts(browserDevice, count) {
+    const { device, layouts } = browserDevice;
+    let layout = layouts.get(count);
+    if (!layout) {
+        const entries = [{ binding: 0, visibility: GPUShaderStage.COMPUTE,
+                           buffer: { type: "read-only-storage", hasDynamicOffset: true } }];
+        for (let k = 1; k <= count; k++) {
+            entries.push({ binding: k, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } });
+        }
+        const bindGroup = device.createBindGroupLayout({ entries });
+        const pipeline = device.createPipelineLayout({ bindGroupLayouts: [bindGroup] });
+        layout = { bindGroup, pipeline };
+        layouts.set(count, layout);
+    }
+    return layout;
+}
+
+function libraryPipeline(d, key) {
+    const pipeline = d.computeLibrary?.pipelines.get(key);
+    if (!pipeline) throw new Error("Missing pipeline in the prepared compute library: " + key);
+    return pipeline;
+}
+
+export function createHeaps(id, ids, size, gateShaders, gates) {
     guarded(id, (d) => {
         const unsupported = unsupportedCapabilities(d.device, { limits: {
             maxBufferSize: size, maxStorageBufferBindingSize: size,
@@ -338,20 +363,11 @@ export function createHeaps(id, ids, size, gateShaders) {
             d.buffers.set(b, buf);
             return buf;
         });
-        const layouts = d.browserDevice.layouts;
-        let layout = layouts.get(ids.length);
-        if (!layout) {
-            const entries = [{ binding: 0, visibility: GPUShaderStage.COMPUTE,
-                               buffer: { type: "read-only-storage", hasDynamicOffset: true } }];
-            d.heaps.forEach((_, k) => entries.push({ binding: 1 + k, visibility: GPUShaderStage.COMPUTE,
-                                                     buffer: { type: "storage" } }));
-            const bindGroup = d.device.createBindGroupLayout({ entries });
-            const pipeline = d.device.createPipelineLayout({ bindGroupLayouts: [bindGroup] });
-            layout = { bindGroup, pipeline };
-            layouts.set(ids.length, layout);
-        }
+        const layout = heapLayouts(d.browserDevice, ids.length);
         d.computeLayout = layout.bindGroup;
         d.pipelineLayout = layout.pipeline;
+        if (gates?.predicate !== undefined) d.gatePipeline = libraryPipeline(d, gates.predicate);
+        if (gates?.counted !== undefined) d.countGatePipeline = libraryPipeline(d, gates.counted);
     });
 }
 
@@ -467,22 +483,30 @@ async function buildComputePipeline(d, pid, source, entry, digest, inlineDigest 
         }
         fetchMs = performance.now() - started;
     }
+    const { pipeline, reply } = await compileComputePipeline(d.device, d.pipelineLayout, wgsl, entry);
+    if (!pipeline) return reply;
+    d.pipelines.set(pid, pipeline);
+    if (!cache.has(key)) d.browserDevice.remember(key, { pipeline, bytes: wgsl.length });
+    return { ...reply, cached: false, fetchMs };
+}
+
+async function compileComputePipeline(device, layout, wgsl, entry) {
     const started = performance.now();
-    d.device.pushErrorScope("validation");
+    device.pushErrorScope("validation");
     let module, pending, pipeline, failure;
     let moduleMs;
     try {
-        module = d.device.createShaderModule({ code: wgsl });
+        module = device.createShaderModule({ code: wgsl });
         moduleMs = performance.now() - started;
-        pending = d.device.createComputePipelineAsync({
-            layout: d.pipelineLayout, compute: { module, entryPoint: entry },
+        pending = device.createComputePipelineAsync({
+            layout, compute: { module, entryPoint: entry },
         });
     } catch (e) {
         failure = e;
     }
     // Pop before yielding. Error scopes belong to the GPUDevice stack and
     // another compilation may open a scope while this pipeline is pending.
-    const validation = d.device.popErrorScope();
+    const validation = device.popErrorScope();
     try {
         pipeline = await pending;
     } catch (e) {
@@ -504,13 +528,54 @@ async function buildComputePipeline(d, pid, source, entry, digest, inlineDigest 
         for (const error of [failure, scope]) {
             if (error) messages.push({ type: "error", line: 0, column: 0, message: String(error.message || error) });
         }
-        return { ok: false, messages };
+        return { reply: { ok: false, messages } };
     }
-    d.pipelines.set(pid, pipeline);
-    // A concurrent request may have populated the same key while we compiled.
-    if (!cache.has(key)) d.browserDevice.remember(key, { pipeline, bytes: wgsl.length });
-    return { ok: true, messages: [], cached: false,
-             fetchMs, moduleMs, pipelineMs: performance.now() - started - moduleMs };
+    return { pipeline, reply: { ok: true, messages: [], moduleMs,
+                                pipelineMs: performance.now() - started - moduleMs } };
+}
+
+// A library has an explicit lifetime and can be bound to any graph context on
+// the same GPUDevice. It holds pipelines and layouts, with no scene buffers.
+export function prepareComputeLibrary(id, descriptors, loadShader, onCompiled) {
+    const d = dev(id);
+    return withPendingPipeline(d, async () => {
+        const pipelines = new Map();
+        const pending = new Map();
+        let next = 0;
+        for (const [index, { key, heaps, entry, gate }] of descriptors.entries()) {
+            // Download ahead of compilation without holding the whole WGSL
+            // library in JavaScript memory.
+            while (next < Math.min(index + 6, descriptors.length)) {
+                const shader = descriptors[next].shader;
+                pending.set(next++, Promise.resolve().then(() => loadShader(shader))
+                    .then(source => ({ source }), error => ({ error })));
+            }
+            const { source: wgsl, error } = await pending.get(index);
+            pending.delete(index);
+            if (error) throw error;
+            const source = wgsl ?? gateShaderSource(heaps, gate === "counted");
+            const layout = gate ? "auto" : heapLayouts(d.browserDevice, heaps).pipeline;
+            const { pipeline, reply } = await compileComputePipeline(d.device, layout, source, entry);
+            if (!pipeline) return { failure: reply };
+            pipelines.set(key, pipeline);
+            onCompiled?.(pipelines.size);
+        }
+        const library = { owner: d.browserDevice, pipelines };
+        d.computeLibrary = library;
+        return { library };
+    });
+}
+
+export function reuseComputeLibrary(id, library) {
+    const d = dev(id);
+    if (library?.owner !== d.browserDevice) return false;
+    d.computeLibrary = library;
+    return true;
+}
+
+export function bindComputePipelines(id, bindings) {
+    const d = dev(id);
+    for (const [slot, key] of bindings) d.pipelines.set(slot, libraryPipeline(d, key));
 }
 
 export function createRenderPipeline(id, ...args) {
@@ -904,6 +969,7 @@ function encodeGate(d, pass, c, staging) {
     }
     const keyForPipeline = counted ? "countGatePipeline" : "gatePipeline";
     if (d[keyForPipeline] === null) {
+        if (d.computeLibrary !== null) throw new Error("Missing indirect dispatch pipeline in the prepared compute library");
         const code = d.gateShaders?.[counted ? "counted" : "predicate"] ?? gateShaderSource(d.heaps.length, counted);
         const module = d.device.createShaderModule({ code });
         d[keyForPipeline] = d.device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "main" } });
