@@ -404,7 +404,7 @@ if isdefined(Mantle.Raycore, :refit_by_depth)
     Mantle.Raycore.refit_by_depth(::WebGPUDevice) = true
 else
     function Mantle.Raycore.refit_lbvh!(nodes, n::Integer, leaves, ::WebGPUDevice)
-        throw(ArgumentError("WebGPU BVH refits require depth-ordered refit support from Raycore. Use Raycore#sd/webgpu with this Mantle branch."))
+        throw(ArgumentError("WebGPU BVH refits require depth-ordered refit support from Raycore. Use Raycore#master."))
     end
 end
 
