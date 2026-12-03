@@ -34,15 +34,17 @@ UnsafeAtomics = "013be700-e6cd-48c3-b4a1-df204f14c38f"
 
 [weakdeps]
 AMDGPU = "21141c5a-9bdb-4563-92ae-f87d6854732e"
+Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
 
 [extensions]
 MantleROCmExt = "AMDGPU"
+MantleWebGPUExt = "Bonito"
 
 [sources]
 # GPUArrays 12.3.0 with capability-aware union-array conformance tests.
 GPUArrays = {url = "https://github.com/SimonDanisch/GPUArrays.jl", rev = "7290db5ea73f8e5f60da6f2306eee38a7b4eeb4b"}
 Hikari = {url = "https://github.com/JuliaGraphics/Hikari.jl", rev = "d9ef5fc0ce71166cd667c9940e2c76146db22959"}
-Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "607b414a300e09f2a7bbbee6f3de7aaf768d5e7f"}
+Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/webgpu"}
 # The graphics compiler uses Metal.jl's stage compiler extension API.
 Metal = {url = "https://github.com/JuliaGPU/Metal.jl", rev = "main"}
 Raycore = {url = "https://github.com/JuliaGeometry/Raycore.jl", rev = "master"}
@@ -50,6 +52,7 @@ Raycore = {url = "https://github.com/JuliaGeometry/Raycore.jl", rev = "master"}
 [compat]
 AMDGPU = "2"
 AcceleratedKernels = "0.5.13"
+Bonito = "5"
 Adapt = "4.7"
 Atomix = "1.5"
 BFloat16s = "0.5, 0.6"
