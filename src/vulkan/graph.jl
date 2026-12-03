@@ -589,7 +589,7 @@ function dispatchkernel(c::Compile{LavaDevice}, dev::LavaDevice, d::Dispatch)
     end
     kern = kikernel(d.kernel, dev, args)
     wg, blocks = ki_launch_extents(kern, dispatchrange(d.ndrange), d.group)
-    return d.kernel, (nothing, args...), IterPlan(nothing, pad_to_3d(dev, blocks), wg, prod(blocks)), tlas,
+    return d.kernel, (nothing, args...), IterPlan(nothing, pad_to_3d(KI.max_num_groups(dev), blocks), wg, prod(blocks)), tlas,
            readonly
 end
 

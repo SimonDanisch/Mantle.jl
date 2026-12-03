@@ -227,7 +227,7 @@ ring_user_data(r::ValidationRing) = Ptr{Cvoid}(pointer_from_objref(r.raw))
 
 A kernel's launch decomposition: KA context, 3-D block grid, workgroup size and
 block count. Declared here so `DeviceCaches.iterplans` can name it. Device
-specific: `block_dims` comes from `pad_to_3d(ctx, …)`.
+specific: `block_dims` comes from packing the grid against the device limits.
 """
 struct IterPlan{Ctx}
     ka_ctx::Ctx
