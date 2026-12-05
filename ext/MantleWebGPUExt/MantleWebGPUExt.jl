@@ -1051,6 +1051,10 @@ end
         wgsl = compute_wgsl(compiled.spirv_bytes, heaps, linear)
         (compiled.push_info, wgsl.source, wgsl.digest)
     end::Tuple{Lava.PushConstantInfo, String, String}
+    alternative = Base.invokelatest(Mantle.webgpu_shader_source, f, tt, layout, items, heaps, linear)
+    if alternative !== nothing
+        return layout, ComputeWGSL(alternative, bytes2hex(Bonito.SHA.sha256(codeunits(alternative))))
+    end
     return layout, ComputeWGSL(source, digest)
 end
 

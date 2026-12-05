@@ -1,5 +1,8 @@
 # Backend capability/refusal vocabulary available on every platform.
 
+"""Optional WGSL for a declared kernel, with the same argument layout and memory accesses."""
+webgpu_shader_source(kernel, types, layout, workgroup, heaps, linear) = nothing
+
 """staged_gemm_tile() -> Union{Int,Nothing}
 
 Square cooperative-matrix extent supported by this build's staged GEMM, or
