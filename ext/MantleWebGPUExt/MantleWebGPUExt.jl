@@ -414,7 +414,7 @@ if isdefined(Mantle.Raycore, :refit_by_depth)
     Mantle.Raycore.refit_by_depth(::WebGPUDevice) = true
 else
     function Mantle.Raycore.refit_lbvh!(nodes, n::Integer, leaves, ::WebGPUDevice)
-        throw(ArgumentError("WebGPU BVH refits require depth-ordered refit support from Raycore. Use Raycore#sd/webgpu with this Mantle branch."))
+        throw(ArgumentError("WebGPU BVH refits require depth-ordered refit support from Raycore. Use Raycore#master."))
     end
 end
 
@@ -1572,6 +1572,9 @@ struct WebGPURecording
 end
 
 Mantle.recordsplans(::WebGPUDevice) = true
+# The executor bounds command-buffer size and paces submissions on the page.
+# Keep the loop's recorded pieces together across the host-to-page boundary.
+Mantle.submissionbudget(::WebGPUDevice) = Inf
 # A profiled plan is walked: a replay has no pass walk to time.
 Mantle.recordsprofiled(::WebGPUDevice) = false
 
@@ -1640,11 +1643,12 @@ written behind the replays already submitted, which WebGPU completes first.
 """
 function Mantle.closerecording!(e::WebGPURecorder, pl::Mantle.Plan)
     d = pl.graph.dev
-    last(e.passes) == length(pl.passes) && append!(e.commands, mirrorcopies(d, pl))
-    am = pl.args
-    if am !== nothing
-        a = am.store::WebGPUArgs
-        post(d, "writeBuffer", d.id, a.id, 0, a.host)
+    if last(e.passes) == length(pl.passes)
+        append!(e.commands, mirrorcopies(d, pl))
+        if pl.args !== nothing
+            a = pl.args.store::WebGPUArgs
+            post(d, "writeBuffer", d.id, a.id, 0, a.host)
+        end
     end
     id = lock(() -> (d.nbuffers += 1), d.lock)
     post(d, "record", d.id, id, e.commands)
@@ -1652,6 +1656,34 @@ function Mantle.closerecording!(e::WebGPURecorder, pl::Mantle.Plan)
 end
 
 Mantle.release!(r::WebGPURecording) = (post(r.dev, "forget", r.dev.id, r.id); nothing)
+
+function graphinput(d::WebGPUDevice, a::WebGPUArray)
+    device(a) === d || throw(ArgumentError("Graph inputs must live on the plan's device"))
+    return (; buffer=heapbuffer(d, heapindex(a)), offset=heapoffset(a), size=sizeof(a),
+            shape=size(a), elementbytes=sizeof(eltype(a)))
+end
+graphinput(d::WebGPUDevice, a::Union{Mantle.Buffer,Mantle.GPURef}) = graphinput(d, Mantle.storage(a))
+
+"""
+    graph_description(plan, inputs=())
+
+Describe a recorded compute plan for the page's `prepareGraph`. Keep the plan
+and its buffers alive at their recorded addresses while calling the graph.
+Inputs are fixed slots in those buffers. The caller fills them from either
+typed arrays or Wasm memory.
+"""
+function graph_description(pl::Mantle.Plan{WebGPUDevice}, inputs=())
+    Mantle.record!(pl)
+    rec = pl.recording
+    batches = if rec isa WebGPURecording
+        [[rec.id]]
+    elseif rec isa Mantle.RecordingParts{WebGPURecording}
+        map(batch -> [r.id for r in batch], rec.batches)
+    else
+        throw(ArgumentError("Expected a recorded WebGPU plan"))
+    end
+    return (; batches, inputs=map(input -> graphinput(pl.graph.dev, input), collect(inputs)))
+end
 
 const DispatchSample = @NamedTuple{name::String, pipeline::Int, ns::Union{Nothing,Float64}}
 
@@ -1682,7 +1714,8 @@ function Mantle.submitrecording!(d::WebGPUDevice, pieces::Union{Tuple{WebGPUReco
             push!(capture[2], (name = row["name"], pipeline = row["pipeline"], ns = row["ns"]))
         end
     else
-        post(d, "replay", d.id, recids, commands, d.args, args)
+        prefix = (; commands, argbuffer=d.args, argdata=args)
+        post(d, "runGraph", d.id, (; batches=[recids], prefix))
     end
     submitted!(d)
     return nothing
