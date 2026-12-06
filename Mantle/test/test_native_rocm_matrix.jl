@@ -45,8 +45,22 @@ function native_contract_checks(d)
     end
 end
 
+# The device halves of the native ROCm contracts live in their own modules. They are
+# included here, at top level, before the block that calls them: methods an `include`
+# defines inside that block are newer than its world, which made calling them a
+# world-age `MethodError` whenever this file ran on its own. `runtests.jl` has already
+# defined the capture and mapped-store modules in `Main`, for their CPU halves.
+const NATIVE_ROCM = Mantle.syncbackend(Mantle.Device(TESTBACKEND)) isa Mantle.ROCmAPI
+if NATIVE_ROCM
+    include(joinpath(@__DIR__, "native_rocm_barrier_contracts.jl"))
+    isdefined(Main, :ROCmCaptureTests) ||
+        Base.include(Main, joinpath(@__DIR__, "test_rocm_capture_contract.jl"))
+    isdefined(Main, :NativeMappedStoreTests) ||
+        Base.include(Main, joinpath(@__DIR__, "native_mapped_store.jl"))
+end
+
 let d = Mantle.Device(TESTBACKEND)
-    if Mantle.syncbackend(d) isa Mantle.ROCmAPI
+    if NATIVE_ROCM
         @testset "Native ROCm allocation alignment" begin
             storage = Mantle.devicearray(d, zeros(Float32,256))
             @test Mantle.basealignment(storage) >= 16
@@ -56,15 +70,8 @@ let d = Mantle.Device(TESTBACKEND)
             @test Mantle.basealignment(offset) == 4
         end
         Mantle.caps(d).coopmat && native_contract_checks(d)
-        include(joinpath(@__DIR__, "native_rocm_barrier_contracts.jl"))
         NativeROCmBarrierContracts.check_runtime(d)
-        # Defined once, in `Main`, by `runtests.jl`; included here only when this file
-        # runs on its own.
-        isdefined(Main, :ROCmCaptureTests) ||
-            Base.include(Main, joinpath(@__DIR__, "test_rocm_capture_contract.jl"))
         Main.ROCmCaptureTests.gpu(d)
-        isdefined(Main, :NativeMappedStoreTests) ||
-            Base.include(Main, joinpath(@__DIR__, "native_mapped_store.jl"))
         Main.NativeMappedStoreTests.gpu(d)
     end
 end
