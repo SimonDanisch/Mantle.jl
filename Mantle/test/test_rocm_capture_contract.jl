@@ -84,7 +84,7 @@ function gpu(d)
         @test caught === original
         @test !HIP.is_capturing(d.stream)
         output = KI.allocate(d,Float32,(128,))
-        kernel = Mantle.kikernel(capture_probe!,d,(output,);workgroupsize=128)
+        kernel = Mantle.kikernel(capture_probe!,d,(output,))
         graph = ext.capture_checked(() -> kernel(output;ndrange=128,workgroupsize=128))
         @test !HIP.is_capturing(d.stream)
         executable = HIP.instantiate(graph)
