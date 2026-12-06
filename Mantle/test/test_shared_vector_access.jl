@@ -58,10 +58,15 @@ end
 
 # The inverse view: scalar stores into vector-declared shared memory. Distinct
 # lanes fill distinct components, then a different lane reads the whole vector.
+# Each lane writes its component through a component pointer, as MantleBLAS does.
+# `reinterpret(Float32, sh)[t] = x` does not promise that: on an array without its
+# own `reinterpret` (native ROCm's) it is Base's `ReinterpretArray`, which reads,
+# modifies and writes back the whole vector, so the four lanes sharing a vector
+# race and the last writer's copy wins: native ROCm kept one component of each.
 function shared_vector_components(out, x)
     sh = KI.localmemory(SV4, Val((SV_WG ÷ 4,)))
     t = KI.get_local_id().x
-    @inbounds reinterpret(Float32, sh)[t] = x[t]
+    @inbounds unsafe_store!(Mantle.retype_pointer(Float32, pointer(sh)), x[t], t)
     KI.barrier()
     if t <= SV_WG ÷ 4
         v = @inbounds sh[SV_WG ÷ 4 + 1 - t]
@@ -87,6 +92,32 @@ function shared_half_words(out, x)
     v = @inbounds reinterpret(SV2U, sh)[65-t]
     @inbounds out[2t-1] = v[1].value
     @inbounds out[2t] = v[2].value
+    return nothing
+end
+
+# The same word view at one-based indices `t + 32q + 1`, written and read. LLVM
+# folds the `- 1` into a constant expression that Lava resolves to a pointer to one
+# half, and the emitter loaded and stored the two words through it, which spirv-val
+# refuses (Lava's `test_workgroup_component_access.jl`). `shared_matrix_words` found
+# it on RADV; it needs cooperative matrices, so llvmpipe never compiled it.
+function shared_words_indexed(words, halves, x)
+    sh = KI.localmemory(SV4H, Val((64,)))
+    t = (KI.get_local_id().x - 1) % Int32
+    @inbounds for q in Int32(0):Int32(1)
+        i = t + Int32(32)*q + Int32(1)
+        reinterpret(SV2U, sh)[i] = (VecElement(x[2i-1]), VecElement(x[2i]))
+    end
+    KI.barrier()
+    @inbounds for q in Int32(0):Int32(1)
+        i = t + Int32(32)*q + Int32(1)
+        w = reinterpret(SV2U, sh)[i]
+        words[2i-1] = w[1].value
+        words[2i] = w[2].value
+        h = sh[Int32(65) - i]
+        for k in 1:4
+            halves[4(i-1)+k] = h[k].value
+        end
+    end
     return nothing
 end
 
@@ -172,6 +203,13 @@ end
     KI.@launch backend numgroups=1 workgroupsize=64 shared_half_words(words,xh)
     KI.synchronize(backend)
     @test Array(words) == vec(reverse(reshape(reinterpret(UInt32,halves),2,:);dims=2))
+
+    xw = Mantle.devicearray(backend, collect(reinterpret(UInt32,halves)))
+    hs = Mantle.devicearray(backend, zeros(Float16,256))
+    KI.@launch backend numgroups=1 workgroupsize=32 shared_words_indexed(words,hs,xw)
+    KI.synchronize(backend)
+    @test Array(words) == reinterpret(UInt32,halves)
+    @test Array(hs) == vec(reverse(reshape(halves,4,:);dims=2))
 
     strided = Float16.(mod.(0:8191,1024)) ./ Float16(16)
     xs = Mantle.devicearray(backend, strided)
