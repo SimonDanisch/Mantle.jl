@@ -30,6 +30,7 @@ include("memory.jl")
 include("caps.jl")
 include("kernelinterface.jl")
 include("device_intrinsics.jl")
+include("vocabulary.jl")    # cooperative matrices on `simdgroup_matrix`, Metal's clip space
 include("linalg/linalg.jl")
 include("ka.jl")
 include("raytracing.jl")

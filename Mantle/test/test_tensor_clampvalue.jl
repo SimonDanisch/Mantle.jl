@@ -15,25 +15,26 @@
 # clamp value that the driver ignored entirely would look identical to one that
 # worked, on any test whose expected fill happened to be zero.
 using Test, Mantle, KernelAbstractions
+import Shaders
 import Lava
 include(joinpath(@__DIR__, "testbackend.jl"))
 const KA = KernelAbstractions
 
 @testset "tensor clamp value" begin
-    if !Lava.supports_tensor_addressing(TESTBACKEND)
+    if !Shaders.supports_tensor_addressing(TESTBACKEND)
         @info "no coopmat2 tensor addressing on this device — clamp value not exercised"
     else
         E, EA = 16, 10          # the matrix wants 16 rows; the array HAS 10
         @kernel cpu = false unsafe_indices = true function cvload!(out, @Const(A),
                                                                    v::Int32,
                                                                    ::Val{SET}) where {SET}
-            l = Lava.tensor_layout(Val(2), Val(Lava.TENSOR_CLAMP_CONSTANT))
-            l = Lava.tensor_setdim(l, (Int32(16), Int32(10)))
-            l = Lava.tensor_setstride(l, (Int32(10), Int32(1)))
-            l = SET ? Lava.tensor_setclampvalue(l, v) : l
-            l = Lava.tensor_slice(l, (Int32(0), Int32(0)), (Int32(16), Int32(16)))
-            m = Lava.tensor_load(
-                    Lava.coopmat_zero(Lava.AcceleratedMatrix{Float32,16,16,Lava.Accumulator}),
+            l = Shaders.tensor_layout(Val(2), Val(Shaders.TENSOR_CLAMP_CONSTANT))
+            l = Shaders.tensor_setdim(l, (Int32(16), Int32(10)))
+            l = Shaders.tensor_setstride(l, (Int32(10), Int32(1)))
+            l = SET ? Shaders.tensor_setclampvalue(l, v) : l
+            l = Shaders.tensor_slice(l, (Int32(0), Int32(0)), (Int32(16), Int32(16)))
+            m = Shaders.tensor_load(
+                    Shaders.coopmat_zero(Shaders.AcceleratedMatrix{Float32,16,16,Shaders.Accumulator}),
                     UInt64(pointer(A)), l)
             Mantle.copyto!(pointer(out), 1, 16, m)
         end
@@ -56,7 +57,7 @@ const KA = KernelAbstractions
         @test real(unset) ≈ a'                       # the load itself is right
         @test all(==(0.0f0), fill_(unset))           # control: the default IS zero
 
-        bits = load(Lava.tensor_clampbits(1.0f0, Float32), true)
+        bits = load(Shaders.tensor_clampbits(1.0f0, Float32), true)
         @test real(bits) ≈ a'                        # in-range elements untouched
         @test all(==(1.0f0), fill_(bits))            # BITS reading: fills with one
 
@@ -68,11 +69,11 @@ const KA = KernelAbstractions
 
         # A second value, so "it fills with one" is not a special case of some
         # fixed constant the driver happens to use.
-        two = load(Lava.tensor_clampbits(2.5f0, Float32), true)
+        two = load(Shaders.tensor_clampbits(2.5f0, Float32), true)
         @test all(==(2.5f0), fill_(two))
 
         # And the fp16 encoding `attn_flash_cm2!` actually passes.
-        @test Lava.tensor_clampbits(1.0f0, Float16) == Int32(0x3c00)
-        @test Lava.tensor_clampbits(1.0f0, Float32) == reinterpret(Int32, 0x3f800000)
+        @test Shaders.tensor_clampbits(1.0f0, Float16) == Int32(0x3c00)
+        @test Shaders.tensor_clampbits(1.0f0, Float32) == reinterpret(Int32, 0x3f800000)
     end
 end

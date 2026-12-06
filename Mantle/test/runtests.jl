@@ -15,6 +15,7 @@ end
 
 include(joinpath(@__DIR__, "test_capabilities.jl"))
 include(joinpath(@__DIR__, "test_inventory.jl"))
+include(joinpath(@__DIR__, "test_matrix_vocabulary.jl"))
 
 if TEST_LAVAPIPE
     availablebackends() == [:vulkan] || error("Lavapipe CI requires the Vulkan backend")
@@ -36,6 +37,20 @@ end
 # one number and the process still exits non-zero.
 @testset "Mantle.jl" begin
 
+include(joinpath(@__DIR__, "test_known_workgroup.jl"))
+KnownWorkgroupTests.cpu()
+# Native ROCm contracts that need AMDGPU loaded but no device: the capture adapter,
+# the mapped bundle store's validated gfx1151 code and the matrix address width.
+# Their device halves run in `test_native_rocm_matrix.jl`.
+if Base.get_extension(Mantle, :MantleROCmExt) !== nothing
+    include(joinpath(@__DIR__, "test_rocm_capture_contract.jl"))
+    ROCmCaptureTests.cpu()
+    include(joinpath(@__DIR__, "native_mapped_store.jl"))
+    NativeMappedStoreTests.cpu()
+    include(joinpath(@__DIR__, "native_rocm_address_width.jl"))
+    NativeROCmAddressWidth.cpu()
+end
+
 if TEST_LAVAPIPE || TEST_METAL
     @testset "CI device can exercise the shared suite" begin
         dev = Mantle.Device()
@@ -52,7 +67,7 @@ end
 # and `dev/minimalloc` are siblings wherever the project is checked out, and an
 # absolute path here silently reads another tree's benchmarks — or fails on a
 # machine that has only one of them.
-global BENCH = normpath(joinpath(@__DIR__, "..", "..", "minimalloc", "benchmarks"))
+global BENCH = normpath(joinpath(@__DIR__, "..", "..", "..", "minimalloc", "benchmarks"))
 
 # The corpus is an EXTERNAL checkout, and unguarded its absence takes the whole
 # suite down: the four testsets below err, the enclosing `@testset "Mantle"`
@@ -63,7 +78,7 @@ global BENCH = normpath(joinpath(@__DIR__, "..", "..", "minimalloc", "benchmarks
 #
 # Guarded rather than deleted: with the corpus present these are the only thing
 # pinning how GOOD the packing is, as opposed to merely legal. Clone it beside this checkout to get them back:
-#     git clone https://github.com/google/minimalloc ../../minimalloc
+#     git clone https://github.com/google/minimalloc ../../../minimalloc
 global HAVE_BENCH = isdir(BENCH)
 HAVE_BENCH || @warn """
     minimalloc benchmarks not found at $BENCH — the packing-QUALITY ratchet is \
@@ -263,7 +278,7 @@ include(joinpath(@__DIR__, "test_video_bitstream.jl"))
 # Also needs no GPU, and that is the point of the design rather than a happy
 # accident: everything the geometry-to-mesh lowering does except read one builtin
 # is portable code over an output object, so `runprimitive` plus
-# `Lava.HostMeshOutput` runs what a mesh stage runs and shows the
+# `Shaders.HostMeshOutput` runs what a mesh stage runs and shows the
 # vertices, indices and per-primitive values a frame can only imply.
 include(joinpath(@__DIR__, "test_lowering.jl"))
 # Whether a ray query through an accel is a call already; no device needed.
@@ -293,6 +308,9 @@ include(joinpath(@__DIR__, "test_argmap.jl"))
 # method for.
 include(joinpath(@__DIR__, "test_tuple_varyings.jl"))
 include(joinpath(@__DIR__, "test_integer_attachments.jl"))
+# A fragment's own depth (`(color = …, depth = z)`), which later draws are tested
+# against: RayMakie's composite blit writes the traced picture's depth this way.
+include(joinpath(@__DIR__, "test_fragment_depth.jl"))
 include(joinpath(@__DIR__, "test_core_names_no_backend.jl"))
 # The guards for the plan's first rule, core decides and device types implement
 # verbs (`docs/recording-plan.md`, Rules). Mostly `@test_broken`: they are
@@ -443,6 +461,7 @@ foreachbackend(joinpath(@__DIR__, "test_bar_memcpy_sync.jl"))
 
 foreachbackend(joinpath(@__DIR__, "test_coopmat_gemm_subgroup.jl"))
 foreachbackend(joinpath(@__DIR__, "test_coopmat_shape.jl"))
+foreachbackend(joinpath(@__DIR__, "test_tensor_view_phi.jl"))
 
 foreachbackend(joinpath(@__DIR__, "test_aabb_blas_overlap.jl"))
 foreachbackend(joinpath(@__DIR__, "test_aabb_blas_device.jl"))
@@ -529,6 +548,7 @@ foreachbackend(joinpath(@__DIR__, "test_backend_context.jl"))
 foreachbackend(joinpath(@__DIR__, "test_backend_equality.jl"))
 foreachbackend(joinpath(@__DIR__, "test_batch_queue_lifetime.jl"))
 foreachbackend(joinpath(@__DIR__, "test_device_caps.jl"))
+foreachbackend(joinpath(@__DIR__, "test_native_rocm_matrix.jl"))
 foreachbackend(joinpath(@__DIR__, "test_device_identity.jl"))
 foreachbackend(joinpath(@__DIR__, "test_discarded_iteration_prepare.jl"))
 foreachbackend(joinpath(@__DIR__, "test_partitioned_recording.jl"))

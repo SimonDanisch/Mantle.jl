@@ -6,20 +6,18 @@
 
 # Compiler internals this backend reaches by name, including device intrinsics
 # Lava generates in an `@eval` loop. Shader builtins (`vertex_index`,
-# `frag_coord`, `rt_*`) are KernelInterface's, through `using KernelInterface`
-# in `Mantle.jl`.
+# `frag_coord`) and the matrix vocabulary are the `Shaders` package's, through
+# `using Shaders` in `Mantle.jl`.
 using Lava
-using Lava: @lava_device_override, AcceleratedMatrix, Accumulator, Cap,
-            CoopMatrix, FragmentWrapper, GeometryConfig,
+using Lava: @lava_device_override, Cap,
+            FragmentWrapper,
             KI_SHFL_TYPES, LavaCompilationError,
             LavaCompilerJob, LavaCompilerParams, LavaDeviceArray, LavaError, LavaGPUKernel,
-            LavaGfxShader, LavaSharedArray, MatrixA, MatrixB,
+            LavaGfxShader, LavaSharedArray,
             Op, PushConstantInfo, Scope, SourceMap, TargetFeatures, TessConfig,
-            GeometryWrapper, MeshWrapper, VertexWrapper, WorkgroupMatrix,
+            GeometryWrapper, MeshWrapper, VertexWrapper,
             cached_gfx_shader, compile_or_lookup, compile_stats,
-            coopmat_convert, coopmat_getcomp, coopmat_length, coopmat_load,
-            coopmat_muladd, coopmat_setcomp, coopmat_store, coopmat_undef,
-            coopmat_zero, disassemble_spirv, dump_spirv_to_disk,
+            disassemble_spirv, dump_spirv_to_disk,
             gfx_input,
             gfx_output, kernel_dump_wanted,
             kernel_source_name, lava_alloc_shared, lava_kernel_job,

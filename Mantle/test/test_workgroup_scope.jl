@@ -26,8 +26,8 @@ a local closure captures it, and the compile fails several layers from the cause
 """
 
 using Test, KernelAbstractions
-using Lava: CoopMatrix, AcceleratedMatrix, WorkgroupMatrix, MatrixA, MatrixB, Accumulator,
-    SubgroupScope, WorkgroupScope, matrixscope, coopmat_muladd, wggranularity
+using Shaders: CoopMatrix, AcceleratedMatrix, WorkgroupMatrix, MatrixA, MatrixB,
+    Accumulator, SubgroupScope, WorkgroupScope, matrixscope, coopmat_muladd, wggranularity
 import Lava
 include(joinpath(@__DIR__, "testbackend.jl"))
 const KA = KernelAbstractions

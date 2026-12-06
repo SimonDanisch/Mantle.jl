@@ -1,35 +1,36 @@
 module Mantle
 
-# KernelInterface owns the device and shader vocabulary; each backend lowers it.
+# KernelInterface owns the launch and lane API; `Shaders` the device vocabulary beyond it
+# (matrices, capabilities, stage builtins, the mesh pipeline). Each backend lowers both.
 using ColorTypes: RGBA, BGRA, Colorant
 export RGBA, BGRA
 
-# The device vocabulary is Lava's (`Lava/src/vocabulary/`); every backend lowers it,
-# Metal's in `metal/`. Lava loads on every platform, also without a Vulkan loader.
-import Lava
-using Lava: MatrixUse, MatrixA, MatrixB, Accumulator, MatrixScope, SubgroupScope,
+# Lava (`vulkan/`) compiles Vulkan's kernels and stages with overlays on `Shaders.<name>`;
+# Metal's backend (`metal/`) and the ROCm and CUDA extensions lower the same names natively.
+import Shaders
+using Shaders: MatrixUse, MatrixA, MatrixB, Accumulator, MatrixScope, SubgroupScope,
     WorkgroupScope, MatrixShape, DeviceCaps
-using Lava: CoopMatrix, AcceleratedMatrix, WorkgroupMatrix, matrixuse, matrixscope,
+using Shaders: CoopMatrix, AcceleratedMatrix, WorkgroupMatrix, matrixuse, matrixscope,
     coopmat_load, coopmat_store, coopmat_muladd, coopmat_mul, coopmat_add, coopmat_zero,
     coopmat_undef, coopmat_convert, coopmat_length, coopmat_getcomp, coopmat_setcomp
-using Lava: TensorLayout, TensorView, TENSOR_CLAMP_UNDEFINED, TENSOR_CLAMP_CONSTANT,
+using Shaders: TensorLayout, TensorView, TENSOR_CLAMP_UNDEFINED, TENSOR_CLAMP_CONSTANT,
     TENSOR_CLAMP_TO_EDGE, tensor_layout, tensor_setdim, tensor_setstride,
     tensor_setclampvalue, tensor_slice, tensor_view, tensor_load, tensor_store
-using Lava: vertex_index, instance_index, frag_coord, frag_coord_x, frag_coord_y,
+using Shaders: vertex_index, instance_index, frag_coord, frag_coord_x, frag_coord_y,
     frag_coord_z, frag_coord_w, frag_coord_xy, dFdx, dFdy, set_point_size!,
     sample_texture_2d, emit_vertex!, end_primitive!, primitive_id_in, clip_y, discard
 export vertex_index, instance_index, frag_coord, frag_coord_x, frag_coord_y,
     frag_coord_z, frag_coord_w, frag_coord_xy, dFdx, dFdy, set_point_size!,
     sample_texture_2d, emit_vertex!, end_primitive!, primitive_id_in, clip_y,
     discard
-using Lava: VertexIndex, wantsvertexindex
+using Shaders: VertexIndex, wantsvertexindex
 export VertexIndex
-using Lava: MeshConfig, ObjectConfig, PrimitiveEmitter, NativeEmitter, MeshEmitter, emit!,
+using Shaders: MeshConfig, ObjectConfig, PrimitiveEmitter, NativeEmitter, MeshEmitter, emit!,
     endprimitive!, set_mesh_vertex!, set_mesh_triangle!, set_mesh_line!, set_mesh_point!,
     set_mesh_primitive_data!, set_mesh_outputs!, set_mesh_groups!, mesh_thread_index,
     mesh_group_index
-using Lava: nvertices, nprimitives
-using Lava: Flat, isflat, unflat, flatnames, smoothnames, valuetypes, GeometryConfig,
+using Shaders: nvertices, nprimitives
+using Shaders: Flat, isflat, unflat, flatnames, smoothnames, valuetypes, GeometryConfig,
     inputvertices
 export MeshConfig, ObjectConfig, PrimitiveEmitter, NativeEmitter, MeshEmitter,
     emit!, endprimitive!, set_mesh_vertex!, set_mesh_triangle!, set_mesh_line!,
@@ -37,11 +38,11 @@ export MeshConfig, ObjectConfig, PrimitiveEmitter, NativeEmitter, MeshEmitter,
     mesh_thread_index, mesh_group_index
 export Flat, isflat, unflat, GeometryConfig
 
-using Lava: primitivevertices, Topology, TriangleList, TriangleStrip, LineList, LineStrip,
+using Shaders: primitivevertices, Topology, TriangleList, TriangleStrip, LineList, LineStrip,
     PointList, PatchList, LineListAdjacency, LineStripAdjacency
-using Lava: primitivestride, primitivecount, firstinputvertex
+using Shaders: primitivestride, primitivecount, firstinputvertex
 # Extended with Device methods.
-import Lava: supports, bestshape, caps, matrix_shapes, wggranularity
+import Shaders: supports, bestshape, caps, matrix_shapes, wggranularity
 
 import KernelInterface
 const KI = KernelInterface
@@ -110,6 +111,7 @@ include("memory/resources.jl")   # needs Resource (api.jl) and blocksize (phases
 
 include("array/launch.jl")
 include("array/indexing.jl")
+include("array/memory.jl")
 include("array/gemv.jl")
 include("array/gemm.jl")
 include("array/gemm_tensile.jl") # rocBLAS's RDNA3 kernel, default for aligned fp16 shapes
@@ -165,7 +167,7 @@ export upload!, download, deviceview, bufferusage, devicecopy!, Persistent, Unif
 export rawalloc, rawfree, constraintof, compatible, maxalloc, mergeconstraints
 export readproblem
 
-export Backend, VulkanAPI, MetalAPI, WebGPUAPI, ROCmAPI
+export Backend, VulkanAPI, MetalAPI, WebGPUAPI, ROCmAPI, CUDAAPI
 export Usage, ResourceKind, BufferKind, ImageKind, AccelKind
 export Access, ReadOnly, WriteOnly, ReadWrite, NoAccess, Src, Dst
 export Vertices, Indices, Indirect, Predicated, Uniform, Sampled, Present, Undefined
@@ -347,7 +349,6 @@ import Vulkan as VK
 @static if Sys.isapple()
     using Metal: MtlArray
     using Metal.ObjectiveC: NSArray
-    using Lava: DeviceCaps, MatrixShape, MatrixScope, SubgroupScope
     # Extend Raycore's traversal interface.
     import Raycore: closest_hit, any_hit, sync!, world_bound, n_geometries,
         n_instances, update_transforms!, update_transform!, wait_for_gpu!
@@ -396,7 +397,7 @@ Create the selected device, install it as process default and return it."""
 defaultdevice!(select::DeviceSelector) = defaultdevice!(Device(select))
 
 function __init__()
-    initdevices!((VulkanAPI, MetalAPI, WebGPUAPI, ROCmAPI))
+    initdevices!((VulkanAPI, MetalAPI, WebGPUAPI, ROCmAPI, CUDAAPI))
     @static Sys.isapple() && initbackend!(MetalAPI())
     @static (!Sys.isapple() || VK.HAS_LOADER) && initbackend!(VulkanAPI())
     atexit(retireall!)

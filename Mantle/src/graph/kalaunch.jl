@@ -125,20 +125,63 @@ function kisupported(dev, f)
 end
 
 """
-    kikernel(f, dev, args) -> KI.Kernel
+    kikernel(f, dev, args; workgroupsize = nothing, workgroup_bound = nothing) -> KI.Kernel
 
 The compiled kernel for a macro-free `f`, specialised on the `KI.argconvert`ed
 argument types, which is what the backend passes at launch. Without KI support
-the device refuses macro-free kernels.
+the device refuses macro-free kernels. An explicit compiler bound requires a
+fixed workgroup and may exceed its size; nothing preserves compiler defaults.
 """
-function kikernel(f, dev, args)
+function kikernel(f, dev, args; workgroupsize = nothing, workgroup_bound = nothing)
     kisupported(dev, f) || error(
         "Mantle: `dispatch!` was given `$(kernelname(f))`, which is a macro-free kernel, and " *
         "$(typeof(dev)) implements no `KI.kernel_function`. The backend answers " *
         "`KernelAbstractions` and not `KernelInterface`, so it can run an " *
         "`@kernel` but cannot compile a plain function.")
     tt = Base.to_tuple_type(map(a -> Core.Typeof(KI.argconvert(dev, a)), args))
-    return KI.kernel_function(dev, KI.argconvert(dev, f), tt)
+    bound = ki_compile_bound(dev, workgroupsize, workgroup_bound)
+    return KI.kernel_function(dev, KI.argconvert(dev, f), tt;
+                              ki_compile_options(typeof(dev), bound)...)
+end
+
+"Backend translation of an explicit maximum thread count into compiler options."
+ki_compile_options(::Type{<:Device}, ::Union{Nothing,Int}) = (;)
+
+"Whether a backend implements explicit compiler workgroup bounds."
+supports_workgroup_bound(::Type{<:Device}) = false
+supports_workgroup_bound(dev::Device) = supports_workgroup_bound(typeof(dev))
+
+function ki_compile_bound(dev, group, bound)
+    bound === nothing && return nothing
+    supports_workgroup_bound(dev) || throw(ArgumentError(
+        "$(typeof(dev)) does not implement compiler workgroup bounds"))
+    actual = ki_group_bound(dev, group)
+    actual === nothing && throw(ArgumentError("workgroup_bound requires a fixed workgroup size"))
+    limit = caps(dev).workgrouplimit
+    bound isa Integer && actual <= bound <= limit || throw(ArgumentError(
+        "workgroup_bound must be between actual group size $actual and device limit $limit, got $bound"))
+    return Int(bound)
+end
+
+function validate_workgroup_bound(dev, kernel, group, bound)
+    bound === nothing && return nothing
+    buildskernel(kernel, dev) && throw(ArgumentError(
+        "workgroup_bound is supported only for macro-free KernelInterface kernels"))
+    return ki_compile_bound(dev, group, bound)
+end
+
+function ki_group_bound(dev, group)
+    group === nothing && return nothing
+    KI.check_dims("workgroupsize", group isa Integer ? (group,) : group)
+    dims = groupdims(group)
+    isempty(dims) && return nothing
+    all(>(0), dims) || throw(ArgumentError("workgroupsize must be positive, got $group"))
+    # Validate before constructing compiler metadata, without overflowing or
+    # querying occupancy for an as-yet uncompiled kernel. Per-axis restrictions
+    # remain checked by KI.launch_geometry against the actual launch tuple.
+    limit = caps(dev).workgrouplimit
+    KI.prod_exceeds(dims, limit) && KI.throw_work_group_size_error(dims, limit)
+    return prod(dims)
 end
 
 """
@@ -167,6 +210,8 @@ Build the dispatch's KA kernel and refuse a kernel that captures variables: a
 plan resolves arguments once, so a captured array would go stale.
 """
 function kernelfor(d::Dispatch, dev::Device)
+    d.workgroup_bound === nothing || throw(ArgumentError(
+        "workgroup_bound is supported only for macro-free KernelInterface kernels"))
     obj = kernelfor(d.kernel, d.group, dev)
     isempty(fieldnames(typeof(obj.f))) ||
         throw(ArgumentError("dispatch!: the kernel closes over $(fieldnames(typeof(obj.f))). " *
@@ -297,8 +342,12 @@ function bake(c::Compile, d::Dispatch)
     end
     # A `KI.Kernel` takes the same `ndrange`/`workgroupsize` keywords as a
     # `KA.Kernel`, so `Launch` serves both.
-    buildskernel(d.kernel, dev) || return Launch(kikernel(d.kernel, dev, args), args,
-                                                 bakedrange(c, d.ndrange), d.group, dev)
+    buildskernel(d.kernel, dev) ||
+        return Launch(kikernel(d.kernel, dev, args; workgroupsize = d.group,
+                               workgroup_bound = d.workgroup_bound),
+                      args, bakedrange(c, d.ndrange), d.group, dev)
+    d.workgroup_bound === nothing || throw(ArgumentError(
+        "workgroup_bound is supported only for macro-free KernelInterface kernels"))
     let k = kernelfor(d.kernel, d.group, dev)
         Launch(k, args, bakedrange(c, d.ndrange), callgroup(k, d.group), dev)
     end
@@ -320,6 +369,12 @@ argument block (`argcursor`) and each device-sized dispatch its indirect slot
 `compiledraw` and `compile_dispatch`.
 """
 function run!(::Pipelines, c::Compile)
+    # Validate metadata even for dispatches built directly or by pass helpers,
+    # before a backend's batched compilation can bypass the KI factory.
+    for pass in ordered(c), d in pass.dispatches
+        d isa Dispatch &&
+            validate_workgroup_bound(c.graph.dev, d.kernel, d.group, d.workgroup_bound)
+    end
     # `invokelatest` for the reason the dispatch loop below gives.
     Base.invokelatest(compilekernels!, c)
     return buildpasspipelines!(c.graph.dev, c)

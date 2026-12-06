@@ -2,21 +2,25 @@
 # Eager submission and graph declaration consume the same launch descriptions.
 
 """
-    ArrayLaunch(kern, args, ndrange, group = 0)
+    ArrayLaunch(kern, args, ndrange, group = 0; workgroup_bound = nothing)
 
 One kernel launch, chosen but not yet submitted. `group` is the workgroup size,
 or `0` to let the backend pick one from `ndrange` (a count, a tuple of counts, or
 a `DeviceRange`). A plain KernelInterface function carries no workgroup size in
-its type, so `group` is where one comes from.
+its type, so `group` is where one comes from. `workgroup_bound` is an optional
+compiler limit for a macro-free kernel; it requires a fixed group and must be
+at least its total size. `nothing` preserves the backend compiler defaults.
 """
 struct ArrayLaunch{K,A}
     kern::K
     args::A
     ndrange::Any
     group::Int
+    workgroup_bound::Union{Nothing,Int}
 end
 
-ArrayLaunch(kern, args, ndrange) = ArrayLaunch(kern, args, ndrange, 0)
+ArrayLaunch(kern, args, ndrange, group = 0; workgroup_bound = nothing) =
+    ArrayLaunch(kern, args, ndrange, group, workgroup_bound)
 
 
 """
@@ -33,11 +37,13 @@ function runlaunches!(backend, launches)
         # `applicable(l.kern, backend)`: a one-argument kernel such as
         # `rngadvance_kernel!(state)` is applicable to a backend and would run on the host.
         if buildskernel(l.kern, backend)
+            l.workgroup_bound === nothing || throw(ArgumentError(
+                "workgroup_bound is supported only for macro-free KernelInterface kernels"))
             k = Base.invokelatest(kernelfor, l.kern, group, backend)
             Base.invokelatest(k, l.args...; ndrange = l.ndrange)
         else
             Base.invokelatest(kilaunch!, backend, l.kern, l.args...; ndrange = l.ndrange,
-                              workgroupsize = group)
+                              workgroupsize = group, workgroup_bound = l.workgroup_bound)
         end
     end
     return nothing
@@ -45,8 +51,9 @@ end
 
 """Launch a plain KernelInterface function through the device's retained kikernel,
 passing original arguments so native emitters can retain their owners."""
-function kilaunch!(backend, f, args...; ndrange, workgroupsize = nothing)
-    k = kikernel(f, todevice(backend), args)
+function kilaunch!(backend, f, args...; ndrange, workgroupsize = nothing,
+                   workgroup_bound = nothing)
+    k = kikernel(f, todevice(backend), args; workgroupsize, workgroup_bound)
     if workgroupsize === nothing
         k(args...; ndrange)
     else
@@ -69,6 +76,7 @@ function dispatchlaunches!(g, launches; name::AbstractString)
         # family may be newer than this method.
         Base.invokelatest(dispatch!, g, l.kern, l.args, l.ndrange;
                           group = l.group == 0 ? nothing : l.group,
+                          workgroup_bound = l.workgroup_bound,
                           name = n == 1 ? name : "$name.$i")
     end
     return nothing

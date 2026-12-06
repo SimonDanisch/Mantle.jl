@@ -685,6 +685,12 @@ const BACKEND_VOCABULARY = (
     :nativeformat,
     # compile: the phases are core's, a backend answers these
     :syncbackend,
+    # Compiler limits a backend can honour for a macro-free kernel (`graph/kalaunch.jl`),
+    # and the integer width of its full-array address arithmetic (`runtime/api.jl`).
+    :ki_compile_options, :supports_workgroup_bound, :address_index_type,
+    # Eager array launches (`array/launch.jl`); a backend may submit a sequence of
+    # one-dimensional ones together, ordered by barriers, and falls back to core's.
+    :runlaunches!,
     :compiledraw, :compile_dispatch, :compilekernels!, :inferring, :imagebarriers, :passbarrier,
     :argbytes, :indirectslot,
     # Argument packing is core's (`graph/packing.jl`); a backend adds `passedas`
@@ -714,6 +720,9 @@ const BACKEND_VOCABULARY = (
     :retire!, :blocksize, :copy_target!, :gpupasstime!, :passbegin!, :passend!,
     # the walk's primitives
     :openrecording, :closerecording!, :emithead!, :emitloophead!, :emitbarriers!,
+    # A recording whose capture must enclose the whole walk defers core's walk until it
+    # can (ROCm's `ROCmCapture`); it calls core's `emitpasses!`, it does not replace it.
+    :emitpasses!,
     :withpredicate, :scopesprepared,
     :emitupdate!, :emitdispatch!, :emitcopy!, :emitreadback!, :nativebuffercopy, :readbackbinding, :samereadback,
     :readbackdata,

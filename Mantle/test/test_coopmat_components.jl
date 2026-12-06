@@ -27,7 +27,7 @@ it is the regression test for that: `prescan_function_for_coopmat_components!`.
 """
 
 using Test, KernelAbstractions
-using Lava: AcceleratedMatrix, Accumulator, coopmat_length, coopmat_getcomp,
+using Shaders: AcceleratedMatrix, Accumulator, coopmat_length, coopmat_getcomp,
     coopmat_setcomp
 include(joinpath(@__DIR__, "testbackend.jl"))
 const KA = KernelAbstractions

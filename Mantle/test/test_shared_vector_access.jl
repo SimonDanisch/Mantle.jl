@@ -56,6 +56,95 @@ function shared_vector_write(out, x)
     return nothing
 end
 
+# The inverse view: scalar stores into vector-declared shared memory. Distinct
+# lanes fill distinct components, then a different lane reads the whole vector.
+function shared_vector_components(out, x)
+    sh = KI.localmemory(SV4, Val((SV_WG ÷ 4,)))
+    t = KI.get_local_id().x
+    @inbounds reinterpret(Float32, sh)[t] = x[t]
+    KI.barrier()
+    if t <= SV_WG ÷ 4
+        v = @inbounds sh[SV_WG ÷ 4 + 1 - t]
+        @inbounds for k in 1:4
+            out[4(t - 1) + k] = v[k].value
+        end
+    end
+    return nothing
+end
+
+const SV4H = NTuple{4, VecElement{Float16}}
+const SV2U = NTuple{2, VecElement{UInt32}}
+
+# Repacking four halves as two words lets LLVM fold the bitcast into a load.
+# The SPIR-V load must still use the shared array's declared vector type.
+function shared_half_words(out, x)
+    sh = KI.localmemory(SV4H, Val((64,)))
+    t = KI.get_local_id().x
+    i = 4(t - 1)
+    @inbounds sh[t] = (VecElement(x[i+1]), VecElement(x[i+2]),
+                      VecElement(x[i+3]), VecElement(x[i+4]))
+    KI.barrier()
+    v = @inbounds reinterpret(SV2U, sh)[65-t]
+    @inbounds out[2t-1] = v[1].value
+    @inbounds out[2t] = v[2].value
+    return nothing
+end
+
+function shared_matrix_words(out, x)
+    sh = KI.localmemory(SV4H, Val((64,)))
+    t = (KI.get_local_id().x - 1) % Int32
+    m = Mantle.AcceleratedMatrix{Float16,16,16,Mantle.Accumulator}(pointer(x),1,16)
+    copyto!(sh,1,4,m) # The offset and stride count four-half vectors.
+    KI.barrier()
+    @inbounds for q in Int32(0):Int32(1)
+        i=t+Int32(32)*q+Int32(1)
+        v=reinterpret(SV2U,sh)[i]
+        out[2i-1]=v[1].value
+        out[2i]=v[2].value
+    end
+    return nothing
+end
+
+function shared_matrix_roundtrip(out, x, ::Val{V}, ::Val{W}) where {V,W}
+    sh = KI.localmemory(V, Val((256 ÷ W,)))
+    m = Mantle.AcceleratedMatrix{Float16,16,16,Mantle.Accumulator}(pointer(x),1,16)
+    copyto!(sh,1,16 ÷ W,m)
+    KI.barrier()
+    result = Mantle.AcceleratedMatrix{Float16,16,16,Mantle.Accumulator}(sh,1,16 ÷ W)
+    copyto!(pointer(out),1,16,result)
+    return nothing
+end
+
+# Strided half reads from vector storage, including a dynamic base. LLVM can
+# represent the one-based adjustment as a negative constant-expression GEP.
+# The workgroup address pass must preserve scalar, rather than vector, units.
+@inline half_gather4(sh, i, stride) =
+    @inbounds (VecElement(sh[i]), VecElement(sh[i+stride]),
+               VecElement(sh[i+2stride]), VecElement(sh[i+3stride]))
+
+function shared_half_strided(out, x, base::Int32)
+    sh = KI.localmemory(SV4H, Val((2048,)))
+    tid = (KI.get_local_id().x-1) % Int32
+    @inbounds for t in tid:Int32(128):Int32(2047)
+        i = 4t
+        sh[t+1] = (VecElement(x[i+1]), VecElement(x[i+2]),
+                   VecElement(x[i+3]), VecElement(x[i+4]))
+    end
+    KI.barrier()
+    halves = reinterpret(Float16, sh)
+    dest = reinterpret(SV4H, out)
+    for q in Int32(0):Int32(7)
+        x = base + tid*Int32(8) + q*Int32(1024)
+        ri, cj = x % Int32(64), (x % Int32(4096)) ÷ Int32(64)
+        v = (x ÷ Int32(4096))*Int32(4096) + ri*Int32(64) + cj
+        a = half_gather4(halves, v+Int32(1), Int32(64))
+        b = half_gather4(halves, v+Int32(257), Int32(64))
+        @inbounds dest[x÷Int32(4)+Int32(1)] = a
+        @inbounds dest[x÷Int32(4)+Int32(2)] = b
+    end
+    return nothing
+end
+
 @testset "shared scalars accessed as 4-vectors" begin
     backend = TESTBACKEND
     x = Float32.(1:SV_WG) .+ 0.25f0
@@ -72,4 +161,36 @@ end
     KI.@launch backend numgroups = 1 workgroupsize = SV_WG shared_vector_write(out, xd)
     KI.synchronize(backend)
     @test Array(out) == x
+
+    KI.@launch backend numgroups = 1 workgroupsize = SV_WG shared_vector_components(out, xd)
+    KI.synchronize(backend)
+    @test Array(out) == vec(reverse(reshape(x, 4, :); dims=2))
+
+    halves = Float16.(1:256) ./ Float16(16)
+    xh = Mantle.devicearray(backend, halves)
+    words = Mantle.devicearray(backend, zeros(UInt32,128))
+    KI.@launch backend numgroups=1 workgroupsize=64 shared_half_words(words,xh)
+    KI.synchronize(backend)
+    @test Array(words) == vec(reverse(reshape(reinterpret(UInt32,halves),2,:);dims=2))
+
+    strided = Float16.(mod.(0:8191,1024)) ./ Float16(16)
+    xs = Mantle.devicearray(backend, strided)
+    ys = Mantle.devicearray(backend, zeros(Float16,8192))
+    KI.@launch backend numgroups=1 workgroupsize=128 shared_half_strided(ys,xs,Int32(0))
+    KI.synchronize(backend)
+    @test Array(ys) == vec(permutedims(reshape(strided,64,64,2),(2,1,3)))
+
+    caps = Mantle.caps(backend)
+    shape = Mantle.MatrixShape(Float16,Float16,16,16,16,Mantle.SubgroupScope())
+    if caps.coopmatsubgroup == 32 && Mantle.supports(caps,shape)
+        KI.@launch backend numgroups=1 workgroupsize=32 shared_matrix_words(words,xh)
+        KI.synchronize(backend)
+        @test Array(words) == reinterpret(UInt32,halves)
+        result = Mantle.devicearray(backend, zeros(Float16,256))
+        for (V,W) in ((NTuple{2,VecElement{Float16}},2),(NTuple{4,VecElement{UInt32}},8))
+            KI.@launch backend numgroups=1 workgroupsize=32 shared_matrix_roundtrip(result,xh,Val(V),Val(W))
+            KI.synchronize(backend)
+            @test Array(result) == halves
+        end
+    end
 end

@@ -1,4 +1,4 @@
-# `Lava.DeviceCaps` for Metal. A field Metal does not report is `0`
+# `Shaders.DeviceCaps` for Metal. A field Metal does not report is `0`
 # ("not known"), never a guess.
 
 # Julia's type for Metal's `bfloat`.

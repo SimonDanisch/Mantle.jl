@@ -587,7 +587,8 @@ function dispatchkernel(c::Compile{LavaDevice}, dev::LavaDevice, d::Dispatch)
         # The iteration context leads the signature.
         return obj.f, (obj.f, iter.ka_ctx, args...), iter, tlas, readonly << 1
     end
-    kern = kikernel(d.kernel, dev, args)
+    kern = kikernel(d.kernel, dev, args; workgroupsize = d.group,
+                    workgroup_bound = d.workgroup_bound)
     wg, blocks = ki_launch_extents(kern, dispatchrange(d.ndrange), d.group)
     return d.kernel, (nothing, args...), IterPlan(nothing, pad_to_3d(KI.max_num_groups(dev), blocks), wg, prod(blocks)), tlas,
            readonly
@@ -1242,3 +1243,7 @@ function hostspan(::LavaDevice, block::BufferBlock)
     p == C_NULL && throw(ArgumentError("hostspan: buffer is not host mapped"))
     return (p, block.bytes)
 end
+
+# Device creation requires shader_int_64 (runtime/device.jl), including physical
+# storage-buffer address arithmetic; this is not inferred from subgroup width.
+address_index_type(::Type{LavaDevice}) = Int64

@@ -32,7 +32,7 @@
 #    air.arg_name, "output"}
 #
 # The two integers are max_vertices and max_primitives, and the string is the
-# topology. They are part of the TYPE, which is why `Lava.MeshConfig` holds them
+# topology. They are part of the TYPE, which is why `Shaders.MeshConfig` holds them
 # rather than a runtime: a backend cannot emit this entry without them.
 #
 # `<vertex info>` is one node per field of the per-vertex struct, the first of which

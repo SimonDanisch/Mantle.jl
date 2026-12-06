@@ -284,6 +284,15 @@ told apart by element type: per-attachment tuples do not hold `Real`s.
     return :(Out($vals))
 end
 
+# `(color = …, depth = z)`, as Lava's `emit_fragment_output` reads it: the depth goes
+# out through `set_frag_depth!`, the colours as any other return value.
+@inline function stage_fragment_out(::Type{Out}, r::NamedTuple{(:color, :depth)}) where {Out}
+    Shaders.set_frag_depth!(r.depth)
+    return stage_fragment_out(Out, r.color)
+end
+@inline stage_fragment_out(::Type{Out}, r::NamedTuple{(:color,)}) where {Out} =
+    stage_fragment_out(Out, r.color)
+
 """
 All of a stage's baked arguments, bound as one `setBytes` block and splatted back
 into the body's arguments by the stage wrappers. One buffer slot per argument
@@ -325,8 +334,8 @@ bodytypes(bufs::Type{<:Tuple}) =
 
 """
 A vertex shader that returns `(position = …, varyings…)`. `VID` is whether the
-body takes a leading `Lava.VertexIndex`, decided on the host
-(`Lava.wantsvertexindex`) because a `@generated` function may not call
+body takes a leading `Shaders.VertexIndex`, decided on the host
+(`Shaders.wantsvertexindex`) because a `@generated` function may not call
 `hasmethod`.
 """
 struct MetalVertexStage{F, Out, VID} end
@@ -336,7 +345,7 @@ MetalVertexStage{F,Out}() where {F,Out} = MetalVertexStage{F,Out,false}()
 
 @generated function (::MetalVertexStage{F,Out,VID})(args::Vararg{Any,N}) where {F,Out,VID,N}
     bufs = unpacked(args, 1:(N - 1))
-    call = VID ? Expr(:call, :(F.instance), :(Lava.VertexIndex(Lava.vertex_index())), bufs...) :
+    call = VID ? Expr(:call, :(F.instance), :(Shaders.VertexIndex(Shaders.vertex_index())), bufs...) :
                  Expr(:call, :(F.instance), bufs...)
     # Fields by name, in declaration order; `position` is mirrored into Metal's
     # clip space.
@@ -422,7 +431,7 @@ function stage_signatures(p::Mantle.GraphicsPipeline, ncolor::Int,
     VOut = stage_output_type(p, Val(:vertex))
     vf = Mantle.stagefunction(p.vertex)
     # A body declaring a leading `VertexIndex` is handed one.
-    vid = Lava.wantsvertexindex(vf, fieldtypes(bodytypes(vert_bufs)))
+    vid = Shaders.wantsvertexindex(vf, fieldtypes(bodytypes(vert_bufs)))
     vfn = MetalVertexStage{typeof(vf), VOut, vid}()
     vert_tt = Tuple{vert_bufs.parameters..., StageOut{VOut}}
     # No colour attachment: a nil `fragmentFunction`; AIR has no empty output struct.
@@ -993,37 +1002,41 @@ mtl_loadaction(::Nothing) = MTL.MTLLoadActionDontCare
 # compute kernels never see them. The host methods error and must stay. Plain
 # `@overlay`s, not consistent ones: a host method that throws where the overlay
 # returns a value is not consistent with it.
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.vertex_index() =
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.vertex_index() =
     MetalIntrinsics.vertex_index()
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.instance_index() =
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.instance_index() =
     MetalIntrinsics.instance_index()
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.frag_coord(dim::Integer = 1) =
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.frag_coord(dim::Integer = 1) =
     MetalIntrinsics.frag_coord(dim)
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.frag_coord_x() =
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.frag_coord_x() =
     MetalIntrinsics.frag_coord_x()
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.frag_coord_y() =
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.frag_coord_y() =
     MetalIntrinsics.frag_coord_y()
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.frag_coord_z() =
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.frag_coord_z() =
     MetalIntrinsics.frag_coord_z()
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.frag_coord_w() =
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.frag_coord_w() =
     MetalIntrinsics.frag_coord_w()
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.frag_coord_xy() =
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.frag_coord_xy() =
     MetalIntrinsics.frag_coord_xy()
 
 # `air.dfdx.f32`/`air.dfdy.f32` (`intrinsics/stages.jl`).
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.dFdx(v::Float32) =
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.dFdx(v::Float32) =
     MetalIntrinsics.dfdx(v)
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.dFdy(v::Float32) =
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.dFdy(v::Float32) =
     MetalIntrinsics.dfdy(v)
 
 # `air.discard_fragment`: returns and does not terminate the shader, as
-# `Lava.discard` specifies.
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.discard() =
+# `Shaders.discard` specifies.
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.discard() =
     MetalIntrinsics.discard_fragment()
 
 # `[[point_size]]`, appended to the vertex output by `stage_return!` when called.
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.set_point_size!(s::Float32) =
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.set_point_size!(s::Float32) =
     MetalIntrinsics.set_point_size!(s)
+
+# `[[depth(any)]]`, appended to the fragment output by `stage_return!` when called.
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.set_frag_depth!(z::Float32) =
+    MetalIntrinsics.set_frag_depth!(z)
 
 # `emit_vertex!`, `end_primitive!` and `primitive_id_in` have no Metal
 # counterpart: Metal has no geometry stage, and `Mantle.lower_geometry_to_mesh`
@@ -1031,13 +1044,13 @@ Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.set_point_size!
 
 # The binding is a slot; the lowering in `compiler/texture.jl` maps it to an entry
 # parameter. `Mantle.FragmentShader`'s `textures` sets how many exist.
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.sample_texture_2d(
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.sample_texture_2d(
         binding::UInt32, u::Float32, v::Float32, component::UInt32) =
     MetalIntrinsics.sample_texture_2d(binding, u, v, component)
 
-# Metal's clip-space +y is up: Lava's `clip_y` flips it (`LavaMetalExt`).
-@inline flip_clip(p::Vec4f) = Vec4f(p[1], Lava.clip_y(p[2]), p[3], p[4])
-@inline flip_clip(p::NTuple{4,Float32}) = (p[1], Lava.clip_y(p[2]), p[3], p[4])
+# Metal's clip-space +y is up: `Shaders.clip_y` flips it (`metal/vocabulary.jl`).
+@inline flip_clip(p::Vec4f) = Vec4f(p[1], Shaders.clip_y(p[2]), p[3], p[4])
+@inline flip_clip(p::NTuple{4,Float32}) = (p[1], Shaders.clip_y(p[2]), p[3], p[4])
 
 """
 The bound texture table on Metal: textures and samplers as lists, since Metal

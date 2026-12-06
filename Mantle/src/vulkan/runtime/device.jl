@@ -426,7 +426,7 @@ function caps(ctx::LavaDevice)
         Int(limits.max_compute_work_group_invocations),
         cores, warps,
         workgroup_matrix_granularity(ctx),
-        shapes)
+        shapes, matrixshaperanges(ctx))
 end
 
 """

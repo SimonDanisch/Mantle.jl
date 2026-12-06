@@ -361,7 +361,7 @@ KernelInterface's capability tables.
 | Fields | Type / meaning |
 |---|---|
 | `api` | Native API identifier for diagnostics/fixtures (:vulkan/:metal/:cuda/:hip); production dispatch still uses endpoint/device types, never a Symbol switch. |
-| `kernel` | Existing Lava.DeviceCaps: matrix/subgroup shape and occupancy-budget facts. It does not contain general scalar or atomic support; those are separate fields below. Core supplies the vocabulary's query projections (matrix_shapes, wggranularity, supports(::MatrixShape), bestshape), plus scalar/atomic predicates from the additional tables. |
+| `kernel` | Existing Shaders.DeviceCaps: matrix/subgroup shape and occupancy-budget facts. It does not contain general scalar or atomic support; those are separate fields below. Core supplies the vocabulary's query projections (matrix_shapes, wggranularity, supports(::MatrixShape), bestshape), plus scalar/atomic predicates from the additional tables. |
 | `graphics`, `raytracing`, `rayquery`, `mesh`, `geometry`, `tessellation`, `display`, `videodecode`, `videorecordable`, `descriptorindexing`, `accelbyaddress`, `ser`, `software` | Bool, enabled and usable native paths. Software traversal remains available without raytracing/rayquery. display additionally needs a usable window-system fixture. |
 | `sparseresidency`, `hostvmm`, `mappingmode` | Bool, Bool, QueueMapping/CommittedMapping, with the meanings in §3. Native sparse textures alone do not imply sparse buffers. |
 | `maxdispatch`, `maximage`, `maxlayers`, `maxinstances` | Positive integer limits: 3-tuples of dispatch counts/image extents, image layers, instance count. Workgroup dimensions/product/shared-memory limits project from kernel facts; per-format image/sample constraints come from imagerequirements, not a duplicate global table. |
@@ -1715,7 +1715,7 @@ effects, dependency, lifetime and counter semantics.
 References: [Vulkan generated commands](https://docs.vulkan.org/features/latest/features/proposals/VK_EXT_device_generated_commands.html),
 [Metal GPU ICB encoding](https://developer.apple.com/documentation/metal/encoding-indirect-command-buffers-on-the-gpu).
 
-Reuse KI matrix/tensor facts. Runtime requirements additionally describe cooperative/
+Reuse the vocabulary's (`Shaders`) matrix/tensor facts. Runtime requirements additionally describe cooperative/
 cluster launch geometry/residency, dynamic shared memory, asynchronous descriptor
 resources and device-launch/region legality. config/compile keys and effect inference
 include these facts. No native API name implies availability and no arbitrary

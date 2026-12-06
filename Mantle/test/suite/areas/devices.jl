@@ -5,6 +5,8 @@
 # the lavapipe pass.
 
 import KernelAbstractions as KA
+
+import Shaders
 using LinearAlgebra: triu!
 
 function dev_add!(dst, src, v)
@@ -174,13 +176,13 @@ end
               :crossqueuecost, :inlinestore, :inlinealign)
         @test f in propertynames(c)
     end
-    @test c.kernel isa Lava.DeviceCaps
-    @test Lava.matrix_shapes(c) == Lava.matrix_shapes(c.kernel)
-    @test Lava.wggranularity(c, 32) == Lava.wggranularity(c.kernel, 32)
-    @test Lava.bestshape(c, Float16, Float32) == Lava.bestshape(c.kernel, Float16, Float32)
+    @test c.kernel isa Shaders.DeviceCaps
+    @test Shaders.matrix_shapes(c) == Shaders.matrix_shapes(c.kernel)
+    @test Shaders.wggranularity(c, 32) == Shaders.wggranularity(c.kernel, 32)
+    @test Shaders.bestshape(c, Float16, Float32) == Shaders.bestshape(c.kernel, Float16, Float32)
     @test KI.supports_float64(dev) == (Float64 in c.scalars)
-    for shape in Lava.matrix_shapes(c)
-        @test Lava.supports(c, shape)
+    for shape in Shaders.matrix_shapes(c)
+        @test Shaders.supports(c, shape)
     end
     checkinline(c, dev)
 end

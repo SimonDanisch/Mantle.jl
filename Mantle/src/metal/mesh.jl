@@ -90,11 +90,11 @@ end
 
 # No `@inline` before the overlay macro: it registers an ordinary method instead of
 # an overlay, which fails at shader compile with a `MethodError`.
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.set_mesh_vertex!(
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.set_mesh_vertex!(
         out::MetalIntrinsics.MeshPtr, slot::Integer, v::NamedTuple) =
     write_mesh_vertex!(out, Int32(slot) - Int32(1), v)
 
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.set_mesh_primitive_data!(
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.set_mesh_primitive_data!(
         out::MetalIntrinsics.MeshPtr, slot::Integer, d::NamedTuple) =
     write_mesh_primitive!(out, Int32(slot) - Int32(1), d)
 
@@ -111,29 +111,29 @@ Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.set_mesh_primit
     return nothing
 end
 
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.set_mesh_triangle!(
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.set_mesh_triangle!(
         out::MetalIntrinsics.MeshPtr, slot::Integer, i0::Integer, i1::Integer, i2::Integer) =
     write_mesh_indices!(out, (Int32(slot) - Int32(1)) * Int32(3),
                         Int32(i0), Int32(i1), Int32(i2))
 
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.set_mesh_line!(
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.set_mesh_line!(
         out::MetalIntrinsics.MeshPtr, slot::Integer, i0::Integer, i1::Integer) =
     write_mesh_indices!(out, (Int32(slot) - Int32(1)) * Int32(2), Int32(i0), Int32(i1))
 
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.set_mesh_point!(
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.set_mesh_point!(
         out::MetalIntrinsics.MeshPtr, slot::Integer, i0::Integer) =
     write_mesh_indices!(out, Int32(slot) - Int32(1), Int32(i0))
 
 # Metal takes only the primitive count; the vertex bound is in the object type.
 # A threadgroup declaring zero primitives is discarded with its side effects.
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.set_mesh_outputs!(
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.set_mesh_outputs!(
         out::MetalIntrinsics.MeshPtr, ::Integer, nprimitives::Integer) =
     MetalIntrinsics.set_primitive_count_mesh(out, Int32(nprimitives))
 
 # Metal.jl's thread intrinsics are already 1-based.
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.mesh_thread_index() =
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.mesh_thread_index() =
     Int32(Metal.thread_index_in_threadgroup())
-Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Lava.mesh_group_index() =
+Base.Experimental.@overlay MetalStageCompiler.STAGE_METHODS Shaders.mesh_group_index() =
     Int32(Metal.threadgroup_position_in_grid().x)
 
 # `set_mesh_groups!` is absent on purpose: Metal.jl emits no `air.object` stage,
@@ -285,9 +285,9 @@ Mantle.mesh_expansion_launch(::MetalDevice, setup, args) =
     (Mantle.expand_mesh_args!, (setup..., args))
 
 # The compute version uses the same one-based coordinates as a native mesh stage.
-Base.Experimental.@overlay Metal.method_table Lava.mesh_thread_index() =
+Base.Experimental.@overlay Metal.method_table Shaders.mesh_thread_index() =
     Int32(Metal.thread_index_in_threadgroup())
-Base.Experimental.@overlay Metal.method_table Lava.mesh_group_index() =
+Base.Experimental.@overlay Metal.method_table Shaders.mesh_group_index() =
     Int32(Metal.threadgroup_position_in_grid().x)
 
 # Geometry pipelines run as mesh pipelines via `Mantle.lower_geometry_to_mesh`,

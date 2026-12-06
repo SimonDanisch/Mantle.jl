@@ -1,6 +1,6 @@
 # Sampling a bound 2D texture, on Metal.
 #
-# `Lava.sample_texture_2d(binding, u, v, component)` names a SLOT, not a handle,
+# `Shaders.sample_texture_2d(binding, u, v, component)` names a SLOT, not a handle,
 # because that is the shape a descriptor set gives on Vulkan: the texture is a
 # module-level resource there and a shader reaches it by number. AIR has no such
 # thing: a texture is a PARAMETER of the entry function, and a shader body several

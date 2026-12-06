@@ -2,6 +2,8 @@
 # Load the supported AMDGPU source described in test/rocm/README.md.
 
 using Test, LinearAlgebra
+
+import Shaders
 import Mantle, Lava, AMDGPU, KernelAbstractions, KernelInterface
 using KernelAbstractions: @kernel, @index, @Const
 const M = Mantle
@@ -332,7 +334,7 @@ end
         @test M.caps(dev).coopmat
         @test M.caps(dev).tile == 16
         @test M.caps(dev).shapes ==
-              [Lava.MatrixShape(Float16, Float32, 16, 16, 16, Lava.SubgroupScope())]
+              [Shaders.MatrixShape(Float16, Float32, 16, 16, 16, Shaders.SubgroupScope())]
 
         # The advertised floor has to compile through its real consumer, not
         # merely exist in the capability table.  This takes the vector-packed

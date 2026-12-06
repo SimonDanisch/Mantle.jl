@@ -18,11 +18,25 @@ import GPUArrays
 import KernelAbstractions as KA
 import KernelInterface as KI
 import Mantle
+import Shaders
 import LinearAlgebra
 import Libdl
 using Mantle: Pool, Buffers, Images, Persistent, TransientBuffer, DeviceArray,
     DeviceInfo, ROCmAPI, register_backend!, selectdevice, adopt!
 using Mantle: DeviceCaps, MatrixShape, SubgroupScope
+
+include("rocm/coopmat.jl")
+include("rocm/mapped_matrix.jl")
+include("rocm/mapped_store.jl")
+include("rocm/synchronization.jl")
+include("rocm/scheduling.jl")
+
+function Mantle.basealignment(a::AMDGPU.ROCArray)
+    # `pointer(a)` takes ownership for the current stream. A capability query
+    # only needs the address and must not synchronize or change stream ownership.
+    base, offset = GPUArrays.memory_location(a)
+    return Mantle.powalign(base + offset)
+end
 
 const Managed = AMDGPU.Managed
 const HIPBuffer = AMDGPU.Mem.HIPBuffer
@@ -68,6 +82,11 @@ search frozen at precompile time, which can pick another ROCm installation (a
 PyTorch wheel's) and load a second HIP runtime into the process.
 """
 function hipblaslt_library()
+    # AMDGPU 2.13 delegates library discovery to its selected ROCm provider.
+    # Use that provider's path, including its empty-string unavailable result.
+    @static if isdefined(AMDGPU, :libhipblaslt)
+        return AMDGPU.libhipblaslt
+    end
     isempty(AMDGPU.libhip) && return ""
     dir = dirname(AMDGPU.libhip)
     for name in ("libhipblaslt.so.1", "libhipblaslt.so.0", "libhipblaslt.so")
@@ -384,7 +403,8 @@ The occupancy limit must be shaped to the ndrange; reading the size
 function kicompile(c::Mantle.Compile{ROCmDevice}, dev::ROCmDevice, d::Mantle.Dispatch)
     args = Mantle.resolve(dev, d.args)
     nd = Mantle.dispatchrange(d.ndrange)
-    kern = Mantle.kikernel(d.kernel, dev, args)
+    kern = Mantle.kikernel(d.kernel, dev, args; workgroupsize = d.group,
+                           workgroup_bound = d.workgroup_bound)
     wg, ng = Mantle.ki_launch_extents(kern, Mantle.groupdims(nd), d.group)
     # The tuples, not their products (see `ROCmCompiledDispatch`): the geometry
     # a `KI.Kernel` call resolves before `KI.launch`. `kern.kern.kernel` is the
@@ -684,11 +704,49 @@ function Mantle.librarygemm(d::ROCmDevice, out, A, B, bias, epilogue)
     return HipBLASLtBias(d.blaslt)
 end
 
-"""
-    openrecording(dev, plan, passes) -> Immediate
+"""A recording walk deferred until HIP.capture owns its entire lifetime.
+Each closure delegates an unchanged core walk to Immediate, in emission order.
+No device work or host stores occur while the descriptors are collected."""
+struct ROCmCapture
+    walks::Vector{Function}
+end
+ROCmCapture() = ROCmCapture(Function[])
 
-Put the device stream into capture mode so the walk of `passes` is recorded into
-a HIP graph; a partitioned `record!` calls this once per piece. Returns `nothing`
+Mantle.emithead!(e::ROCmCapture, pl::Mantle.Plan) =
+    (push!(e.walks, () -> Mantle.emithead!(Mantle.Immediate(), pl)); nothing)
+Mantle.emitloophead!(e::ROCmCapture, pl::Mantle.Plan, body::AbstractUnitRange) =
+    (push!(e.walks, () -> Mantle.emitloophead!(Mantle.Immediate(), pl, body)); nothing)
+function Mantle.emitpasses!(e::ROCmCapture, pl::Mantle.Plan, range; stores::Bool=true)
+    push!(e.walks, () -> Mantle.emitpasses!(Mantle.Immediate(), pl, range; stores))
+    return nothing
+end
+
+"""Keep walk errors visible even if a capture implementation returns in finally.
+AMDGPU 2.13's HIP.capture does so after closing the stream and owning the graph.
+Prefer the original walk error if closing an invalidated capture also throws."""
+function capture_checked(f, capture=AMDGPU.HIP.capture)
+    failure = Ref{Any}(nothing)
+    graph = try
+        capture() do
+            try
+                f()
+            catch err
+                failure[] = err
+            end
+        end
+    catch
+        failure[] === nothing || throw(failure[])
+        rethrow()
+    end
+    failure[] === nothing || throw(failure[])
+    return graph
+end
+
+"""
+    openrecording(dev, plan, passes) -> ROCmCapture
+
+Prepare the device stream and defer the walk until `closerecording!` can enclose
+it in HIP.capture; a partitioned `record!` calls this once per piece. Returns `nothing`
 for a profiled plan. Every call in the piece runs once first, because rocBLAS
 creating its handle inside a capture segfaults. Throws for a `DeviceRange`
 dispatch without `max`, whose host-side count read would invalidate the capture
@@ -726,8 +784,7 @@ function Mantle.openrecording(d::ROCmDevice, pl::Mantle.Plan, passes::AbstractUn
     # Drain the stream, warm-up included: work in flight would otherwise become
     # a dependency the graph waits for once and never again.
     Mantle.waitidle(d)
-    AMDGPU.HIP.begincapture!(d.stream)
-    return Mantle.Immediate()
+    return ROCmCapture()
 end
 
 """
@@ -736,9 +793,13 @@ end
 Close the capture and instantiate it. Throws if the capture was invalidated or
 holds allocation or free nodes.
 """
-function Mantle.closerecording!(::Mantle.Immediate, pl::Mantle.Plan{ROCmDevice})
+function Mantle.closerecording!(e::ROCmCapture, pl::Mantle.Plan{ROCmDevice})
     d = pl.graph.dev
-    graph = endcapture!(d)
+    adopt!(d)
+    checkresolved(d, pl)
+    graph = capture_checked() do
+        foreach(walk -> walk(), e.walks)
+    end
     graph === nothing && throw(ErrorException(
         "record!: the capture was invalidated, so there is no graph. Something " *
         "in the walk reached the host — a synchronise, an allocation on the " *
@@ -751,7 +812,9 @@ function Mantle.closerecording!(::Mantle.Immediate, pl::Mantle.Plan{ROCmDevice})
         "or freed on this device's stream while it was capturing. A graph that " *
         "frees memory it did not allocate segfaults in `hipGraphLaunch`, so the " *
         "recording is refused."))
-    return ROCmRecording(AMDGPU.HIP.instantiate(graph), graph)
+    recording = ROCmRecording(AMDGPU.HIP.instantiate(graph), graph)
+    empty!(e.walks)
+    return recording
 end
 
 # Allocation and free nodes in the graph; a plan's walk must have none. A free of
@@ -793,15 +856,10 @@ Mantle.release!(::ROCmRecording) = nothing
 """
     abandonrun!(dev, emitter)
 
-Close the capture of a walk that threw. A stream left capturing fails every
-later `hipStreamSynchronize` with `hipErrorStreamCaptureUnsupported`.
+An ordinary walk owns no open capture. Recording captures are enclosed by
+HIP.capture, which ends them before returning or throwing.
 """
-Mantle.abandonrun!(d::ROCmDevice, ::Mantle.Immediate) = (endcapture!(d); nothing)
-
-"""End the capture if one is open; return the graph, or `nothing` if it was
-invalidated. Does not throw, so it is safe while unwinding."""
-endcapture!(d::ROCmDevice) =
-    AMDGPU.HIP.is_capturing(d.stream) ? AMDGPU.HIP.endcapture!(d.stream) : nothing
+Mantle.abandonrun!(::ROCmDevice, ::Mantle.Immediate) = nothing
 
 """
     checkresolved(dev, plan)
@@ -869,10 +927,9 @@ function Mantle.submitpiece!(d::ROCmDevice, rec::ROCmRecording, _)
     return nothing
 end
 
-"""Close a capture that will not become a graph because the walk threw; a stream
-left capturing fails every later synchronise. Core keeps this a separate verb
-from [`Mantle.abandonrun!`](@ref); the body here is the same."""
-Mantle.abandonrecording!(d::ROCmDevice, ::Mantle.Immediate) = (endcapture!(d); nothing)
+"""Discard deferred walks after failure. HIP.capture already closed any stream
+capture before the exception reached core's recording cleanup."""
+Mantle.abandonrecording!(::ROCmDevice, e::ROCmCapture) = (empty!(e.walks); nothing)
 
 """
     deviceaddress(dev, mg) -> UInt64
@@ -903,7 +960,7 @@ Mantle.supportspredicate(::ROCmDevice) = false
 """
     caps(dev) -> DeviceCaps
 
-What the portable kernels ask about this device. On gfx11 and gfx12, `coopmat`
+What the portable kernels ask about this device. On gfx11 wave32 devices, `coopmat`
 reports AMDGPU's native WMMA lowering: one subgroup-scoped 16x16x16 Float16
 product with Float32 accumulation, no workgroup-scoped shape. Other
 architectures report no matrix shapes.
@@ -912,7 +969,7 @@ function Mantle.caps(d::ROCmDevice)
     d.caps === nothing || return d.caps
     p = AMDGPU.HIP.properties(d.dev)
     arch = first(split(AMDGPU.HIP.gcn_arch(d.dev), ':'))
-    coopmat = startswith(arch, "gfx11") || startswith(arch, "gfx12")
+    coopmat = startswith(arch, "gfx11") && p.warpSize == 32
     return d.caps = DeviceCaps(
         coopmat,
         coopmat ? 16 : 0,
@@ -952,6 +1009,9 @@ KI.supports_shuffle(::ROCmDevice, ::Type{T}) where {T} = KI.supports_shuffle(ROC
 KI.argconvert(::ROCmDevice, x) = KI.argconvert(ROC, x)
 KI.kernel_function(d::ROCmDevice, f::F, tt::TT = Tuple{}; kwargs...) where {F,TT} =
     (adopt!(d); KI.kernel_function(ROC, f, tt; kwargs...))
+Mantle.ki_compile_options(::Type{ROCmDevice}, bound::Int) = (; maxthreads = bound)
+Mantle.supports_workgroup_bound(::Type{ROCmDevice}) = true
+Mantle.address_index_type(::Type{ROCmDevice}) = Int64
 KI.record_event(d::ROCmDevice) = (adopt!(d); KI.record_event(ROC))
 KI.wait_event(d::ROCmDevice, ev::AMDGPU.HIP.HIPEvent) = (adopt!(d); KI.wait_event(ROC, ev))
 for f in (:functional, :supports_float64, :supports_atomics, :supports_unified,
@@ -995,5 +1055,14 @@ function __init__()
         AMDGPU.functional() ? Mantle.Device(ROCmAPI()) : nothing
     end
 end
+
+# The mapped loads and stores (`rocm/mapped_matrix.jl`) exist for the one native WMMA
+# shape, on devices whose table lists it.
+Shaders.supports_coopmat_mapped(d::ROCmDevice, shape::Shaders.MatrixShape) =
+    shape == Shaders.MatrixShape(Float16, Float32, 16, 16, 16, Shaders.SubgroupScope()) &&
+    any(==(shape), Mantle.caps(d).shapes)
+
+Shaders.supports_compiler_phase_boundary(d::ROCmDevice) = Shaders.supports_coopmat_mapped(
+    d, Shaders.MatrixShape(Float16, Float32, 16, 16, 16, Shaders.SubgroupScope()))
 
 end # module

@@ -35,6 +35,7 @@ const VERTEX_ID_GLOBAL   = "__air_stage_vertex_id"
 const INSTANCE_ID_GLOBAL = "__air_stage_instance_id"
 const FRAG_COORD_GLOBAL  = "__air_stage_frag_coord"
 const POINT_SIZE_GLOBAL  = "__air_stage_point_size"
+const FRAG_DEPTH_GLOBAL  = "__air_stage_frag_depth"
 
 """The `llvmcall` IR that loads the `i32` external global `name`."""
 stage_index_ir(name::String) = """
@@ -96,6 +97,24 @@ end
         }
         attributes #0 = { alwaysinline }
         """), "entry"), Cvoid, Tuple{Float32}, s)
+    return nothing
+end
+
+# set_frag_depth!(z::Float32)
+#
+# The fragment's depth: `[[depth(any)]]` in MSL. An output like `set_point_size!`: a
+# store to an external global, which `stage_return!` turns into a trailing `float`
+# field of what the fragment stage returns, tagged `air.depth`. A fragment stage that
+# never calls this returns no such field, and the rasterised depth is kept.
+@eval Metal.@device_function @inline function set_frag_depth!(z::Float32)
+    Base.llvmcall(($("""
+        @$FRAG_DEPTH_GLOBAL = external global float
+        define void @entry(float %z) #0 {
+            store float %z, ptr @$FRAG_DEPTH_GLOBAL, align 4
+            ret void
+        }
+        attributes #0 = { alwaysinline }
+        """), "entry"), Cvoid, Tuple{Float32}, z)
     return nothing
 end
 
@@ -187,7 +206,7 @@ end
 
 # ── Sampling a bound 2D texture ─────────────────────────────────────────────
 #
-# `Lava.sample_texture_2d(binding, u, v, component)` names a SLOT, not a handle,
+# `Shaders.sample_texture_2d(binding, u, v, component)` names a SLOT, not a handle,
 # because that is the shape a descriptor set gives on Vulkan: the texture is a
 # module-level resource there and a shader reaches it by number. AIR has no such
 # thing: a texture is a PARAMETER of the entry function, and a shader body several
@@ -263,7 +282,7 @@ const SAMPLER_PLACEHOLDER = "air.jl.sampler_at_binding"
 # texture_2d_at_binding(binding) / sampler_at_binding(binding)
 #
 # "The texture bound at `binding`", as a value the shader can hand the intrinsic.
-# `binding` counts from ZERO, matching `Lava.sample_texture_2d`, and has to be a
+# `binding` counts from ZERO, matching `Shaders.sample_texture_2d`, and has to be a
 # literal: `lower_texture_bindings!` reads it off the call. Through `@eval` so the
 # placeholder names have ONE spelling: `@typed_ccall` needs a literal, which the
 # interpolation gives it.
@@ -280,7 +299,7 @@ end
 One component of a filtered sample from the 2D texture bound at `binding`.
 
 `binding` and `component` both count from zero, which is
-`Lava.sample_texture_2d`'s convention: a component is a vector lane and a binding
+`Shaders.sample_texture_2d`'s convention: a component is a vector lane and a binding
 is an encoder slot, and neither is an index into anything Julia owns.
 """
 @inline function sample_texture_2d(binding::Integer, u::Float32, v::Float32,

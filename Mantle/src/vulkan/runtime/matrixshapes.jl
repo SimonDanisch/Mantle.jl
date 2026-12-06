@@ -39,6 +39,26 @@ function matrixshapes(ctx::LavaDevice)
     return out
 end
 
+"The additional subgroup matrix shapes admitted by the driver's flexible dimensions."
+function matrixshaperanges(ctx::LavaDevice)
+    out = Shaders.MatrixShapeRange[]
+    ctx.coopmat2.flexible_dimensions || return out
+    limits = VK.get_physical_device_properties_2(ctx.physical_device,
+        VK.PhysicalDeviceCooperativeMatrix2PropertiesNV).next
+    maximum_dimension = Int(limits.cooperative_matrix_flexible_dimensions_max_dimension)
+    properties = unwrap(VK.get_physical_device_cooperative_matrix_flexible_dimensions_properties_nv(ctx.physical_device))
+    for p in properties
+        p.scope == VK.SCOPE_SUBGROUP_KHR && !p.saturating_accumulation || continue
+        p.a_type == p.b_type && p.c_type == p.result_type || continue
+        ab = juliacomponenttype(UInt32(p.a_type)); acc = juliacomponenttype(UInt32(p.c_type))
+        (ab === nothing || acc === nothing) && continue
+        granularity = MatrixShape(ab, acc, Int(p.m_granularity), Int(p.n_granularity),
+                                  Int(p.k_granularity), SubgroupScope())
+        push!(out, Shaders.MatrixShapeRange(granularity, maximum_dimension))
+    end
+    out
+end
+
 """
     coopmat_shape(ctx, T, M, N, K) -> Bool
 

@@ -43,6 +43,12 @@ function ki_fill_kernel(out)
     return nothing
 end
 
+function ki_increment_kernel(out, input)
+    i = KI.get_global_id().x
+    @inbounds i <= length(out) && (out[i] = input[i] + 1f0)
+    return nothing
+end
+
 function ki_global_id_kernel(out)
     i = KI.get_global_id().x
     @inbounds i <= length(out) && (out[i] = UInt32(i))
@@ -206,6 +212,26 @@ end
         @test_throws ArgumentError kernel(a; numgroups = 1, workgroupsize = (1, 1, dims[3] + 1))
         # `max_work_group_size` bounds the size KI picks; it has to be positive.
         @test_throws ArgumentError kernel(a; ndrange = 4, max_work_group_size = 0)
+    end
+
+    @testset "array launch ordering and validation" begin
+        a = Mantle.devicearray(backend, zeros(Float32, 67))
+        b = KI.allocate(backend, Float32, size(a))
+        launch = Mantle.ArrayLaunch
+        @test Mantle.runlaunches!(backend, ()) === nothing
+        Mantle.runlaunches!(backend, (launch(ki_fill_kernel, (a,), 67, 32),))
+        # A following submission sees the previous one's writes; launches in
+        # one submission also preserve their dependency order.
+        Mantle.runlaunches!(backend, (launch(ki_increment_kernel, (b,a), 67, 32),
+                                     launch(ki_increment_kernel, (a,b), 67, 32)))
+        @test Array(a) == fill(3f0, 67)
+        @test Array(b) == fill(2f0, 67)
+        Mantle.runlaunches!(backend, (launch(ki_fill_kernel, (a,), 0, 32),))
+        @test Array(a) == fill(3f0, 67)
+        Mantle.runlaunches!(backend, (launch(ki_fill_kernel, (a,), 67),))
+        @test Array(a) == ones(Float32, 67)
+        @test_throws ArgumentError Mantle.runlaunches!(backend,
+            (launch(ki_fill_kernel, (a,), 67, KI.max_work_group_size(backend)+1),))
     end
 
     @testset "device queries" begin

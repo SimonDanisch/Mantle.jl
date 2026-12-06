@@ -1,8 +1,9 @@
 using Test, Mantle, KernelAbstractions
+import Shaders
 import Lava
 include(joinpath(@__DIR__, "testbackend.jl"))
 const KA = KernelAbstractions
-const AMs = Lava.AcceleratedMatrix
+const AMs = Shaders.AcceleratedMatrix
 
 # `OpCooperativeMatrixStoreTensorNV` — the mirror of the tensor load, and the
 # half that makes a ragged OUTPUT legal.
@@ -29,19 +30,19 @@ const TS = 16
 const SENT_S = -777.0f0
 
 @kernel cpu = false function tensorstore_kernel!(dst, @Const(src), off::Int32)
-    lay = Lava.tensor_slice(
-            Lava.tensor_setdim(
-                Lava.tensor_layout(Val(2), Val(Lava.TENSOR_CLAMP_CONSTANT)),
+    lay = Shaders.tensor_slice(
+            Shaders.tensor_setdim(
+                Shaders.tensor_layout(Val(2), Val(Shaders.TENSOR_CLAMP_CONSTANT)),
                 (Int32(EXT_S), Int32(EXT_S))),
             (off, off), (Int32(TS), Int32(TS)))
     # A plain (non-tensor) load of a full in-range tile, so the VALUES are not
     # themselves in question — only where they land.
-    m = AMs{Float32,TS,TS,Lava.Accumulator}(pointer(src), 1, TS)
-    Lava.tensor_store(m, UInt64(pointer(dst)), lay)
+    m = AMs{Float32,TS,TS,Shaders.Accumulator}(pointer(src), 1, TS)
+    Shaders.tensor_store(m, UInt64(pointer(dst)), lay)
 end
 
 @testset "OpCooperativeMatrixStoreTensorNV clamps writes" begin
-    if !Lava.supports_tensor_addressing(TESTBACKEND)
+    if !Shaders.supports_tensor_addressing(TESTBACKEND)
         @info "device has no coopmat2 tensor addressing — skipping"
     else
         back = TESTBACKEND

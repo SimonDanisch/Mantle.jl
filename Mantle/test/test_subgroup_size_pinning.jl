@@ -31,7 +31,7 @@
 
 using Test, KernelAbstractions
 import KernelInterface as KI
-using Lava: AcceleratedMatrix, Accumulator, coopmat_getcomp
+using Shaders: AcceleratedMatrix, Accumulator, coopmat_getcomp
 include(joinpath(@__DIR__, "testbackend.jl"))
 const KA = KernelAbstractions
 

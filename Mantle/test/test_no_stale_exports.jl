@@ -33,6 +33,7 @@ never neither if the pre-split package exported it.
 using Test
 using Mantle
 using Lava
+import Shaders
 
 @testset "no module exports a name it does not define" begin
     for m in (Lava, Mantle)
@@ -44,10 +45,9 @@ end
 
 @testset "a name exported by both means the same thing in both" begin
     # `using Lava, Mantle` errors on a name the two resolve DIFFERENTLY; a name
-    # both re-export from a common source is fine, and there are five of those —
-    # `MatrixA`, `MatrixB`, `Accumulator`, `DeviceCaps`, `caps` are
-    # `KernelInterface`'s, re-exported by each so a kernel library needs one
-    # import. So the check is on identity, not on the name.
+    # both re-export from a common source would be fine. Lava exports none of the
+    # device vocabulary (`Shaders`'s, re-exported by Mantle alone), so the check is
+    # on identity, not on the name.
     shared = [n for n in intersect(Set(names(Lava)), Set(names(Mantle)))
               if n !== :Lava && n !== :Mantle]
     conflicting = sort([String(n) for n in shared
@@ -59,9 +59,9 @@ end
                    getproperty(Lava, n) === getproperty(Mantle, n), shared)
 end
 
-@testset "the shader builtins are the device vocabulary's, declared once in Lava" begin
+@testset "the shader builtins are the device vocabulary's, declared once in Shaders" begin
     # `vertex_index`, `instance_index` and the `frag_coord` family are DECLARED by
-    # the device vocabulary in `Lava/src/vocabulary/graphics.jl` (`function
+    # the device vocabulary in `Shaders/src/graphics.jl` (`function
     # vertex_index end`, no host methods) so that a shader can write
     # `vertex_index()` and have the compiler that is running decide what it means:
     # Lava's on Vulkan, Metal's on Metal, through `@lava_device_override` /
@@ -80,17 +80,20 @@ end
                 :emit_vertex!, :end_primitive!, :primitive_id_in)
     for n in builtins
         @test Base.isexported(Mantle, n)
-        # Public in Lava, not exported: `using Lava` adds no bare name of its own.
-        @test Base.ispublic(Lava, n) && !Base.isexported(Lava, n)
-        @test getproperty(Mantle, n) === getproperty(Lava, n)
-        @test nameof(parentmodule(getproperty(Mantle, n))) === :Lava
+        # Public in Shaders, not exported, and not Lava's at all: `using Lava` adds
+        # no bare name of its own, and Lava only overlays the declaration.
+        @test Base.ispublic(Shaders, n) && !Base.isexported(Shaders, n)
+        @test !Base.ispublic(Lava, n) && !Base.isexported(Lava, n)
+        @test getproperty(Mantle, n) === getproperty(Shaders, n)
+        @test parentmodule(getproperty(Mantle, n)) === Shaders
     end
 end
 
 @testset "every name a test imports from Lava is still Lava's" begin
     # `using Lava: X` for an X that moved binds nothing and shadows the real
     # export, which is the same trap as a stale `export` seen from the other end.
-    # 22 test files were doing it after the move.
+    # 22 test files were doing it after the move. A vocabulary name Lava merely
+    # imports from Shaders resolves, but it is not Lava's, so it counts too.
     function lavaimports(path)
         out = Symbol[]
         function walk(e)
@@ -116,7 +119,8 @@ end
     for (root, _, files) in walkdir(testdir), f in files
         endswith(f, ".jl") || continue
         path = joinpath(root, f)
-        missing = sort(unique([String(n) for n in lavaimports(path) if !isdefined(Lava, n)]))
+        missing = sort(unique([String(n) for n in lavaimports(path)
+                               if !isdefined(Lava, n) || Base.ispublic(Shaders, n)]))
         isempty(missing) || push!(offenders, (relpath(path, testdir), missing))
     end
     @test sort(offenders) == Tuple{String,Vector{String}}[]
