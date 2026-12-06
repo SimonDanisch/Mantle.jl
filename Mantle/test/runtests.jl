@@ -15,7 +15,6 @@ end
 
 include(joinpath(@__DIR__, "test_capabilities.jl"))
 include(joinpath(@__DIR__, "test_inventory.jl"))
-include(joinpath(@__DIR__, "test_matrix_vocabulary.jl"))
 
 if TEST_LAVAPIPE
     availablebackends() == [:vulkan] || error("Lavapipe CI requires the Vulkan backend")
@@ -37,6 +36,8 @@ end
 # one number and the process still exits non-zero.
 @testset "Mantle.jl" begin
 
+# The device vocabulary belongs to the `Shaders` package; Lava only lowers it.
+include(joinpath(@__DIR__, "test_matrix_vocabulary.jl"))
 include(joinpath(@__DIR__, "test_known_workgroup.jl"))
 KnownWorkgroupTests.cpu()
 # Native ROCm contracts that need AMDGPU loaded but no device: the capture adapter,
