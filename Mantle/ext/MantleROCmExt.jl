@@ -403,8 +403,7 @@ The occupancy limit must be shaped to the ndrange; reading the size
 function kicompile(c::Mantle.Compile{ROCmDevice}, dev::ROCmDevice, d::Mantle.Dispatch)
     args = Mantle.resolve(dev, d.args)
     nd = Mantle.dispatchrange(d.ndrange)
-    kern = Mantle.kikernel(d.kernel, dev, args; workgroupsize = d.group,
-                           workgroup_bound = d.workgroup_bound)
+    kern = Mantle.kikernel(d.kernel, dev, args)
     wg, ng = Mantle.ki_launch_extents(kern, Mantle.groupdims(nd), d.group)
     # The tuples, not their products (see `ROCmCompiledDispatch`): the geometry
     # a `KI.Kernel` call resolves before `KI.launch`. `kern.kern.kernel` is the
@@ -1009,9 +1008,6 @@ KI.supports_shuffle(::ROCmDevice, ::Type{T}) where {T} = KI.supports_shuffle(ROC
 KI.argconvert(::ROCmDevice, x) = KI.argconvert(ROC, x)
 KI.kernel_function(d::ROCmDevice, f::F, tt::TT = Tuple{}; kwargs...) where {F,TT} =
     (adopt!(d); KI.kernel_function(ROC, f, tt; kwargs...))
-Mantle.ki_compile_options(::Type{ROCmDevice}, bound::Int) = (; maxthreads = bound)
-Mantle.supports_workgroup_bound(::Type{ROCmDevice}) = true
-Mantle.address_index_type(::Type{ROCmDevice}) = Int64
 KI.record_event(d::ROCmDevice) = (adopt!(d); KI.record_event(ROC))
 KI.wait_event(d::ROCmDevice, ev::AMDGPU.HIP.HIPEvent) = (adopt!(d); KI.wait_event(ROC, ev))
 for f in (:functional, :supports_float64, :supports_atomics, :supports_unified,

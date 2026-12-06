@@ -1354,8 +1354,7 @@ function Mantle.compile_dispatch(c::Mantle.Compile{WebGPUDevice}, d::Mantle.Disp
         linear = false
         all_args = (f, ctx, adapted...)
     else
-        kern = Mantle.kikernel(d.kernel, dev, raw; workgroupsize = d.group,
-                               workgroup_bound = d.workgroup_bound)
+        kern = Mantle.kikernel(d.kernel, dev, raw)
         items, groups = Mantle.ki_launch_extents(kern, nd, d.group)
         groups, linear = kigrid(dev, groups)
         f, ctx = d.kernel, nothing

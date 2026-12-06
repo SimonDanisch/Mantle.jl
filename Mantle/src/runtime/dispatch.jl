@@ -1,7 +1,7 @@
 # Shared dispatch records, device counts and portable copy/fill kernels.
 
 """
-    Dispatch(kernel, args, ndrange, group; workgroup_bound = nothing)
+    Dispatch(kernel, args, ndrange, group)
 
 One kernel launch inside a pass. Backends read the fields and record; nothing
 here is backend-specific, so the record is shared.
@@ -11,10 +11,7 @@ struct Dispatch
     args::Tuple
     ndrange::Any
     group::Any
-    workgroup_bound::Union{Nothing,Int}
 end
-Dispatch(kernel, args, ndrange, group; workgroup_bound = nothing) =
-    Dispatch(kernel, args, ndrange, group, workgroup_bound)
 
 """DeviceRange(count; max=nothing, at=1)
 
@@ -112,13 +109,11 @@ end
 Append a kernel launch to the pass and register any DeviceRange count as an
 shader storage read. The prepare kernel reads the count and writes the actual
 indirect command. group selects workgroup shape; use a suitable 2D shape for images."""
-function dispatch!(p, kernel, args, ndrange; group = nothing, workgroup_bound = nothing)
-    workgroup_bound === nothing ||
-        validate_workgroup_bound(graphof(p).dev, kernel, group, workgroup_bound)
+function dispatch!(p, kernel, args, ndrange; group = nothing)
     refuserefs(args)
     n = countresource(ndrange)
     n === nothing || dispatchcount!(p, n)
-    push!(dispatches(passof(p)), Dispatch(kernel, args, ndrange, group; workgroup_bound))
+    push!(dispatches(passof(p)), Dispatch(kernel, args, ndrange, group))
 end
 
 function dispatchcount!(p, n)

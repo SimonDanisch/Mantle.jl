@@ -138,9 +138,6 @@ function KI.kernel_function(d::CUDADevice, f::F, tt::TT=Tuple{}; kwargs...) wher
     native = KI.kernel_function(d.backend, f, tt; kwargs...)
     return KI.Kernel(d, native)
 end
-Mantle.ki_compile_options(::Type{CUDADevice}, bound::Int) = (;maxthreads=bound)
-Mantle.supports_workgroup_bound(::Type{CUDADevice}) = true
-Mantle.address_index_type(::Type{CUDADevice}) = Int64
 
 # Keep the Mantle device in the callable kernel: a launch from another task must
 # adopt the owning context and stream even when the kernel is already compiled.

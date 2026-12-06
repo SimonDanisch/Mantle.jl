@@ -12,11 +12,10 @@ passes should give one. `ndrange` may be a [`DeviceRange`](@ref); the dispatch i
 then ordered after whatever wrote the count.
 """
 function dispatch!(g::Graph, kernel, @nospecialize(args::Tuple), ndrange;
-                   group = nothing, name = nothing, workgroup_bound = nothing)
+                   group = nothing, name = nothing)
     refuserefs(args)
     refuseempty(kernel, ndrange)
     refusegroup(kernel, ndrange, group)
-    validate_workgroup_bound(g.dev, kernel, group, workgroup_bound)
     p = newpass(g, name === nothing ? passname(kernel, args) : String(name), :compute)
     push!(passes(g), p)
     h = handle(g, p)
@@ -24,7 +23,7 @@ function dispatch!(g::Graph, kernel, @nospecialize(args::Tuple), ndrange;
                  argument_usage(g.dev, kernel, args, ndrange, group)))
     n = countresource(ndrange)
     n === nothing || dispatchcount!(h, n)
-    push!(dispatches(p), Dispatch(kernel, args, ndrange, group; workgroup_bound))
+    push!(dispatches(p), Dispatch(kernel, args, ndrange, group))
     return p
 end
 
@@ -370,8 +369,7 @@ function inheritgate!(g::Graph, p::Pass, parent)
     d isa Dispatch || return false
     (d.kernel === gate_count! || d.kernel === gate_nonzero!) || return false
     args = (Base.front(d.args)..., (last(d.args)..., parent))
-    p.dispatches[1] = Dispatch(d.kernel, args, d.ndrange, d.group;
-                               workgroup_bound = d.workgroup_bound)
+    p.dispatches[1] = Dispatch(d.kernel, args, d.ndrange, d.group)
     empty!(p.usages)
     declare!(handle(g, p), args, argument_usage(g.dev, d.kernel, args, d.ndrange, d.group))
     return true

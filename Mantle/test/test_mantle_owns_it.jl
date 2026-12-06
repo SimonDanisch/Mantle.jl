@@ -368,15 +368,10 @@ end
     # with `trim_gpu_pool!`, whose core method trims through the default channel: only
     # Vulkan's other channels hold an open recording's frames and retire on their own.
     # 38 with `atomicfloatadd`: Vulkan exposes float atomic add as a feature bit.
-    # 39 with the BLAS work's `runlaunches!` and `address_index_type` (2026-12-06):
-    # only Vulkan submits a sequence of array launches together (core's default runs
-    # them one by one), and only Vulkan's tree declares 64-bit full-array addressing
-    # (core's default is Int32; the ROCm and CUDA extensions, unscanned here, answer
-    # it too).
     # The default mesh implementation uses native shading. Metal opts into
     # compute expansion and packs its shader arguments when required.
     mesh_hooks = (:uses_mesh_fallback, :mesh_expansion_launch)
-    @test length(setdiff(lonely, mesh_hooks)) <= 39
+    @test length(setdiff(lonely, mesh_hooks)) <= 38
 end
 
 # 0.9: extension-defined Mantle methods must belong to the declared vocabulary.

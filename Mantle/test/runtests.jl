@@ -38,8 +38,6 @@ end
 
 # The device vocabulary belongs to the `Shaders` package; Lava only lowers it.
 include(joinpath(@__DIR__, "test_matrix_vocabulary.jl"))
-include(joinpath(@__DIR__, "test_known_workgroup.jl"))
-KnownWorkgroupTests.cpu()
 # Native ROCm contracts that need AMDGPU loaded but no device: the capture adapter,
 # the mapped bundle store's validated gfx1151 code and the matrix address width.
 # Their device halves run in `test_native_rocm_matrix.jl`.

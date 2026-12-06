@@ -243,12 +243,3 @@ module Transient
 function Buffer end
 function Image end
 end
-
-"""Integer type supported for full-array address arithmetic in a kernel.
-
-This is independent of workgroup indices and tile-local lane offsets. Backends
-that support pointer-width integer arithmetic opt in; bounded-address backends
-retain Int32 and callers must prove the full element/byte range before launch.
-"""
-address_index_type(::Type{<:Device}) = Int32
-address_index_type(d::Device) = address_index_type(typeof(d))
