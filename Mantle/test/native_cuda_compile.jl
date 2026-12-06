@@ -91,7 +91,7 @@ function native_cuda_blas_compile_checks(blas)
             tt = Tuple{output,array,array,bt,typeof(epi),Val{:r},Val{:k},Val{true},Val{true},
                        Val{false},Val{false},ntuple(_->Int32,14)...,Float32,Float32}
             bound = blas.wgsize(cfg)
-            ptx = native_cuda_offline_compile(blas.GemmKernel{cfg}(),tt;maxthreads=bound)
+            ptx = native_cuda_offline_compile(blas.GemmKernel{cfg,true,true,Int64}(),tt;maxthreads=bound)
             @test occursin("mma.sync.aligned.m16n8k16",ptx) == (ta===Float16)
             @test !occursin("_lava_coopmat",ptx)
             @test occursin(Regex("\\.maxntid\\s+"*string(bound)*"\\b"),ptx)
