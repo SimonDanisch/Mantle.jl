@@ -43,11 +43,13 @@ jobs:
       # their own kernels. Skip the dependency's shader warmup.
       - name: Configure the Hikari test dependency
         run: |
-          cat >> LocalPreferences.toml <<'EOF'
+          cat >> Mantle/LocalPreferences.toml <<'EOF'
 
           [Hikari]
           precompile_workload = false
           EOF
+      - name: Run Shaders tests
+        run: julia --project=Shaders --color=yes -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
       - name: Run Mantle tests
         env:
           MANTLE_TEST_LAVAPIPE: ${{ matrix.backend == 'vulkan' && 'true' || 'false' }}
@@ -60,7 +62,7 @@ jobs:
           if [ "$MANTLE_TEST_LAVAPIPE" = true ]; then
             set -- xvfb-run -a
           fi
-          "$@" julia --project=. --color=yes -e 'using Pkg; Pkg.instantiate(); Pkg.test(; julia_args = `--check-bounds=auto`)'
+          "$@" julia --project=Mantle --color=yes -e 'using Pkg; Pkg.instantiate(); Pkg.test(; julia_args = `--check-bounds=auto`)'
       - uses: actions/upload-artifact@v4
         if: ${{ always() && !cancelled() && matrix.julia == '1.13' }}
         with:
@@ -79,7 +81,7 @@ jobs:
         with:
           pattern: mantle-tests-*
       - name: Compare the Mantle assertions on Julia 1.13
-        run: python3 test/compare_ci_inventories.py
+        run: python3 Mantle/test/compare_ci_inventories.py
       - uses: actions/upload-artifact@v4
         if: ${{ always() && !cancelled() }}
         with:
@@ -98,11 +100,12 @@ jobs:
         with:
           python-version: '3.12'
       - name: Build the documentation
+        working-directory: Mantle
         run: |
           python -m pip install mkdocs==1.6.1
           python -m mkdocs build --strict
       - uses: actions/upload-artifact@v4
         with:
           name: mantle-docs
-          path: site/
+          path: Mantle/site/
           if-no-files-found: error
