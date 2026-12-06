@@ -369,11 +369,6 @@ end
     # extends the other.
     # AcceleratedKernels 0.5.11 adds its own workspace Plan, nbytes and storage.
     # None is exported; Mantle's graph plan and resource vocabulary remain separate.
-    #
-    # `invariant_pointerref` against Lava, reviewed 2026-12-06: Mantle's
-    # (`array/memory.jl`) is the backend-neutral aligned `!invariant.load` MantleBLAS
-    # calls on a `Ptr` or an `LLVMPtr` of any backend; Lava's is the private helper of
-    # its `Const` arrays on `Ptr`. Neither is exported, and core cannot name Lava's.
     known = [(:Plan, :AcceleratedKernels), (:nbytes, :AcceleratedKernels),
              (:storage, :AcceleratedKernels),
              (:bind_buffer!, :Metal), (:dispatch!, :Metal), (:make_resident!, :Metal),
@@ -388,7 +383,7 @@ end
              (:device, :KernelAbstractions), (:device, :Metal),
              (:fence, :UnsafeAtomics), (:flush!, :Metal), (:free!, :LLVM),
              (:gemv!, :LinearAlgebra), (:gemv!, :Metal),
-             (:kernelinterpreter, :Lava), (:invariant_pointerref, :Lava),
+             (:kernelinterpreter, :Lava),
              (:maybe_collect, :Metal), (:offset, :LLVM),
              (:overlaps, :GeometryBasics), (:overlaps, :Metal), (:register!, :LLVM), (:run!, :LLVM),
              (:storage, :GPUArrays), (:workgroupsize, :KernelAbstractions)]

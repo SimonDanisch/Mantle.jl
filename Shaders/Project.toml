@@ -7,13 +7,16 @@ version = "0.1.0"
 # backend lowers it in its own method table; nothing here is backend-specific.
 [deps]
 KernelInterface = "4ee993da-d684-4d17-a7dd-4e58e78d92bf"
+LLVM = "929cbde3-209d-540e-8aea-75f648917ca0"
 
 [compat]
 KernelInterface = "0.4.6"
+LLVM = "10.7"
 julia = "1.12"
 
 [extras]
+InteractiveUtils = "b77e0a4c-d291-57a0-90e8-8db25a27a240"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Test"]
+test = ["InteractiveUtils", "Test"]

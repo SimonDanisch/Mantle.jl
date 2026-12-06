@@ -1,4 +1,5 @@
 using Test
+using InteractiveUtils: code_llvm
 import Shaders
 using Shaders: MatrixShape, MatrixShapeRange, DeviceCaps, SubgroupScope, WorkgroupScope,
     supports, matrix_shapes
@@ -60,6 +61,24 @@ end
     @test_throws ErrorException Shaders.vertex_index()
     @test_throws ErrorException Shaders.set_frag_depth!(0.5f0)
     @test Shaders.clip_y(0.25f0) == 0.25f0
+end
+
+# Lava's `Const` arrays load through a `Ptr`, MantleBLAS through a `Ptr` or an `LLVMPtr`.
+# Optimized host IR does not keep the metadata, so the unoptimized module is read.
+@testset "invariant_pointerref loads through a Ptr and an LLVMPtr" begin
+    xs = Float32[1, 2, 3, 4]
+    GC.@preserve xs begin
+        p = pointer(xs)
+        @test Shaders.invariant_pointerref(p, 2, Val(4)) === 3f0
+        @test Shaders.invariant_pointerref(reinterpret(Core.LLVMPtr{Float32,0}, p), 0,
+                                           Val(4)) === 1f0
+    end
+    for P in (Ptr{Float32}, Core.LLVMPtr{Float32,1})
+        ir = sprint(io -> code_llvm(io, Shaders.invariant_pointerref, Tuple{P,Int,Val{16}};
+                                    optimize = false, raw = true, dump_module = true,
+                                    debuginfo = :none))
+        @test occursin(r"load float, ptr( addrspace\(1\))? %\d+, align 16, !invariant.load", ir)
+    end
 end
 
 end

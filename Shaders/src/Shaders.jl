@@ -17,7 +17,9 @@ Nothing is exported, so that `Shaders.` prefixes the vocabulary wherever it is u
 module Shaders
 
 import KernelInterface as KI
+import LLVM
 
+include("memory.jl")    # loads with `!invariant.load`
 include("matrix.jl")
 include("caps.jl")      # after `matrix.jl`: `DeviceCaps` holds a `Vector{MatrixShape}`
 include("coopmat.jl")   # the cooperative-matrix type and its operations
@@ -45,7 +47,7 @@ overrides it.
            byte(a, 2) * byte(b, 2) + byte(a, 3) * byte(b, 3)
 end
 
-public dot4x8,
+public dot4x8, invariant_pointerref,
     # matrices and capabilities
     MatrixUse, MatrixA, MatrixB, Accumulator, MatrixScope, SubgroupScope, WorkgroupScope,
     MatrixShape, MatrixShapeRange, matrix_shapes, supports, bestshape, DeviceCaps, caps,
