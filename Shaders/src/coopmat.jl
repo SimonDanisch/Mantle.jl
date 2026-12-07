@@ -389,6 +389,24 @@ remain the backend's.
     return nothing
 end
 
+"""
+    coopmat_store_bundle_mapped(pointer, fragments, maps, masks, ProvenVectorBundle())
+
+The bundle store with the caller's proof that it combines into vectors: at every
+element coordinate, the `N` maps give consecutive offsets in fragment order, the first
+of them `N`-element aligned from a `pointer` that is itself aligned to `N` elements,
+every mask is true, and every destination lies within 2^32 bytes of `pointer`. A
+backend may store each coordinate's `N` values as one vector at a 32-bit byte offset,
+without checking at run time; a violated proof is undefined behavior. The caller proves
+it outside the kernel, as a host check of strides, offsets, base alignment and extent.
+This fallback ignores the proof and stores each fragment separately.
+"""
+struct ProvenVectorBundle end
+
+@inline coopmat_store_bundle_mapped(pointer, fragments::NTuple{N}, maps::NTuple{N},
+                                    masks::NTuple{N}, ::ProvenVectorBundle) where {N} =
+    coopmat_store_bundle_mapped(pointer, fragments, maps, masks)
+
 # ── Scheduling ───────────────────────────────────────────────────────────────
 
 """

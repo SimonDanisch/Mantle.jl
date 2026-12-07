@@ -21,8 +21,9 @@ struct OutputMask
 end
 @inline (m::OutputMask)(r,c)=Int32(4)*c+m.fragment<m.rows && r<m.columns
 
-struct BundleKernel{Logical,Shared} <: Function end
-@inline function (::BundleKernel{S,Shared})(C,A,offset,rs,cs,rows,columns) where {S,Shared}
+# Proven: pass the caller's ProvenVectorBundle, for cases that satisfy it.
+struct BundleKernel{Logical,Shared,Proven} <: Function end
+@inline function (::BundleKernel{S,Shared,Proven})(C,A,offset,rs,cs,rows,columns) where {S,Shared,Proven}
     tid=(KI.get_local_id().x-1)%Int32
     output=if Shared
         scratch=KI.localmemory(eltype(C),Val((4096,)))
@@ -39,7 +40,11 @@ struct BundleKernel{Logical,Shared} <: Function end
     end
     maps=ntuple(i->OutputMap(Int32(i-1),offset,rs,cs),Val(4))
     masks=ntuple(i->OutputMask(Int32(i-1),rows,columns),Val(4))
-    Shaders.coopmat_store_bundle_mapped(pointer(output),fragments,maps,masks)
+    if Proven
+        Shaders.coopmat_store_bundle_mapped(pointer(output),fragments,maps,masks,Shaders.ProvenVectorBundle())
+    else
+        Shaders.coopmat_store_bundle_mapped(pointer(output),fragments,maps,masks)
+    end
     if Shared
         KI.barrier(KI.LOCAL_MEM_FENCE)
         for i in tid+Int32(1):Int32(32):Int32(4096)
@@ -61,13 +66,17 @@ function gpu(d)
         values=Float32[(-1f0)^i*(1f0+Float32(mod(i,8))/2048f0+Float32(i÷256)/8f0+Float32(mod(i,256)÷8)/64f0) for i in 0:1023]
         a=KI.allocate(d,Float32,(1024,));copyto!(a,values)
         cases=((0,1,64,64,16),(1,1,64,64,16),(0,2,129,64,16),
-               (0,1,65,64,16),(0,1,64,61,13),(1,2,129,61,13))
+               (0,1,65,64,16),(0,1,64,61,13),(1,2,129,61,13),(4,1,68,64,16))
+        # The vector proof: unit row stride, a four-element aligned start and column
+        # stride (the allocation is aligned) and no masked element.
+        proven(offset,rs,cs,rows,columns)=rs==1 && offset%4==0 && cs%4==0 && (rows,columns)==(64,16)
         for T in (Float16,Float32), S in (Float16,Float32), shared in (false,true)
             c=KI.allocate(d,T,(4096,))
-            for (offset,rs,cs,rows,columns) in cases
+            for (offset,rs,cs,rows,columns) in cases, vector in (false,true)
+                vector && !proven(offset,rs,cs,rows,columns) && continue
                 fill!(c,T(-7))
                 args=Int32.((offset,rs,cs,rows,columns))
-                Mantle.kilaunch!(d,BundleKernel{S,shared}(),c,a,args...;ndrange=32,workgroupsize=32)
+                Mantle.kilaunch!(d,BundleKernel{S,shared,vector}(),c,a,args...;ndrange=32,workgroupsize=32)
                 KI.synchronize(d)
                 expected=fill(T(-7),4096)
                 for f in 0:3,col in 0:15,row in 0:15
@@ -97,11 +106,11 @@ function cpu(;artifact_dir=nothing)
         kernel=true,always_inline=true,validate=true,strip=true,only_entry=true)
     input=amd.ROCDeviceArray{Float32,1,amd.AS.Global}
     @testset "Mapped bundle validated native code" begin
-        for T in (Float16,Float32), S in (Float16,Float32), shared in (false,true)
+        for T in (Float16,Float32), S in (Float16,Float32), shared in (false,true), vector in (false,true)
             output=amd.ROCDeviceArray{T,1,amd.AS.Global}
             tt=Tuple{output,input,Int32,Int32,Int32,Int32,Int32}
             world=Base.get_world_counter()
-            job=gc.CompilerJob(gc.methodinstance(BundleKernel{S,shared},tt,world),config,world)
+            job=gc.CompilerJob(gc.methodinstance(BundleKernel{S,shared,vector},tt,world),config,world)
             asm,ir=gc.JuliaContext() do ctx
                 assembly,meta=gc.compile(:asm,job)
                 llvm=string(meta.ir)
@@ -112,10 +121,15 @@ function cpu(;artifact_dir=nothing)
             @test !occursin(r"call.*(?:gpu_gc_pool_alloc|gpu_gc_big_alloc|gpu_malloc)",ir)
             if !shared
                 @test occursin(T===Float16 ? "global_store_b64" : "global_store_b128",asm)
+                # Proven: each of a lane's eight registers is one vector store, with no
+                # run-time test and no scalar fallback.
+                vectors=count(T===Float16 ? r"(?m)^\s*global_store_b64 " : r"(?m)^\s*global_store_b128 ",asm)
+                scalars=count(r"(?m)^\s*global_store_(?:b16|d16_hi_b16|b32) ",asm)
+                @test vector ? (vectors,scalars)==(8,0) : scalars>0
             end
             if artifact_dir!==nothing
                 mkpath(artifact_dir)
-                prefix=joinpath(artifact_dir,string(T,"-",S,"-",shared))
+                prefix=joinpath(artifact_dir,string(T,"-",S,"-",shared,"-",vector))
                 write(prefix*".s",asm);write(prefix*".ll",ir)
             end
         end

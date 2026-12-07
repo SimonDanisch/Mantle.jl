@@ -49,6 +49,11 @@ Shaders.coopmat_store_mapped(log::Vector{Any}, m::RecordedFragment, map, mask) =
     @test Shaders.coopmat_store_bundle_mapped(
         log, (RecordedFragment(1), RecordedFragment(2)), maps, masks) === nothing
     @test log == [(1, 10, true), (2, 20, false)]
+    # The caller's vector proof changes nothing where no backend combines stores.
+    empty!(log)
+    @test Shaders.coopmat_store_bundle_mapped(
+        log, (RecordedFragment(1), RecordedFragment(2)), maps, masks, Shaders.ProvenVectorBundle()) === nothing
+    @test log == [(1, 10, true), (2, 20, false)]
     empty!(log)
     Shaders.coopmat_store_mapped(log, RecordedFragment(3), Returns(7))
     @test log == [(3, 7, true)]

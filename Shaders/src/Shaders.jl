@@ -58,7 +58,7 @@ public dot4x8, invariant_pointerref,
     coopmat_perelement, coopmat_reduce, CoopMatReduce,
     supports_coopmat_perelement, supports_coopmat_reduce, supports_flexible_coopmat_shapes,
     coopmat_load_mapped, coopmat_store_mapped, coopmat_store_bundle_mapped,
-    unmasked_matrix_element, supports_coopmat_mapped,
+    ProvenVectorBundle, unmasked_matrix_element, supports_coopmat_mapped,
     compiler_phase_boundary, supports_compiler_phase_boundary,
     # tensor addressing
     TensorLayout, TensorView, TENSOR_CLAMP_UNDEFINED, TENSOR_CLAMP_CONSTANT,
