@@ -319,7 +319,10 @@ function enqueue!(d::WebGPUDevice, cmd::Dict{String, Any}, args::Vector{UInt8})
             Mantle.flush!(d)
             offset = 0
         end
+        # Zero the alignment padding: exports record this buffer byte for byte.
+        used = length(d.batchargs)
         resize!(d.batchargs, offset)
+        fill!(view(d.batchargs, used+1:offset), 0x00)
         append!(d.batchargs, args)
         cmd["argoffset"] = offset
         push!(d.batch, cmd)
