@@ -44,10 +44,6 @@ MantleWebGPUExt = "Bonito"
 # GPUArrays 12.3.0 with capability-aware union-array conformance tests.
 GPUArrays = {url = "https://github.com/SimonDanisch/GPUArrays.jl", rev = "7290db5ea73f8e5f60da6f2306eee38a7b4eeb4b"}
 Hikari = {url = "https://github.com/JuliaGraphics/Hikari.jl", rev = "d9ef5fc0ce71166cd667c9940e2c76146db22959"}
-Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "main"}
-# The graphics compiler uses Metal.jl's stage compiler extension API.
-Metal = {url = "https://github.com/JuliaGPU/Metal.jl", rev = "main"}
-Raycore = {url = "https://github.com/JuliaGeometry/Raycore.jl", rev = "master"}
 
 [compat]
 AMDGPU = "2"
@@ -67,13 +63,14 @@ GeometryBasics = "0.5.13"
 KernelAbstractions = "0.10.7"
 KernelInterface = "0.4.6"
 LLVM = "10.4"
-Lava = "0.1"
+Lava = "0.1.1"
 Libdl = "1"
 LinearAlgebra = "1"
-Metal = "1.12"
+# Metal.global_queue! and the stage compiler extension API arrived in 1.13.
+Metal = "1.13"
 Mmap = "1"
 PrecompileTools = "1.4"
-Raycore = "0.3"
+Raycore = "0.3.1"
 SPIRV_LLVM_Backend_jll = "21.1.4, 22, 23"
 SPIRV_Tools_jll = "2025.4"
 Serialization = "1"
