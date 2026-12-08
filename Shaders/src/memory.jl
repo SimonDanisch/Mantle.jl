@@ -64,7 +64,9 @@ its limit: `zero(T)` of a number, and of a tuple of `VecElement`s each element's
 @inline zero_value(::Type{NTuple{N,VecElement{T}}}) where {N,T} = ntuple(_ -> VecElement(zero(T)), Val(N))
 
 # A `T` pointer `offset` bytes past `p`, and its load and store at `T`'s alignment (Julia's
-# `unsafe_load` assumes none, which splits a wide access through an element pointer).
+# `unsafe_load` assumes none, which splits a wide access through an element pointer). The
+# definitions above reach memory only through these three; a backend whose device pointer
+# is neither a `Ptr` nor an `LLVMPtr` adds methods for its own type.
 @inline byte_pointer(::Type{T}, p::Ptr, offset) where {T} = Ptr{T}(UInt(p) + offset)
 @inline byte_pointer(::Type{T}, p::Core.LLVMPtr{S,A}, offset) where {T,S,A} =
     reinterpret(Core.LLVMPtr{T,A}, p) + offset
