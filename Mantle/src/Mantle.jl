@@ -257,6 +257,7 @@ export indexbuffer
 export repeat!, Predicate, supportspredicate
 export kernelcompiles, resetkernelcompiles!
 export Dispatch, DeviceRange, countresource, indirectcount!, passof, graphof, touch!
+public WorkgroupMemoryExceeded
 export newpass, handle, dispatches
 export IdTable, resourceid, byid, checklive
 export Phase, Dag, Schedule, Liveness, Place, Aliasing, Barriers, Pipelines

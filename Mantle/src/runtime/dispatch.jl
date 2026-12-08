@@ -32,6 +32,32 @@ struct DeviceRange{C}
 end
 DeviceRange(count; max = nothing, at::Integer = 1) = DeviceRange(count, max, Int(at))
 
+"""
+    WorkgroupMemoryExceeded(kernel, bytes, limit)
+
+`kernel` declares `bytes` of workgroup (shared) memory, and its device has
+`limit` (`caps(dev).sharedbudget`). Thrown while the kernel is prepared, before
+anything runs: a driver handed such a kernel does not refuse it on every backend.
+"""
+struct WorkgroupMemoryExceeded <: Exception
+    kernel::String
+    bytes::Int
+    limit::Int
+end
+
+Base.showerror(io::IO, e::WorkgroupMemoryExceeded) = print(io,
+    "WorkgroupMemoryExceeded: kernel `", e.kernel, "` declares ", e.bytes,
+    " bytes of workgroup memory, more than its device's ", e.limit,
+    " bytes (`caps(dev).sharedbudget`)")
+
+# A backend calls this with what its compiled kernel declares, before the device sees
+# it. `kernel` is named only when it throws: Metal asks on every launch.
+function checkworkgroupmemory(dev, @nospecialize(kernel), bytes::Integer)
+    limit = caps(dev).sharedbudget
+    bytes <= limit || throw(WorkgroupMemoryExceeded(kernelname(kernel), Int(bytes), limit))
+    return nothing
+end
+
 """The resource a `DeviceRange` reads its count from, or `nothing` for a host-side
 ndrange. Backends use this to decide which recording path a dispatch takes."""
 countresource(r::DeviceRange) = r.count

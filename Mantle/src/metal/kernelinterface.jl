@@ -74,8 +74,13 @@ queue. Metal.jl's own kernel launches on the queue Metal.jl's task-local
 Metal.jl's queue, which none of the device's residency reaches. A kernel then read
 zeros through a stored handle, and nothing ordered it against the device's work.
 """
-KI.kernel_function(d::MetalDevice, f::F, tt::TT = Tuple{}; kwargs...) where {F,TT} =
-    KI.Kernel(d, KI.kernel_function(metalbackend(d), f, tt; kwargs...).kern)
+function KI.kernel_function(d::MetalDevice, f::F, tt::TT = Tuple{}; kwargs...) where {F,TT}
+    kern = KI.kernel_function(metalbackend(d), f, tt; kwargs...).kern
+    # Metal.jl's own launch checks the length too, but against a constant, and
+    # without the kernel's name.
+    checkworkgroupmemory(d, f, Int(kern.pipeline.staticThreadgroupMemoryLength))
+    return KI.Kernel(d, kern)
+end
 KI.max_work_group_size(k::KI.Kernel{<:MetalDevice, <:Metal.HostKernel}) = k.kern.maxthreads
 KI.launch(k::KI.Kernel{<:MetalDevice, <:Metal.HostKernel}, groups::Dims{3}, items::Dims{3},
           args::Tuple; queue = batchqueue(k.backend), kwargs...) =

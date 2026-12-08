@@ -605,22 +605,22 @@ pipeline that caused it.
 """
 function compilekernels!(c::Compile{LavaDevice})
     dev = c.graph.dev
-    jobs = Dict{Any,LavaCompilerJob}()
+    jobs = Dict{Any,Tuple{LavaCompilerJob,Any}}()
     for p in ordered(c), d in p.dispatches
         d isa Dispatch && !iscall(d) || continue
         f, all_args, iter, tlas, readonly = dispatchkernel(c, dev, d)
         job = lava_kernel_job(f, launchtypes(all_args); workgroup_size = iter.ws_3d,
                               enable_ray_query = tlas, features = dev.features, readonly)
-        jobs[(job.source, job.config)] = job
+        jobs[(job.source, job.config)] = (job, f)
     end
     length(jobs) > 1 || return nothing
     link = !validating(dev)
     # `invokelatest`, as `get_compiled_kernel_and_pipeline`: a kernel can be newer than
     # the caller's world.
-    tasks = map(collect(values(jobs))) do job
+    tasks = map(collect(values(jobs))) do (job, f)
         Threads.@spawn begin
             compiled = Base.invokelatest(compile_or_lookup, job)::LavaGPUKernel
-            link && linkedkernel(dev, compiled)
+            link && linkedkernel(dev, compiled, f)
         end
     end
     foreach(wait, tasks)

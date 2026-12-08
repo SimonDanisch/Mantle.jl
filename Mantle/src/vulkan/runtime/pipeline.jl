@@ -251,24 +251,185 @@ function spirv_local_size(spirv::Vector{UInt8})
     return 0
 end
 
+"""The types, array lengths and layout decorations of a module, as far as its
+`Workgroup` variables need them."""
+struct SPIRVLayouts
+    types::Dict{UInt32,Vector{UInt32}}           # result id => the type's words
+    constants::Dict{UInt32,UInt64}               # OpConstant result id => value
+    strides::Dict{UInt32,Int}                    # ArrayStride
+    offsets::Dict{Tuple{UInt32,UInt32},Int}      # (struct, member) => Offset
+    matrixstrides::Dict{Tuple{UInt32,UInt32},Int}
+    blocks::Set{UInt32}
+end
+SPIRVLayouts() = SPIRVLayouts(Dict{UInt32,Vector{UInt32}}(), Dict{UInt32,UInt64}(),
+                              Dict{UInt32,Int}(), Dict{Tuple{UInt32,UInt32},Int}(),
+                              Dict{Tuple{UInt32,UInt32},Int}(), Set{UInt32}())
+
+const SPIRV_TYPE_OPS = (Op.OpTypeBool, Op.OpTypeInt, Op.OpTypeFloat, Op.OpTypeVector,
+                        Op.OpTypeMatrix, Op.OpTypeArray, Op.OpTypeStruct, Op.OpTypePointer)
+
+"""
+    spirv_workgroup_bytes(spirv) -> Int
+
+Bytes of workgroup memory the module's `Workgroup` variables take, by the Vulkan
+spec's rule for `maxComputeSharedMemorySize`: explicitly laid-out (`Block`)
+variables alias each other and take the size of the largest, without padding at
+its end; plain variables are placed one after another at the smallest offset the
+std430 rules allow, a `Bool` counting as 32 bits. Lava emits one `Block` struct
+with a member per `@localmem`.
+"""
+function spirv_workgroup_bytes(spirv::AbstractVector{UInt8})
+    l = SPIRVLayouts()
+    pointees = Dict{UInt32,UInt32}()   # Workgroup pointer type => pointee
+    variables = UInt32[]               # each Workgroup variable's pointer type
+    for (op, w) in spirvinstructions(spirv)
+        # Types, constants and global variables all precede the first function.
+        op == Op.OpFunction && break
+        if op == Op.OpDecorate && length(w) >= 3
+            w[3] == Dec.Block && push!(l.blocks, w[2])
+            w[3] == Dec.ArrayStride && length(w) >= 4 && (l.strides[w[2]] = Int(w[4]))
+        elseif op == Op.OpMemberDecorate && length(w) >= 5
+            w[4] == Dec.Offset && (l.offsets[(w[2], w[3])] = Int(w[5]))
+            w[4] == Dec.MatrixStride && (l.matrixstrides[(w[2], w[3])] = Int(w[5]))
+        elseif op in SPIRV_TYPE_OPS && length(w) >= 2
+            l.types[w[2]] = collect(w)
+            op == Op.OpTypePointer && length(w) >= 4 && w[3] == SC.Workgroup &&
+                (pointees[w[2]] = w[4])
+        elseif op == Op.OpConstant && length(w) >= 4
+            l.constants[w[3]] = length(w) >= 5 ? UInt64(w[4]) | (UInt64(w[5]) << 32) : UInt64(w[4])
+        elseif op == Op.OpVariable && length(w) >= 4 && w[4] == SC.Workgroup
+            push!(variables, w[2])
+        end
+    end
+    block = 0
+    plain = 0
+    for ptr in variables
+        T = pointees[ptr]
+        if T in l.blocks
+            block = max(block, explicitsize(l, T, nothing))
+        else
+            size, align = std430(l, T)
+            plain = cld(plain, align) * align + size
+        end
+    end
+    # A module mixing both is invalid SPIR-V; counting both keeps it an upper bound.
+    return block + plain
+end
+
+function spirvtype(l::SPIRVLayouts, id::UInt32)
+    w = get(l.types, id, nothing)
+    w === nothing && throw(ArgumentError(
+        "spirv_workgroup_bytes: a Workgroup variable's type %$id is not a type it can size"))
+    return w
+end
+
+function spirvlength(l::SPIRVLayouts, id::UInt32)
+    n = get(l.constants, id, nothing)
+    n === nothing && throw(ArgumentError(
+        "spirv_workgroup_bytes: array length %$id is not an OpConstant"))
+    return Int(n)
+end
+
+"""
+Size of type `id` in an explicitly laid-out block, Offset and ArrayStride decorations
+as written, not counting padding at the end. `member` is the `(struct, index)` the
+type is a member of, where a matrix finds its MatrixStride.
+"""
+function explicitsize(l::SPIRVLayouts, id::UInt32, member)
+    w = spirvtype(l, id)
+    op = UInt16(w[1] & 0xffff)
+    if op == Op.OpTypeInt || op == Op.OpTypeFloat
+        return Int(w[3]) ÷ 8
+    elseif op == Op.OpTypeVector
+        return Int(w[4]) * explicitsize(l, w[3], nothing)
+    elseif op == Op.OpTypePointer
+        return 8
+    elseif op == Op.OpTypeMatrix
+        stride = member === nothing ? nothing : get(l.matrixstrides, member, nothing)
+        stride === nothing && throw(ArgumentError(
+            "spirv_workgroup_bytes: block matrix %$id has no MatrixStride"))
+        return stride * (Int(w[4]) - 1) + explicitsize(l, w[3], nothing)
+    elseif op == Op.OpTypeArray
+        n = spirvlength(l, w[4])
+        n == 0 && return 0
+        stride = get(l.strides, id, nothing)
+        stride === nothing && throw(ArgumentError(
+            "spirv_workgroup_bytes: block array %$id has no ArrayStride"))
+        return stride * (n - 1) + explicitsize(l, w[3], member)
+    elseif op == Op.OpTypeStruct
+        size = 0
+        for i in 3:length(w)
+            m = (id, UInt32(i - 3))
+            offset = get(l.offsets, m, nothing)
+            offset === nothing && throw(ArgumentError(
+                "spirv_workgroup_bytes: block member $(i - 3) of %$id has no Offset"))
+            size = max(size, offset + explicitsize(l, w[i], m))
+        end
+        return size
+    end
+    throw(ArgumentError("spirv_workgroup_bytes: cannot size opcode $op in a block"))
+end
+
+"""`(size, alignment)` of type `id` under the std430 rules, a `Bool` as 32 bits."""
+function std430(l::SPIRVLayouts, id::UInt32)
+    w = spirvtype(l, id)
+    op = UInt16(w[1] & 0xffff)
+    if op == Op.OpTypeBool
+        return 4, 4
+    elseif op == Op.OpTypeInt || op == Op.OpTypeFloat
+        n = Int(w[3]) ÷ 8
+        return n, n
+    elseif op == Op.OpTypePointer
+        return 8, 8
+    elseif op == Op.OpTypeVector
+        c, _ = std430(l, w[3])
+        n = Int(w[4])
+        return n * c, (n == 2 ? 2 : 4) * c
+    elseif op == Op.OpTypeMatrix || op == Op.OpTypeArray
+        # A matrix is an array of its column vectors.
+        elem, n = op == Op.OpTypeMatrix ? (w[3], Int(w[4])) : (w[3], spirvlength(l, w[4]))
+        s, a = std430(l, elem)
+        return n * (cld(s, a) * a), a
+    elseif op == Op.OpTypeStruct
+        size, align = 0, 1
+        for i in 3:length(w)
+            s, a = std430(l, w[i])
+            size = cld(size, a) * a + s
+            align = max(align, a)
+        end
+        return cld(size, align) * align, align
+    end
+    throw(ArgumentError("spirv_workgroup_bytes: cannot size opcode $op in workgroup memory"))
+end
+
 """
     get_compute_pipeline(ctx, spirv_bytes::Vector{UInt8}, entry_name::String;
                          push_constant_size::Integer=8,
-                         needs_tlas_descriptor::Bool=false) -> LavaComputePipeline
+                         needs_tlas_descriptor::Bool=false,
+                         name = entry_name) -> LavaComputePipeline
 
 Get or create `ctx`'s compute pipeline for the SPIR-V, cached by content and
 layout. A cooperative-matrix module is pinned to `COOPMAT_SUBGROUP` lanes where
-the device's default differs and it allows pinning.
+the device's default differs and it allows pinning. Throws
+[`WorkgroupMemoryExceeded`](@ref), naming the kernel `name`, for a module whose
+workgroup memory is more than the device has.
 """
 function get_compute_pipeline(ctx::LavaDevice, spirv_bytes::Vector{UInt8}, entry_name::String;
                                push_constant_size::Integer=8,
-                               needs_tlas_descriptor::Bool=false)
+                               needs_tlas_descriptor::Bool=false,
+                               name = entry_name)
     cache_key = hash((spirv_content_hash(spirv_bytes), length(spirv_bytes),
                       entry_name, push_constant_size, needs_tlas_descriptor))
     cached = @lock ctx.caches.lock get(ctx.caches.pipelines, cache_key, nothing)
     if cached !== nothing
         return cached
     end
+
+    # Before any driver object: drivers do not refuse such a pipeline. NVIDIA ran
+    # the kernel on garbage and RADV crashed. Locked: `caps` fills its field on
+    # first use.
+    bytes = spirv_workgroup_bytes(spirv_bytes)
+    @lock ctx.caches.lock checkworkgroupmemory(ctx, name, bytes)
 
     dev = ctx.device
 
