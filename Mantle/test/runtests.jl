@@ -364,6 +364,8 @@ foreachbackend(joinpath(@__DIR__, "test_kernel_preparation.jl"))
 # A plain kernel guards its own tail; eight lost the guard with `@kernel` and
 # wrote past their outputs. Every backend's launch pads to whole workgroups.
 foreachbackend(joinpath(@__DIR__, "test_kernel_tails.jl"))
+# Shaders' bounds-checked loads and stores on every backend's lowering.
+foreachbackend(joinpath(@__DIR__, "test_bounded_memory.jl"))
 # A run-time index into a tuple of device arrays, `ml[l][T]` as in BiotSavartBCs'
 # FMM kernel: the stack copy of the tuple is stepped in bytes.
 foreachbackend(joinpath(@__DIR__, "test_dynamic_tuple_getindex.jl"))

@@ -30,6 +30,7 @@ include("rocm/mapped_matrix.jl")
 include("rocm/mapped_store.jl")
 include("rocm/synchronization.jl")
 include("rocm/scheduling.jl")
+include("rocm/buffers.jl")
 
 function Mantle.basealignment(a::AMDGPU.ROCArray)
     # `pointer(a)` takes ownership for the current stream. A capability query

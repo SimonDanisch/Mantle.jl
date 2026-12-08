@@ -19,7 +19,7 @@ module Shaders
 import KernelInterface as KI
 import LLVM
 
-include("memory.jl")    # loads with `!invariant.load`
+include("memory.jl")    # loads with `!invariant.load`; bounds-checked loads and stores
 include("matrix.jl")
 include("caps.jl")      # after `matrix.jl`: `DeviceCaps` holds a `Vector{MatrixShape}`
 include("coopmat.jl")   # the cooperative-matrix type and its operations
@@ -47,7 +47,7 @@ overrides it.
            byte(a, 2) * byte(b, 2) + byte(a, 3) * byte(b, 3)
 end
 
-public dot4x8, invariant_pointerref,
+public dot4x8, invariant_pointerref, bounded_load, bounded_store!, zero_value,
     # matrices and capabilities
     MatrixUse, MatrixA, MatrixB, Accumulator, MatrixScope, SubgroupScope, WorkgroupScope,
     MatrixShape, MatrixShapeRange, matrix_shapes, supports, bestshape, DeviceCaps, caps,

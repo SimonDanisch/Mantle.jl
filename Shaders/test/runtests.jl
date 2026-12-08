@@ -68,6 +68,40 @@ end
     @test Shaders.clip_y(0.25f0) == 0.25f0
 end
 
+# The definitions every backend without buffer resources uses: a load selected against a
+# read of `base` itself, a store behind one branch. A predicate folds into the offset.
+@testset "bounded loads read zero and bounded stores drop at or past the limit" begin
+    xs = Float32[1, 2, 3, 4, 5, 6, 7, 8]
+    U4 = NTuple{4,VecElement{UInt32}}
+    GC.@preserve xs begin
+        for p in (pointer(xs), reinterpret(Core.LLVMPtr{Float32,0}, pointer(xs)))
+            @test Shaders.bounded_load(Float32, p, UInt32(8), UInt32(16)) === 3f0
+            @test Shaders.bounded_load(Float32, p, UInt32(12), UInt32(16)) === 4f0
+            @test Shaders.bounded_load(Float32, p, UInt32(16), UInt32(16)) === 0f0
+            @test Shaders.bounded_load(Float32, p, typemax(UInt32), UInt32(16)) === 0f0
+            @test Shaders.bounded_load(Float32, p, UInt64(28), UInt64(32)) === 8f0
+            @test Shaders.bounded_load(U4, p, UInt32(16), UInt32(32)) === U4(VecElement.(reinterpret(UInt32, xs[5:8])))
+            @test Shaders.bounded_load(U4, p, UInt32(16), UInt32(16)) === Shaders.zero_value(U4)
+        end
+    end
+    ys = zeros(Float32, 4)
+    GC.@preserve ys begin
+        p = pointer(ys)
+        Shaders.bounded_store!(p, UInt32(4), UInt32(8), 5f0)
+        Shaders.bounded_store!(p, UInt32(8), UInt32(8), 7f0)
+        Shaders.bounded_store!(p, typemax(UInt32), UInt32(16), 9f0)
+        Shaders.bounded_store!(reinterpret(Core.LLVMPtr{Float32,0}, p), UInt32(0), UInt32(8), 3f0)
+    end
+    @test ys == Float32[3, 5, 0, 0]
+    @test Shaders.zero_value(Float16) === Float16(0)
+    @test Shaders.zero_value(NTuple{2,VecElement{Float16}}) === (VecElement(Float16(0)), VecElement(Float16(0)))
+    # The load is a select, not a branch: an address is chosen, and the value.
+    ir = sprint(io -> code_llvm(io, Shaders.bounded_load, Tuple{Type{Float32},Ptr{Float32},UInt32,UInt32};
+                                debuginfo = :none))
+    @test !occursin(r"\bbr i1", ir)
+    @test length(collect(eachmatch(r"select i1", ir))) >= 2
+end
+
 # Lava's `Const` arrays load through a `Ptr`, MantleBLAS through a `Ptr` or an `LLVMPtr`.
 # Optimized host IR does not keep the metadata, so the unoptimized module is read.
 @testset "invariant_pointerref loads through a Ptr and an LLVMPtr" begin
