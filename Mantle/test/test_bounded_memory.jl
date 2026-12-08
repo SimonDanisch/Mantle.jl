@@ -9,7 +9,6 @@
 # not the memory, decides what is read and written.
 
 using Test, Mantle, Shaders
-using Mantle: viewof
 import KernelInterface as KI
 
 const BOUNDED_BACKEND = isdefined(Main, :MANTLE_TEST_BACKEND) ?
@@ -31,14 +30,15 @@ end
 
 @testset "bounded loads and stores — $(nameof(typeof(BOUNDED_BACKEND)))" begin
     dev = Mantle.todevice(BOUNDED_BACKEND)
-    src = Mantle.Buffer(dev, Float32.(1:64))
-    store = Mantle.Buffer(dev, fill(-1f0, 96))
-    out = viewof(store, 40)
+    src = Mantle.devicearray(dev, Float32.(1:64))
+    store = Mantle.devicearray(dev, fill(-1f0, 96))
+    out = view(store, 1:40)
     n, n4, m, limit = 37, 32, 33, 30
-    g = Mantle.Graph(dev)
-    Mantle.dispatch!(g, bounded_kernel!, (out, src, Int32(n), Int32(n4), Int32(m), Int32(limit)), 64; group = 64)
-    Mantle.runonce!(g)
-    got = Array(Mantle.storage(store))
+    args = (out, src, Int32(n), Int32(n4), Int32(m), Int32(limit))
+    kernel = KI.kernel_function(dev, bounded_kernel!, Tuple{map(a -> Core.Typeof(KI.argconvert(dev, a)), args)...})
+    kernel(args...; ndrange = 64, workgroupsize = 64)
+    KI.synchronize(dev)
+    got = Array(store)
     want = fill(-1f0, 96)
     for i in 0:min(m, limit)-1
         want[i+1] = (i < n ? Float32(i + 1) : 0f0) + (4i < n4 ? Float32(4i + 1) : 0f0)
