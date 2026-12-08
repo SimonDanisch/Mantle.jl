@@ -63,7 +63,7 @@ GeometryBasics = "0.5.13"
 KernelAbstractions = "0.10.7"
 KernelInterface = "0.4.6"
 LLVM = "10.4"
-Lava = "0.1.1"
+Lava = "0.1.2"
 Libdl = "1"
 LinearAlgebra = "1"
 # Metal.global_queue! and the stage compiler extension API arrived in 1.13.
