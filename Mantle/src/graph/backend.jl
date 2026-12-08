@@ -672,7 +672,7 @@ const BACKEND_VOCABULARY = (
     :ledger, :probe_device_memory_budget, :save_pipeline_cache!, :trim_gpu_pool!,
     # Device lifecycle, validation and allocation probes (runtime/lifecycle.jl).
     :debugenv, :validating, :validationmessages!, :submissions, :retired, :tryallocate,
-    :devices, :makedevice, :remakedevice, :deviceoptions, :adopt!,
+    :devices, :makedevice, :remakedevice, :adopt!,
     # the queue and its tokens; the backend builds core's channel around its driver half
     :SubmitChannel,
     :newchannel, :closechannel!, :submit!, :flush!, :waitidle, :oneshot!,

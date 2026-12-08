@@ -127,25 +127,13 @@ initdevices!(apis) = foreach(api -> DEVICES[api] = DeviceSlot(nothing, WeakRef[]
 deviceslot(api::Backend) = DEVICES[typeof(api)]
 
 """
-    makedevice(api, select, debug; options...) -> Device
+    makedevice(api, select, debug) -> Device
 
 The backend's new device on the hardware `select` names ([`selectdevice`](@ref);
-`nothing` for its own choice), with the validation settings `debug`. `options`
-are the backend's own keywords, passed through from `Device(api; ...)`; a
-backend that takes none rejects them. Core registers the device and decides
-whether it becomes the default.
+`nothing` for its own choice), with the validation settings `debug`. Core
+registers it and decides whether it becomes the default.
 """
 function makedevice end
-
-"""
-    deviceoptions(device) -> NamedTuple
-
-The backend keywords `device` was built with, as `Device(api; select, debug,
-options...)` takes them: pass them on to build another device the same way, in
-this process or in a fresh one, which inherits none of them. Empty for a backend
-that takes none.
-"""
-deviceoptions(::Device) = (;)
 
 """
     remakedevice(device, debug) -> Device
@@ -165,17 +153,15 @@ ordered against the runs.
 adopt!(d::Device) = d
 
 """A new device, registered for retirement at exit."""
-function newdevice(api::Backend, select, debug::DebugConfig; options...)
-    d = makedevice(api, select, debug; options...)::Device
+function newdevice(api::Backend, select, debug::DebugConfig)
+    d = makedevice(api, select, debug)::Device
     slot = deviceslot(api)
     @lock slot.lock push!(slot.live, WeakRef(d))
     return d
 end
 
-function Device(api::Backend; select = nothing, debug::Union{Nothing,DebugConfig} = nothing,
-                options...)
-    (select === nothing && debug === nothing && isempty(options)) ||
-        return newdevice(api, select, something(debug, DebugConfig()); options...)
+function Device(api::Backend; select = nothing, debug::Union{Nothing,DebugConfig} = nothing)
+    (select === nothing && debug === nothing) || return newdevice(api, select, something(debug, DebugConfig()))
     slot = deviceslot(api)
     d = slot.default
     d === nothing || return d

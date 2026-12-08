@@ -22,7 +22,6 @@ property, independent of its construction target.
 
 ```julia
 dev = Device()                          # devices() enumerates available devices
-cpu = Device(VulkanAPI(); driver = Lavapipe_jll.libvulkan_lvp)  # that driver library alone
 g = Graph(dev)
 a = MantleArray(dev, initial_data)       # persistent, initialized once
 b = MantleArray(g, Float32, 1024)        # also persistent; no recording context

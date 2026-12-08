@@ -8,8 +8,8 @@ pool(d::LavaDevice) = d.pool
 # `invokelatest` so inference records no backedge from `Device(VulkanAPI())`, which
 # every Lava operation reaches, to the constructor: invalidating the constructor
 # (loading GLMakie does) would re-infer the whole package on the next GPU call (~41 s).
-function makedevice(::VulkanAPI, select, debug::DebugConfig; options...)
-    dev = Base.invokelatest(LavaDevice; select, debug, options...)::LavaDevice
+function makedevice(::VulkanAPI, select, debug::DebugConfig)
+    dev = Base.invokelatest(LavaDevice; select, debug)::LavaDevice
     # What attached, not what was asked: a run without GPU-AV reads like a clean run.
     debug.gpu_av && !dev.gpu_assisted && @warn "GPU-AV was requested but did NOT attach " *
         "(gpu_assisted=false): a clean run now means the instrument was off, not that there " *
@@ -66,18 +66,15 @@ submissions(dev::LavaDevice) = dev.diag.flush_counter[]
 retire!(dev::LavaDevice) = mark_device_lost!(dev)
 retired(dev::LavaDevice) = device_lost(dev)
 
-# The same physical device, by its enumeration index, which a new instance on the same
-# driver keeps; the pipeline cache is saved and the pool released while `dev` still
-# owns them.
+# The same physical device, by its enumeration index, which a new instance keeps; the
+# pipeline cache is saved and the pool released while `dev` still owns them.
 function remakedevice(dev::LavaDevice, debug::DebugConfig)
     select = findfirst(pd -> pd.vks == dev.physical_device.vks,
                        unwrap(VK.enumerate_physical_devices(dev.instance)))
     save_pipeline_cache!(dev)
     destroy_pool!(dev)
-    return makedevice(VulkanAPI(), select, debug; deviceoptions(dev)...)
+    return makedevice(VulkanAPI(), select, debug)
 end
-
-deviceoptions(dev::LavaDevice) = (; dev.driver)
 
 # Bypasses the pool and returns `nothing` on refusal; `try_vk_alloc` discards the
 # refused `vkCreateBuffer`'s validation messages.

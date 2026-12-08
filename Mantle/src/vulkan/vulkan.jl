@@ -8,7 +8,6 @@
 # Lava generates in an `@eval` loop. Shader builtins (`vertex_index`,
 # `frag_coord`) and the matrix vocabulary are the `Shaders` package's, through
 # `using Shaders` in `Mantle.jl`.
-import Libdl
 using Lava
 using Lava: @lava_device_override, Cap,
             FragmentWrapper,

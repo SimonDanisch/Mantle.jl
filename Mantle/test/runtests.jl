@@ -1,16 +1,12 @@
 const TEST_LAVAPIPE = get(ENV, "MANTLE_TEST_LAVAPIPE", "false") == "true"
 const TEST_METAL = get(ENV, "MANTLE_TEST_METAL", "false") == "true"
-
-using Mantle, Test
-
-# The Lavapipe runner's driver is Lavapipe_jll's, given to the default device as an
-# argument: its instance loads that library alone, and the devices the suite builds
-# after it load the default's driver. The child processes the suite starts are
-# handed it the same way (`deviceoptions`).
 if TEST_LAVAPIPE
     using Lavapipe_jll
-    Mantle.defaultdevice!(Mantle.Device(Mantle.VulkanAPI(); driver = Lavapipe_jll.libvulkan_lvp))
+    ENV["VK_DRIVER_FILES"] = Lavapipe_jll.lvp_icd
+    ENV["VK_ICD_FILENAMES"] = Lavapipe_jll.lvp_icd
 end
+
+using Mantle, Test
 
 if TEST_METAL
     availablebackends() == [:metal] || error("Metal CI requires Metal as the sole backend")
@@ -330,7 +326,6 @@ include(joinpath(@__DIR__, "test_backend_vocabulary.jl"))
 include(joinpath(@__DIR__, "test_geometry_types.jl"))
 include(joinpath(@__DIR__, "test_hold_lifetime.jl"))
 include(joinpath(@__DIR__, "test_no_ambient_allocation.jl"))
-include(joinpath(@__DIR__, "test_no_driver_environment.jl"))
 
 include(joinpath(@__DIR__, "test_submit_channel.jl"))
 include(joinpath(@__DIR__, "test_catch_returns_no_sentinel.jl"))
@@ -440,9 +435,6 @@ foreachbackend(joinpath(@__DIR__, "test_gemm_workspaces.jl"))
 # The path is spelled out because `VULKAN_TESTS` is not bound until further down.
 foreachbackend(joinpath(@__DIR__, "test_plan_indirect_ownership.jl"))
 foreachbackend(joinpath(@__DIR__, "test_device_selection.jl"))
-# Once, not per backend: a Vulkan driver library chosen by argument. Gated on the
-# Vulkan backend inside, as a capability, so the Metal runner records it unavailable.
-include(joinpath(@__DIR__, "vulkan", "test_driver_argument.jl"))
 foreachbackend(joinpath(@__DIR__, "test_fastdiv.jl"))
 foreachbackend(joinpath(@__DIR__, "test_fft.jl"))
 foreachbackend(joinpath(@__DIR__, "test_gemv.jl"))
@@ -639,12 +631,7 @@ else
         # never `==` a `Symbol` — the comparison read false for every backend
         # and the child died on an empty `only`.
         bename = string(nameof(typeof(WINDOW_BE)))
-        # A process inherits no device options, so the child's default is built the
-        # way this backend's device was: through the same driver.
-        windowdev = Mantle.Device(WINDOW_BE)
         child = """using Mantle, Test
-            Mantle.defaultdevice!(Mantle.Device($(repr(Mantle.syncbackend(windowdev)));
-                                                $(repr(Mantle.deviceoptions(windowdev)))...))
             found = [b for b in Mantle.eachbackend() if string(nameof(typeof(b))) == $(repr(bename))]
             isempty(found) && error("child: no backend named $bename here; loaded: " *
                                     string(collect(Mantle.eachbackend())))

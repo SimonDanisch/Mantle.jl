@@ -11,9 +11,7 @@
 Run `code` in a new Julia process on this project, after
 `using Mantle, KernelAbstractions, Test`, `const KA = KernelAbstractions` and
 `const BACKEND`, the backend under test: the same one, found by its place in
-`Mantle.eachbackend()`, its default built with the options of the device under
-test (`deviceoptions`, the Vulkan driver), which a process does not inherit.
-`before` runs ahead of the `using`, for what has to
+`Mantle.eachbackend()`. `before` runs ahead of the `using`, for what has to
 precede Mantle's own `__init__` — an `atexit` hook that must run after Mantle's.
 `debug` is a `DebugConfig` the process has to be able to build a device with, so
 it is started with `Mantle.debugenv`'s environment.
@@ -26,12 +24,9 @@ function infreshprocess(code::AbstractString; before::AbstractString = "", debug
                         timeout = 900)
     i = findfirst(==(TESTBACKEND), Mantle.eachbackend())
     i === nothing && error("the backend under test is not among `Mantle.eachbackend()`")
-    dev = Mantle.Device(TESTBACKEND)
     script = string(before, "\n",
                     "using Mantle, KernelAbstractions, Test\n",
                     "const KA = KernelAbstractions\n",
-                    "Mantle.defaultdevice!(Mantle.Device(", repr(Mantle.syncbackend(dev)), "; ",
-                    repr(Mantle.deviceoptions(dev)), "...))\n",
                     "const BACKEND = Mantle.eachbackend()[", i, "]\n")
     if isempty(get(ENV, "MANTLE_TEST_INVENTORY", ""))
         script *= code

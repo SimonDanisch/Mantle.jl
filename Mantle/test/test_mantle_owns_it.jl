@@ -368,8 +368,6 @@ end
     # with `trim_gpu_pool!`, whose core method trims through the default channel: only
     # Vulkan's other channels hold an open recording's frames and retire on their own.
     # 38 with `atomicfloatadd`: Vulkan exposes float atomic add as a feature bit.
-    # `deviceoptions` (2026-12-08) is in the 38: only Vulkan takes a backend keyword
-    # (`driver`), and core's no options is every other backend's answer.
     # The default mesh implementation uses native shading. Metal opts into
     # compute expansion and packs its shader arguments when required.
     mesh_hooks = (:uses_mesh_fallback, :mesh_expansion_launch)

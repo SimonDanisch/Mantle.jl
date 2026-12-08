@@ -1,16 +1,14 @@
 # Portable runtime vocabulary; graphs and native backends provide concrete methods.
 
 """Device(api)
-    Device(api; select, debug, options...)
+    Device(api; select)
     Device(backend)
 
 A device owns its graphs, resources and submit channels, and is a
-KernelAbstractions backend. Device(api) returns its cached default; select,
-debug or a backend option creates an independent device without installing it.
-The options are the backend's own keywords (Vulkan's `driver`, the driver library
-the device's instance loads) and `deviceoptions(device)` returns them.
-Device(backend) returns a device unchanged and resolves a vendor backend to its
-device. See devices, selectdevice and defaultdevice!. Every device keeps the
+KernelAbstractions backend. Device(api) returns its cached default; select
+creates an independent device without installing it. Device(backend) returns a
+device unchanged and resolves a vendor backend to its device.
+See devices, selectdevice and defaultdevice!. Every device keeps the
 `DebugConfig` it was made with in its `debug` field, and the channels
 `allocate_batch_queue!` handed out in its `channels` field."""
 abstract type Device <: KernelAbstractions.Backend end

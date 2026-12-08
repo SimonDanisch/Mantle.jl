@@ -1,6 +1,6 @@
 # Vulkan device creation, capability queries and validation-message capture.
-# `LavaDevice(; select, debug, driver)` builds a device; core's `Device(VulkanAPI())`
-# keeps the process default (`runtime/lifecycle.jl`).
+# `LavaDevice(; select, debug)` builds a device; core's `Device(VulkanAPI())` keeps
+# the process default (`runtime/lifecycle.jl`).
 
 # The two kinds of GPU work, both closed: no command buffer is open when a
 # Mantle call returns. A `Recording` is a plan's, written once at `record!` and
@@ -245,9 +245,6 @@ hands out more.
 """
 mutable struct LavaDevice <: Device
     instance::VK.Instance
-    # The driver library `instance` loads and the only one it enumerates, or
-    # `nothing` for the loader's own discovery; see `vulkaninstance`.
-    driver::Union{Nothing,String}
     physical_device::VK.PhysicalDevice
     device::VK.Device
     queue_family_index::UInt32
@@ -487,28 +484,20 @@ the driver crashes at the next GC.
 mark_device_lost!(ctx::LavaDevice) = (ctx.device_lost = true; nothing)
 
 """
-    LavaDevice(; select = nothing, debug = DebugConfig(), driver) -> LavaDevice
+    LavaDevice(; select = nothing, debug = DebugConfig()) -> LavaDevice
 
-Build a device; core's `Device(VulkanAPI(); select, debug, driver)` builds one
-through `makedevice` and registers it, so the exit hook retires it.
+Build a device; core's `Device(VulkanAPI(); select, debug)` builds one through
+`makedevice` and registers it, so the exit hook retires it.
 
 `debug` ([`DebugConfig`](@ref)) holds every validation and instrumentation
 setting; they are fixed at `vkCreateInstance`. `select` picks the physical
 device as `Mantle.selectdevice` does: `nothing` for the ranking, a name
-substring, an index into `devices(VulkanAPI(); driver)`, or a predicate over
+substring, an index into `devices(VulkanAPI())`, or a predicate over
 `DeviceInfo`. The loader enumerates the GPU and lavapipe from one instance, so
 `Device(VulkanAPI(); select = "llvmpipe")` beside `Device(VulkanAPI())` gives two
 devices on a single-GPU machine.
-
-`driver` is the path of a Vulkan driver library (an ICD, such as
-`Lavapipe_jll.libvulkan_lvp`), and the device's instance loads that driver and no
-other ([`vulkaninstance`](@ref)); `nothing` is the loader's own discovery of the
-system's drivers. The default is the driver of the API's default device, so a
-process whose default came from a driver keeps selecting from it, and the
-loader's discovery before any device exists.
 """
-function LavaDevice(; select = nothing, debug::DebugConfig = DebugConfig(),
-                    driver::Union{Nothing,String} = loadeddriver(existingdefault(VulkanAPI())))
+function LavaDevice(; select = nothing, debug::DebugConfig = DebugConfig())
     # API 1.4, for the 1.3/1.4 core features enabled below.
     app_info = VK.ApplicationInfo(
         v"0.1.0", v"0.1.0", v"1.4.0";
@@ -530,12 +519,13 @@ function LavaDevice(; select = nothing, debug::DebugConfig = DebugConfig(),
 
     # Instance extensions from the drivers and the validation layer.
     inst_extensions = String[]
-    ext_names = Set(extensionname.(instanceextensions(driver)))
+    available_ext = unwrap(VK.enumerate_instance_extension_properties())
+    ext_names = Set(String(filter(!=('\0'), collect(e.extension_name))) for e in available_ext)
     has_validation = !isempty(layers)
     if has_validation
         layer_ext = unwrap(VK.enumerate_instance_extension_properties(; layer_name="VK_LAYER_KHRONOS_validation"))
         for e in layer_ext
-            push!(ext_names, extensionname(e))
+            push!(ext_names, String(filter(!=('\0'), collect(e.extension_name))))
         end
     end
     has_debug_utils = "VK_EXT_debug_utils" in ext_names
@@ -617,12 +607,20 @@ function LavaDevice(; select = nothing, debug::DebugConfig = DebugConfig(),
         elseif want_gpu_av && (want_gpuav_safe || !isempty(gpuav_shaders))
             @warn "GPU-AV Safe Mode / selective instrumentation requested but VK_EXT_layer_settings is not available; GPU-AV runs unconfigured and may crash."
         end
-        instance = vulkaninstance(driver, layers, inst_extensions;
-                                  application_info = app_info, next = nextchain)
+        instance = VK.Instance(
+            layers,
+            inst_extensions;
+            application_info=app_info,
+            next=nextchain
+        )
         gpu_assisted = want_gpu_av
         sync_val     = want_sync_val
     else
-        instance = vulkaninstance(driver, layers, inst_extensions; application_info = app_info)
+        instance = VK.Instance(
+            layers,
+            inst_extensions;
+            application_info=app_info
+        )
         if has_validation && (want_gpu_av || want_sync_val || want_best)
             @warn "Vulkan validation layers active but VK_EXT_validation_features not available; extended validation disabled."
         end
@@ -742,8 +740,8 @@ function LavaDevice(; select = nothing, debug::DebugConfig = DebugConfig(),
     if has_coopmat && has("VK_NV_cooperative_matrix2")
         T = VK.PhysicalDeviceCooperativeMatrix2FeaturesNV
         want = fieldnames(T)
-        driverprops = VK.get_physical_device_properties_2(phys_dev, VK.PhysicalDeviceDriverProperties).next
-        if driverprops.driver_id == VK.DRIVER_ID_MESA_LLVMPIPE
+        driver = VK.get_physical_device_properties_2(phys_dev, VK.PhysicalDeviceDriverProperties).next
+        if driver.driver_id == VK.DRIVER_ID_MESA_LLVMPIPE
             # Lavapipe crashes creating pipelines for these advertised operations.
             unsafe_features = (:cooperative_matrix_per_element_operations, :cooperative_matrix_reductions)
             want = filter(f -> !(f in unsafe_features), want)
@@ -829,7 +827,7 @@ function LavaDevice(; select = nothing, debug::DebugConfig = DebugConfig(),
 
     # Queue indices 0 and 1 of the primary family are the primary and compute
     # queues; `allocate_batch_queue!` hands out from 2.
-    ctx = LavaDevice(queue; instance, driver, physical_device = phys_dev, device,
+    ctx = LavaDevice(queue; instance, physical_device = phys_dev, device,
         queue_family_index = qf_idx, device_name = dev_name, compute_queue,
         debug_messenger, validation,
         next_queue_index = 2, max_queue_count = n_queues, device_lost = false,
@@ -921,75 +919,20 @@ function deviceinfos(phys_devs)
 end
 
 """
-    devices(VulkanAPI(); driver) -> Vector{DeviceInfo}
+    devices(VulkanAPI()) -> Vector{DeviceInfo}
 
-Every physical device an instance loading `driver` enumerates, in the order
-`select` indexes; `driver` and its default are `LavaDevice`'s. Through the
-default device's instance when it loaded the same driver, through a throwaway
-instance otherwise.
+Every physical device the loader enumerates, in the order `select` indexes.
+Through the bound instance when there is one, through a throwaway instance when
+this is asked before any device exists.
 """
-function devices(::VulkanAPI;
-                 driver::Union{Nothing,String} = loadeddriver(existingdefault(VulkanAPI())))
+function devices(::VulkanAPI)
     bound = existingdefault(VulkanAPI())
-    if bound !== nothing && bound.driver == driver
-        return deviceinfos(unwrap(VK.enumerate_physical_devices(bound.instance)))
-    end
+    bound === nothing || return deviceinfos(unwrap(VK.enumerate_physical_devices(bound.instance)))
     # API 1.2 so `VK_KHR_driver_properties` answers; a 1.0 instance reports a
     # blank driver for every device.
     app = VK.ApplicationInfo(v"0.0.0", v"0.0.0", v"1.2.0")
-    instance = vulkaninstance(driver, String[], String[]; application_info = app)
+    instance = VK.Instance(String[], String[]; application_info = app)
     return deviceinfos(unwrap(VK.enumerate_physical_devices(instance)))
-end
-
-# What a device or a listing loads when no `driver` is given: the default device's.
-loadeddriver(::Nothing) = nothing
-loadeddriver(dev::LavaDevice) = dev.driver
-
-extensionname(e::VK.ExtensionProperties) = String(filter(!=('\0'), collect(e.extension_name)))
-
-"""
-    vulkaninstance(driver, layers, extensions; application_info, next = C_NULL) -> VK.Instance
-
-The instance of a device or a listing. With `driver`, a driver library's path,
-the loader is handed that driver through `VK_LUNARG_direct_driver_loading` in
-exclusive mode: the instance loads it and no other, and neither the system's
-driver manifests nor the loader's driver variables (`VK_DRIVER_FILES` and the
-rest) reach it. Nothing here asks the loader's own discovery, which would open
-every installed driver: a loader without the extension fails `vkCreateInstance`
-with `ERROR_EXTENSION_NOT_PRESENT`. With `nothing` the loader discovers the
-drivers itself.
-"""
-vulkaninstance(::Nothing, layers, extensions; kw...) = VK.Instance(layers, extensions; kw...)
-
-function vulkaninstance(driver::String, layers, extensions; next = C_NULL, kw...)
-    list = VK.DirectDriverLoadingListLUNARG(VK.DIRECT_DRIVER_LOADING_MODE_EXCLUSIVE_LUNARG,
-        [VK.DirectDriverLoadingInfoLUNARG(0, icdprocaddr(driver))]; next)
-    return VK.Instance(layers, [extensions; "VK_LUNARG_direct_driver_loading"]; next = list, kw...)
-end
-
-# The driver's `vk_icdGetInstanceProcAddr`, the entry the loader reaches it through
-# (LoaderDriverInterface.md, "Driver Discovery using the VK_LUNARG_direct_driver_loading
-# extension"). The library stays open: the loader does not open or close it.
-icdprocaddr(driver::String) = Libdl.dlsym(Libdl.dlopen(driver), :vk_icdGetInstanceProcAddr)
-
-"""
-    instanceextensions(driver) -> Vector{VK.ExtensionProperties}
-
-The instance extensions an instance on `driver` can enable. The loader's own
-listing knows only the drivers it discovered, so a driver given by path is asked
-directly, through its `vkEnumerateInstanceExtensionProperties`. That leaves out
-what the loader implements itself on top (`VK_EXT_debug_utils`): a driver that
-does not report it runs without the debug messenger.
-"""
-instanceextensions(::Nothing) = unwrap(VK.enumerate_instance_extension_properties())
-
-function instanceextensions(driver::String)
-    enumerate = ccall(icdprocaddr(driver), Ptr{Cvoid}, (Ptr{Cvoid}, Cstring),
-                      C_NULL, "vkEnumerateInstanceExtensionProperties")
-    enumerate == C_NULL && throw(LavaError("instance creation",
-        "$driver returns no vkEnumerateInstanceExtensionProperties",
-        "Pass the path of a Vulkan driver library (an ICD), not a loader or a layer."))
-    return unwrap(VK.enumerate_instance_extension_properties(enumerate))
 end
 
 

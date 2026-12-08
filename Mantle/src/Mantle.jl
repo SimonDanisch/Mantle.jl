@@ -235,7 +235,7 @@ export ContactRecord, NO_CONTACT, narrow_phase_kernel, narrow_phase_contacts_ker
 export pixelbytes
 export LoadOp, Clear, Keep, Discard
 export Device, Resource, Graph, Plan, Transient, Window, screenshot
-export DeviceInfo, devices, defaultdevice!, deviceoptions
+export DeviceInfo, devices, defaultdevice!
 # What a device holds and may use (`runtime/accounting.jl`), for every device alike.
 public live_buffer_count, gpu_live_bytes, gpu_memory_usage, probe_device_memory_budget,
     save_pipeline_cache!, trim_gpu_pool!, precompile_kernelinterpreter
