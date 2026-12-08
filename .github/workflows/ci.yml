@@ -29,11 +29,15 @@ jobs:
           - { julia: '1.13', name: Metal tests, backend: metal, os: macos-26 }
     steps:
       - uses: actions/checkout@v4
+      # The tests' devices load Lavapipe_jll's driver, passed by argument
+      # (`test/runtests.jl`). mesa-vulkan-drivers is for GLFW alone: before it
+      # creates a window surface it asks the loader's own discovery whether surface
+      # extensions exist, and a driver passed by argument is not part of that.
       - name: Install Vulkan loader and virtual display
         if: matrix.backend == 'vulkan'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libvulkan1 vulkan-validationlayers xauth xvfb
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers vulkan-validationlayers xauth xvfb
       - uses: julia-actions/setup-julia@v2
         with:
           # Include tagged 1.14 prereleases until 1.14 is released.
