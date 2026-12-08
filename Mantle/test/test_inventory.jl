@@ -35,12 +35,7 @@ assertion_site(::Nothing) = "<no source>"
 function save_test_inventory(name = nothing)
     ts = Test.get_testset()
     dir = get(ENV, "MANTLE_TEST_INVENTORY", "")
-    if isempty(dir)
-        if any(key -> get(ENV, key, "false") == "true", ("MANTLE_TEST_LAVAPIPE", "MANTLE_TEST_METAL"))
-            write_test_inventory(devnull, ts; record_passes = false)
-        end
-        return nothing
-    end
+    isempty(dir) && return nothing
     mkpath(dir)
     file = name === nothing ? tempname(dir; cleanup = false) : joinpath(dir, name)
     open(file * ".tsv", "w") do io

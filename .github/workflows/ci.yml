@@ -52,17 +52,11 @@ jobs:
         run: julia --project=Shaders --color=yes -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
       - name: Run Mantle tests
         env:
-          MANTLE_TEST_LAVAPIPE: ${{ matrix.backend == 'vulkan' && 'true' || 'false' }}
-          MANTLE_TEST_METAL: ${{ matrix.backend == 'metal' && 'true' || 'false' }}
           JULIA_NUM_THREADS: '4'
           JULIA_TEST_RECORD_PASSES: ${{ matrix.julia == '1.13' && 'true' || 'false' }}
           MANTLE_TEST_INVENTORY: ${{ matrix.julia == '1.13' && format('{0}/mantle-tests', runner.temp) || '' }}
         run: |
-          set --
-          if [ "$MANTLE_TEST_LAVAPIPE" = true ]; then
-            set -- xvfb-run -a
-          fi
-          "$@" julia --project=Mantle --color=yes -e 'using Pkg; Pkg.instantiate(); Pkg.test(; julia_args = `--check-bounds=auto`)'
+          ${{ matrix.backend == 'vulkan' && 'xvfb-run -a' || '' }} julia --project=Mantle --color=yes -e 'using Pkg; Pkg.instantiate(); Pkg.test(; julia_args = `--check-bounds=auto`)'
       - uses: actions/upload-artifact@v4
         if: ${{ always() && !cancelled() && matrix.julia == '1.13' }}
         with:

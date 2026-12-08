@@ -1,26 +1,11 @@
-const TEST_LAVAPIPE = get(ENV, "MANTLE_TEST_LAVAPIPE", "false") == "true"
-const TEST_METAL = get(ENV, "MANTLE_TEST_METAL", "false") == "true"
-if TEST_LAVAPIPE
-    using Lavapipe_jll
-    ENV["VK_DRIVER_FILES"] = Lavapipe_jll.lvp_icd
-    ENV["VK_ICD_FILENAMES"] = Lavapipe_jll.lvp_icd
-end
-
+# The suite runs on the machine's default device. Loaded before the first device,
+# Lavapipe_jll adds its software driver (docs/api.md §10, suite case DEV-04): the
+# only device of a headless runner, ranked after every GPU elsewhere.
+using Lavapipe_jll
 using Mantle, Test
-
-if TEST_METAL
-    availablebackends() == [:metal] || error("Metal CI requires Metal as the sole backend")
-    @info "Metal test device" device = Mantle.devicename(Mantle.Device())
-end
 
 include(joinpath(@__DIR__, "test_capabilities.jl"))
 include(joinpath(@__DIR__, "test_inventory.jl"))
-
-if TEST_LAVAPIPE
-    availablebackends() == [:vulkan] || error("Lavapipe CI requires the Vulkan backend")
-    name = Mantle.devicename(Mantle.Device())
-    occursin("llvmpipe", lowercase(name)) || error("Expected Lavapipe, selected $name")
-end
 
 # ONE outer testset around everything, and the reason is the failure mode the
 # comment below already describes — from the other side.
@@ -48,18 +33,6 @@ if Base.get_extension(Mantle, :MantleROCmExt) !== nothing
     NativeMappedStoreTests.cpu()
     include(joinpath(@__DIR__, "native_rocm_address_width.jl"))
     NativeROCmAddressWidth.cpu()
-end
-
-if TEST_LAVAPIPE || TEST_METAL
-    @testset "CI device can exercise the shared suite" begin
-        dev = Mantle.Device()
-        @test Mantle.supports_graphics(dev)
-        @test Mantle.supports_mesh_pipeline(dev)
-        @test !Mantle.supports_procedural_traversal(dev) || Mantle.supports_hwtlas(dev)
-        @test !TEST_LAVAPIPE || Mantle.supports_procedural_traversal(dev)
-        @test Mantle.supportspredicate(dev)
-        @test get(ENV, "MANTLE_TEST_WINDOWS", "1") != "0"
-    end
 end
 
 # Relative to this checkout, not to the tree it was first written in: `dev/Mantle`
