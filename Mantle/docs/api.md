@@ -60,6 +60,7 @@ Existing baseline evidence is indexed by the plan.
 | Call | Contract |
 |---|---|
 | `Device()`, `devices()` | Stable registered device objects. Platform hardware default is Vulkan on Linux/Windows, Metal on macOS; no silent software default. CUDA/HIP extensions add devices. A physical GPU through different drivers is different device domains. |
+| `Device(VulkanAPI(); select, driver)`, `devices(VulkanAPI(); driver)` | A device is chosen in code, never through the environment (`VK_DRIVER_FILES`, `VK_ICD_FILENAMES`, `MANTLE_DEVICE` and the like). `driver` is a Vulkan driver library's path (`Lavapipe_jll.libvulkan_lvp`); the device's instance loads that driver and no other (`VK_LUNARG_direct_driver_loading`, exclusive). Without it, the driver of the API's default device; before any device, the loader's discovery. `deviceoptions(dev)` returns the keywords a device was built with, for building another, in this process or a child. |
 | `adapt(dev::Device, x)` | Device/data adaptation, including callable fields. Same-domain Mantle arrays preserve their device/root without copying. It does not select a graph/group. Passing a Graph/Group as the adaptation target rejects. Foreign allocation import/cross-domain transfers use their explicit contracts. |
 | `KA.get_backend(a)` | The owning Mantle Device, independent of all nodes/graphs using a. Ordinary KA launches are eager; graph recording uses dispatch!(target,...), with one shared compiler/recipe path. |
 
@@ -874,9 +875,10 @@ clear semantics are a core operation recipe (§16), never a backend policy fork.
 
 ## 10. Implementation and qualification gates
 
-CPU-only native qualification can load Lavapipe_jll before registry/instance
-creation to expose a software ICD. This is test-environment/provider setup, not
-an application API requirement; explicit software devices remain available to CI.
+CPU-only native qualification passes Lavapipe_jll's driver library to the default
+device (`Device(VulkanAPI(); driver = Lavapipe_jll.libvulkan_lvp)`), never the
+loader's environment variables. This is test-environment/provider setup, not an
+application API requirement; explicit software devices remain available to CI.
 
 
 The linked sections specify target contracts; implementation and native/consumer

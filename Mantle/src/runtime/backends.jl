@@ -15,10 +15,12 @@ struct DeviceInfo
 end
 
 """
-    devices(api) -> Vector{DeviceInfo}
+    devices(api; options...) -> Vector{DeviceInfo}
 
 The physical devices `api` can build a device on, in enumeration order. What
-`Device(select)`, `Device(api; select)` and `defaultdevice!(select)` select from.
+`Device(select)`, `Device(api; select, options...)` and `defaultdevice!(select)`
+select from; `options` are the backend keywords `Device` passes on, such as
+Vulkan's `driver`.
 """
 function devices end
 
