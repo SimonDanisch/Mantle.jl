@@ -109,6 +109,11 @@ function Mantle.caps(d::CUDADevice)
         attr(CUDA.DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR))
 end
 
+"""Free device memory now (`cuMemGetInfo` in the device's context), the bound the placer
+checks an arena against."""
+Mantle.capacity(d::CUDADevice) = CUDA.context!(CUDA.free_memory, d.context)
+Mantle.maxalloc(d::CUDADevice) = Int(CUDA.totalmem(d.dev))
+
 KI.allocate(d::CUDADevice, ::Type{T}, dims::Tuple) where {T} =
     (Mantle.adopt!(d); KI.allocate(d.backend, T, dims))
 KI.synchronize(d::CUDADevice) = Mantle.waitidle(d)
