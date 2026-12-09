@@ -67,6 +67,11 @@ function caps(d::MetalDevice)
         0,                                      # warps: Metal does not report it
         NTuple{4,Int}[],                        # wggran: no workgroup-scope matrices
         matrixshapes(d),
+        Shaders.MatrixShapeRange[],             # shape_ranges: none
+        false,                                  # mapped_matrix: simdgroup matrices are opaque
+        false,                                  # scheduling_barrier: none in AIR
+        false,                                  # buffer_loads: bounded accesses select
+        Int32,                                  # address_index
     )
     return d.caps
 end

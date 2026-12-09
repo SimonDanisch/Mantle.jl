@@ -39,6 +39,21 @@ and carries the answer.
     wggran            workgroup-scope matrix shapes: (invocations, M, N, K) rows
     shapes            every subgroup-scope [`MatrixShape`](@ref) reported
     shape_ranges      further subgroup shapes, as [`MatrixShapeRange`](@ref)s
+    mapped_matrix     [`coopmat_load_mapped`](@ref) and its stores exist for every
+                      subgroup shape in `shapes`: the backend knows the register
+                      layout of a fragment and addresses each element through a
+                      logical map. Without it a fragment is opaque: it loads and
+                      stores only as a row- or column-major block with one stride.
+    scheduling_barrier
+                      [`compiler_phase_boundary`](@ref) lowers to a scheduling
+                      barrier the backend compiler keeps (it lowers to nothing
+                      where this is false).
+    buffer_loads      [`bounded_load`](@ref) and [`bounded_store!`](@ref) are
+                      hardware range-checked buffer accesses (a resource
+                      descriptor with a record count); elsewhere they select.
+    address_index     the integer type of full-array address arithmetic in this
+                      device's kernels: `Int64` where 64-bit integers are native
+                      to the kernel language, else `Int32`
 
 `wggran` is a *table* rather than a number because the answer depends on the
 launch: the legal `(M, N, K)` multiples for a matrix spanning the whole workgroup
@@ -64,7 +79,24 @@ struct DeviceCaps
     wggran::Vector{NTuple{4, Int}}
     shapes::Vector{MatrixShape}
     shape_ranges::Vector{MatrixShapeRange}
+    mapped_matrix::Bool
+    scheduling_barrier::Bool
+    buffer_loads::Bool
+    address_index::DataType
 end
+
+# Eleven positional arguments mean a device with opaque fragments, no scheduling
+# barrier, selecting bounded accesses and 32-bit address arithmetic: the answers
+# that hold on every device. A backend states all fifteen.
+DeviceCaps(
+    coopmat, tile, subgroup, coopmatsubgroup, sharedbudget,
+    workgrouplimit, cores, warps, wggran, shapes, shape_ranges
+) =
+    DeviceCaps(
+    coopmat, tile, subgroup, coopmatsubgroup, sharedbudget,
+    workgrouplimit, cores, warps, wggran, shapes, shape_ranges,
+    false, false, false, Int32
+)
 
 # Ten positional arguments mean a device that reports its shapes only as a table.
 DeviceCaps(
@@ -112,11 +144,14 @@ DeviceCaps(
     coopmat = c.coopmat, tile = c.tile, subgroup = c.subgroup,
     coopmatsubgroup = c.coopmatsubgroup, sharedbudget = c.sharedbudget,
     workgrouplimit = c.workgrouplimit, cores = c.cores, warps = c.warps,
-    wggran = c.wggran, shapes = c.shapes, shape_ranges = c.shape_ranges
+    wggran = c.wggran, shapes = c.shapes, shape_ranges = c.shape_ranges,
+    mapped_matrix = c.mapped_matrix, scheduling_barrier = c.scheduling_barrier,
+    buffer_loads = c.buffer_loads, address_index = c.address_index
 ) =
     DeviceCaps(
     coopmat, tile, subgroup, coopmatsubgroup, sharedbudget,
-    workgrouplimit, cores, warps, wggran, shapes, shape_ranges
+    workgrouplimit, cores, warps, wggran, shapes, shape_ranges,
+    mapped_matrix, scheduling_barrier, buffer_loads, address_index
 )
 
 """

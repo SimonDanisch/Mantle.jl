@@ -224,8 +224,12 @@ function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-perf
     heapsize = cld(cld(Int(memory), nheaps), HEAP_ALIGN) * HEAP_ALIGN
     heaps = collect(2:nheaps + 1)
     sub = Int(get(info, "subgroupSize", info["subgroupMaxSize"]))
+    # No cooperative matrices, no scheduling barrier, selecting bounded accesses and
+    # 32-bit address arithmetic (WGSL has no 64-bit integers).
     caps = Mantle.DeviceCaps(false, 0, sub, 0, Int(limits["maxComputeWorkgroupStorageSize"]),
-                             Int(limits["maxComputeInvocationsPerWorkgroup"]), 0, 0)
+                             Int(limits["maxComputeInvocationsPerWorkgroup"]), 0, 0,
+                             NTuple{4,Int}[], Mantle.MatrixShape[], Mantle.Shaders.MatrixShapeRange[],
+                             false, false, false, Int32)
     d = WebGPUDevice(session, Int(info["id"]), heaps, 1, heapsize, [HeapAllocator(heapsize) for _ in heaps],
                      Tuple{Int, Int, Int}[], Int[], Threads.SpinLock(), info, caps, Dict(), Dict(), 0, ReentrantLock(),
                      Mantle.Pool(), Mantle.AccessCache(), Mantle.BufferLedger(), UInt64(0),

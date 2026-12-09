@@ -426,7 +426,17 @@ function caps(ctx::LavaDevice)
         Int(limits.max_compute_work_group_invocations),
         cores, warps,
         workgroup_matrix_granularity(ctx),
-        shapes, matrixshaperanges(ctx))
+        shapes, matrixshaperanges(ctx),
+        # VK_KHR_cooperative_matrix fragments are opaque: they load and store only
+        # as row- or column-major blocks with one stride.
+        false,
+        # SPIR-V has no scheduling barrier; `compiler_phase_boundary` lowers to nothing.
+        false,
+        # Bounded loads and stores select through physical storage buffer pointers.
+        false,
+        # Device creation requires `shaderInt64`, physical storage buffer address
+        # arithmetic included.
+        Int64)
 end
 
 """

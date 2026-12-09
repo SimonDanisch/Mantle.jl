@@ -56,7 +56,8 @@ end
 
 function gpu(d)
     @testset "Native mapped fragment copy $(typeof(d))" begin
-        supported=Shaders.supports_coopmat_mapped(d,Shaders.MatrixShape(Float16,Float32,16,16,16,Shaders.SubgroupScope()))
+        supported=Mantle.caps(d).mapped_matrix &&
+            Mantle.supports(Mantle.caps(d),Shaders.MatrixShape(Float16,Float32,16,16,16,Shaders.SubgroupScope()))
         if !supported
             @test_skip supported
             return nothing

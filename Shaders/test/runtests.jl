@@ -35,6 +35,20 @@ end
     @test length(off.shape_ranges) == 1
 end
 
+@testset "short constructors state the facts that hold on every device" begin
+    eight = DeviceCaps(true, 16, 32, 32, 65536, 1024, 0, 0)
+    @test !eight.mapped_matrix && !eight.scheduling_barrier && !eight.buffer_loads
+    @test eight.address_index === Int32
+    known = DeviceCaps(eight; mapped_matrix = true, scheduling_barrier = true,
+                       buffer_loads = true, address_index = Int64)
+    @test known.mapped_matrix && known.scheduling_barrier && known.buffer_loads
+    @test known.address_index === Int64
+    # A copy changes exactly the fields it names.
+    @test DeviceCaps(known; subgroup = 64).mapped_matrix
+    @test DeviceCaps(known; subgroup = 64).address_index === Int64
+    @test DeviceCaps(known).shapes === known.shapes
+end
+
 # A fragment the bundle fallback stores, recording where each store went.
 struct RecordedFragment
     id::Int

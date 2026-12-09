@@ -24,6 +24,7 @@ import Libdl
 using Mantle: Pool, Buffers, Images, Persistent, TransientBuffer, DeviceArray,
     DeviceInfo, ROCmAPI, register_backend!, selectdevice
 using Mantle: DeviceCaps, MatrixShape, SubgroupScope
+using Shaders: MatrixShapeRange
 
 include("rocm/coopmat.jl")
 include("rocm/mapped_matrix.jl")
@@ -1049,6 +1050,17 @@ function Mantle.caps(d::ROCmDevice)
         NTuple{4,Int}[],                    # wggran: no granularity table
         coopmat ? [MatrixShape(Float16, Float32, 16, 16, 16,
                                SubgroupScope())] : MatrixShape[],
+        MatrixShapeRange[],                 # shape_ranges: none
+        # mapped_matrix: the mapped loads and stores (`rocm/mapped_matrix.jl`) know
+        # the WMMA register layout of the one shape the table lists.
+        coopmat,
+        # scheduling_barrier: `llvm.amdgcn.sched.barrier` (`rocm/scheduling.jl`),
+        # which every AMDGPU target keeps.
+        true,
+        # buffer_loads: bounded loads and stores are raw buffer accesses through a
+        # resource descriptor (`rocm/buffers.jl`).
+        true,
+        Int64,                              # address_index: 64-bit global pointers
     )
 end
 
@@ -1128,14 +1140,5 @@ function __init__()
         AMDGPU.functional() ? Mantle.Device(ROCmAPI()) : nothing
     end
 end
-
-# The mapped loads and stores (`rocm/mapped_matrix.jl`) exist for the one native WMMA
-# shape, on devices whose table lists it.
-Shaders.supports_coopmat_mapped(d::ROCmDevice, shape::Shaders.MatrixShape) =
-    shape == Shaders.MatrixShape(Float16, Float32, 16, 16, 16, Shaders.SubgroupScope()) &&
-    any(==(shape), Mantle.caps(d).shapes)
-
-Shaders.supports_compiler_phase_boundary(d::ROCmDevice) = Shaders.supports_coopmat_mapped(
-    d, Shaders.MatrixShape(Float16, Float32, 16, 16, 16, Shaders.SubgroupScope()))
 
 end # module

@@ -95,8 +95,12 @@ function cuda_caps(capability::VersionNumber, shared::Int, threads::Int,
     # devices retain scalar kernels until their distinct matrix atom is supplied.
     matrix = capability >= v"8.0"
     shapes = matrix ? [MatrixShape(Float16, Float32, 16, 16, 16, SubgroupScope())] : MatrixShape[]
+    # The mapped loads and stores (`cuda/mapped_matrix.jl`) know the m16n8k16 register
+    # layout of the one shape the table lists. No scheduling barrier: NVVM has none
+    # `compiler_phase_boundary` could lower to. Bounded accesses select.
     DeviceCaps(matrix, matrix ? 16 : 0, 32, 32, shared, threads,
-               cores, resident_threads ÷ 32, NTuple{4,Int}[], shapes)
+               cores, resident_threads ÷ 32, NTuple{4,Int}[], shapes,
+               Shaders.MatrixShapeRange[], matrix, false, false, Int64)
 end
 
 function Mantle.caps(d::CUDADevice)

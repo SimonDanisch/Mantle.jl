@@ -321,7 +321,7 @@ supports_flexible_coopmat_shapes(::KI.Backend) = false
 # A tile addressed through a function of its logical coordinates rather than an
 # offset and a stride: what a GEMM epilogue or a strided operand needs when the
 # matrix in memory is not one dense column-major block. Lowered natively where a
-# backend implements it; ask [`supports_coopmat_mapped`](@ref) first.
+# backend implements it; the device's `DeviceCaps.mapped_matrix` says where.
 
 """
     coopmat_load_mapped(MatrixType, pointer, map, [mask]) -> CoopMatrix
@@ -356,14 +356,6 @@ The mask of a mapped load or store that leaves out no element."""
     coopmat_load_mapped(mt, pointer, map, unmasked_matrix_element)
 @inline coopmat_store_mapped(pointer, m, map) =
     coopmat_store_mapped(pointer, m, map, unmasked_matrix_element)
-
-"""
-    supports_coopmat_mapped(backend, shape::MatrixShape)::Bool
-
-Whether mapped matrix loads and stores are available for the complete multiply
-`shape`. The fallback is `false`.
-"""
-supports_coopmat_mapped(::KI.Backend, ::MatrixShape) = false
 
 """
     coopmat_store_bundle_mapped(pointer, fragments, maps, masks)
@@ -416,15 +408,7 @@ An optional compiler scheduling boundary between independent operand phases.
 
 It is not an execution barrier or a memory fence and gives no cross-invocation
 visibility: results must stay correct when it lowers to nothing, which is what
-this fallback does. A recipe that needs bounded operand lifetimes asks
-[`supports_compiler_phase_boundary`](@ref) separately.
+this fallback does. A recipe that needs bounded operand lifetimes reads the
+device's `DeviceCaps.scheduling_barrier`.
 """
 @inline compiler_phase_boundary() = nothing
-
-"""
-    supports_compiler_phase_boundary(backend)::Bool
-
-Whether the backend implements [`compiler_phase_boundary`](@ref) as a scheduling
-boundary. The fallback is `false`.
-"""
-supports_compiler_phase_boundary(::KI.Backend) = false

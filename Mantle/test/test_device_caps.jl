@@ -130,6 +130,17 @@ end
                                                      c.tile, Mantle.SubgroupScope()))
     end
 
+    @testset "kernel-language facts are stated, not asked of the device type" begin
+        # What a kernel library reads to derive a kernel (MantleBLAS's plans): mapped
+        # fragment access only for a device with matrix shapes, and an address type
+        # the kernel language has.
+        @test c.mapped_matrix isa Bool && c.scheduling_barrier isa Bool && c.buffer_loads isa Bool
+        @test !c.mapped_matrix || !isempty(Mantle.Shaders.matrix_shapes(c))
+        @test c.address_index in (Int32, Int64)
+        @test Mantle.DeviceCaps(c; mapped_matrix = !c.mapped_matrix).mapped_matrix != c.mapped_matrix
+        @test Mantle.DeviceCaps(c; mapped_matrix = !c.mapped_matrix).shapes === c.shapes
+    end
+
     @testset "flexible shapes retain types, granularity and limits" begin
         shape(m,n,k; T=Float16) = Mantle.MatrixShape(T, Float32, m,n,k, Mantle.SubgroupScope())
         range = Mantle.Shaders.MatrixShapeRange(shape(16,16,16), 128)

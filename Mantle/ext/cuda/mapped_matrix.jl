@@ -48,6 +48,4 @@ end
     nothing
 end
 
-Shaders.supports_coopmat_mapped(d::CUDADevice,shape::Shaders.MatrixShape) =
-    shape == Shaders.MatrixShape(Float16,Float32,16,16,16,Shaders.SubgroupScope()) &&
-    any(s -> s == shape,Mantle.caps(d).shapes)
+
