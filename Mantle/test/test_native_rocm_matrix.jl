@@ -53,6 +53,7 @@ end
 const NATIVE_ROCM = Mantle.syncbackend(Mantle.Device(TESTBACKEND)) isa Mantle.ROCmAPI
 if NATIVE_ROCM
     include(joinpath(@__DIR__, "native_rocm_barrier_contracts.jl"))
+    include(joinpath(@__DIR__, "native_rocm_streams.jl"))
     isdefined(Main, :ROCmCaptureTests) ||
         Base.include(Main, joinpath(@__DIR__, "test_rocm_capture_contract.jl"))
     isdefined(Main, :NativeMappedStoreTests) ||
@@ -71,6 +72,7 @@ let d = Mantle.Device(TESTBACKEND)
         end
         Mantle.caps(d).coopmat && native_contract_checks(d)
         NativeROCmBarrierContracts.check_runtime(d)
+        NativeROCmStreams.check_runtime(d)
         Main.ROCmCaptureTests.gpu(d)
         Main.NativeMappedStoreTests.gpu(d)
     end

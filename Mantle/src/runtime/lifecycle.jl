@@ -146,9 +146,9 @@ function remakedevice end
 """
     adopt!(device) -> device
 
-Make `device` the one launches outside Mantle go to: Metal.jl's queue, AMDGPU.jl's
-stream. Called when it becomes the default, so an upload before its first run is
-ordered against the runs.
+Make `device` the one launches outside Mantle go to: Metal.jl's queue, CUDA.jl's
+context and stream. Called when it becomes the default, so an upload before its
+first run is ordered against the runs.
 """
 adopt!(d::Device) = d
 

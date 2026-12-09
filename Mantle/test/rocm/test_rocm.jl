@@ -258,7 +258,8 @@ M.argument_usage(::Type{FinaliseOne}, ::Type{<:Tuple{Any}}) = (M.Touch(true, tru
     g = M.Graph(dev)
     acc = M.Buffer(dev, zeros(Float32, n))
     # Two, because `openrecording` runs every call once before the capture opens.
-    victims = Any[AMDGPU.zeros(Float32, 1 << 20) for _ in 1:2]
+    # Allocated through the device, so they last ran on its stream.
+    victims = Any[KI.allocate(dev, Float32, (1 << 20,)) for _ in 1:2]
     M.dispatch!(g, rocadd!, (acc, acc), n; name = "before")
     M.dispatch!(g, FinaliseOne(victims), (acc,); name = "finalise")
     M.dispatch!(g, rocadd!, (acc, acc), n; name = "after")

@@ -22,7 +22,7 @@ import Shaders
 import LinearAlgebra
 import Libdl
 using Mantle: Pool, Buffers, Images, Persistent, TransientBuffer, DeviceArray,
-    DeviceInfo, ROCmAPI, register_backend!, selectdevice, adopt!
+    DeviceInfo, ROCmAPI, register_backend!, selectdevice
 using Mantle: DeviceCaps, MatrixShape, SubgroupScope
 
 include("rocm/coopmat.jl")
@@ -32,12 +32,14 @@ include("rocm/synchronization.jl")
 include("rocm/scheduling.jl")
 include("rocm/buffers.jl")
 
-function Mantle.basealignment(a::AMDGPU.ROCArray)
-    # `pointer(a)` takes ownership for the current stream. A capability query
-    # only needs the address and must not synchronize or change stream ownership.
-    base, offset = GPUArrays.memory_location(a)
-    return Mantle.powalign(base + offset)
-end
+"""
+The address of `a`'s first element. Not `pointer(a)`, which takes `a`'s memory for
+the calling task's stream: from a task other than the device's that synchronises
+the device stream from the host and moves the memory off it.
+"""
+address(a::AMDGPU.ROCArray) = ((base, offset) = GPUArrays.memory_location(a); base + offset)
+
+Mantle.basealignment(a::AMDGPU.ROCArray) = Mantle.powalign(address(a))
 
 const Managed = AMDGPU.Managed
 const HIPBuffer = AMDGPU.Mem.HIPBuffer
@@ -49,13 +51,14 @@ const HIPBuffer = AMDGPU.Mem.HIPBuffer
     Device(AMDGPU.ROCBackend())
 
 A HIP device: one `HIPDevice`, one owned stream, one pool, one timeline. Every
-verb that touches the GPU makes the device stream the task's current stream and
-does not restore the previous one. AMDGPU.jl streams are task-local; work on a
-second stream breaks the single in-order stream `needs_transition(::ROCmAPI, …)`
-relies on (aliased transients corrupt silently, `waitidle` waits on the wrong
-stream), and an argument last used on another stream makes AMDGPU.jl
-synchronise, which invalidates a capture. The timeline counts retirements, not
-submissions: AMDGPU.jl submits a `Launch`, so there is no event to signal.
+verb that touches the GPU submits to the device stream, from whichever task calls
+it: launches, events, graph launches and waits name `stream`, and the AMDGPU.jl
+calls that read only the task's current stream run inside [`onstream`](@ref).
+AMDGPU.jl streams are task-local, so a launch that read the calling task's stream
+went to a stream `waitidle` never waits for, and work on a second stream breaks
+the single in-order stream `needs_transition(::ROCmAPI, …)` relies on (aliased
+transients corrupt silently). The timeline counts retirements, not submissions:
+AMDGPU.jl submits a `Launch`, so there is no event to signal.
 """
 mutable struct ROCmDevice <: Mantle.Device
     dev::AMDGPU.HIPDevice
@@ -116,17 +119,21 @@ function ROCmDevice(dev::AMDGPU.HIPDevice = AMDGPU.device())
              AMDGPU.device!(AMDGPU.HIPStream, dev)
     d = ROCmDevice(dev, stream, C_NULL, Pool(), UInt64(0), UInt64(0), true, nothing,
                    Mantle.AccessCache(), Mantle.BufferLedger())
-    adopt!(d)
     d.blaslt = hipblaslt_handle()
     return d
 end
 
-"""Make this device's stream the current task's. Idempotent; does not restore the
-previous stream (see `ROCmDevice`)."""
-@inline function Mantle.adopt!(d::ROCmDevice)
-    AMDGPU.stream() == d.stream || AMDGPU.stream!(d.stream)
-    return d
-end
+"""
+    onstream(f, dev)
+
+Run `f` with the device stream as the task's AMDGPU.jl stream, and restore the
+caller's stream afterwards. Only for AMDGPU.jl calls that take no stream:
+array copies and allocation, rocBLAS and MIOpen (their handles follow the task's
+stream), `HIP.capture`, and core's walk of a plan, which reaches all of them. A
+launch, an event, a graph launch or a wait names the stream itself.
+"""
+onstream(f, d::ROCmDevice) = onstream(f, d.stream)
+onstream(f, s::AMDGPU.HIP.HIPStream) = AMDGPU.stream!(f, s)
 
 # Core keeps the default device (`runtime/lifecycle.jl`). ROCm has no validation
 # layer, so the only configuration is the default one.
@@ -204,18 +211,19 @@ zero-length `hipMalloc` returns `C_NULL`.
 """
 function Mantle.rawalloc(d::ROCmDevice, ::Union{Buffers,Images,Persistent},
                          bytes::Int, constraint)
-    adopt!(d)
     buf = HIPBuffer(max(bytes, 1); stream = d.stream)
     buf.ptr == C_NULL && throw(OutOfMemoryError())
     return Managed(buf; stream = d.stream)
 end
 
 """
-Release a block's device memory now, through AMDGPU.jl's `pool_free`: it falls
-back to the default stream if the buffer's stream is gone, and accounts the
-bytes back to `memory_stats`, so `AMDGPU.info()` agrees with `Mantle.capacity`.
+Release a block's device memory now, through AMDGPU.jl's `pool_free`: it frees on
+the stream that last used the buffer, falls back to the current stream (the
+device's, here) once that stream belongs to another task and to the default
+stream if it is gone, and accounts the bytes back to `memory_stats`, so
+`AMDGPU.info()` agrees with `Mantle.capacity`.
 """
-Mantle.rawfree(d::ROCmDevice, mg::Managed) = (adopt!(d); AMDGPU.pool_free(mg); nothing)
+Mantle.rawfree(d::ROCmDevice, mg::Managed) = (onstream(() -> AMDGPU.pool_free(mg), d); nothing)
 
 
 """Free device memory now (`hipMemGetInfo`), the bound the placer checks an arena against."""
@@ -227,7 +235,6 @@ Mantle.ledger(d::ROCmDevice) = d.ledger
 # One heap, the device's. `hipMemGetInfo` reports the device's free bytes, other
 # processes' use included.
 function Mantle.probe_device_memory_budget(d::ROCmDevice)
-    adopt!(d)
     free, total = AMDGPU.info()
     return [(heap = 0, device_local = true, size = total, budget = total, usage = total - free)]
 end
@@ -277,9 +284,9 @@ function rocview(mg::Managed, ::Type{T}, dims::Dims{N}, byteoffset::Int) where {
         "$(Base.datatype_alignment(T))"))
     ref = GPUArrays.DataRef(_ -> nothing, mg)
     a = AMDGPU.ROCArray{T,N}(ref, dims; offset = byteoffset)
-    want = convert(Ptr{T}, mg.mem) + byteoffset
-    pointer(a) == want || throw(ErrorException(
-        "AMDGPU's ROCArray placed a view at $(pointer(a)) where Mantle's " *
+    want = UInt(convert(Ptr{T}, mg.mem) + byteoffset)
+    address(a) == want || throw(ErrorException(
+        "AMDGPU's ROCArray placed a view at $(address(a)) where Mantle's " *
         "region is at $want. `ROCArray.offset` is being read in a unit this " *
         "backend does not agree with — see `rocview`."))
     return a
@@ -312,12 +319,14 @@ Mantle.alignment(::ROCmDevice, ::TransientBuffer) = 256
 #
 # `hostspan` is not implemented: `hipMalloc` memory is not mapped into the
 # process even on an APU, so `hostview` would segfault on first touch. The
-# transfer verbs use `copyto!`, which is `hipMemcpyAsync` on the device stream.
+# transfer verbs use `copyto!`, which is `hipMemcpyAsync` on the task's stream,
+# so they run inside `onstream`.
 
 function Mantle.upload!(d::ROCmDevice, a::DeviceArray, first::Integer,
                         data::AbstractVector)
-    adopt!(d)
-    copyto!(Mantle.deviceview(d, a), Int(first), data, 1, length(data))
+    onstream(d) do
+        copyto!(Mantle.deviceview(d, a), Int(first), data, 1, length(data))
+    end
     return a
 end
 
@@ -328,26 +337,26 @@ end
 or a copy queued behind a running kernel returns the old contents.
 """
 function Mantle.download(d::ROCmDevice, a::DeviceArray)
-    adopt!(d)
     Mantle.awaitwrites(d)
-    return Array(Mantle.deviceview(d, a))
+    return onstream(() -> Array(Mantle.deviceview(d, a)), d)
 end
 
 function Mantle.devicecopy!(d::ROCmDevice, dst::DeviceArray{T}, src::DeviceArray{T},
                             n::Integer) where {T}
-    adopt!(d)
-    copyto!(Mantle.deviceview(d, dst), 1, Mantle.deviceview(d, src), 1, Int(n))
+    onstream(d) do
+        copyto!(Mantle.deviceview(d, dst), 1, Mantle.deviceview(d, src), 1, Int(n))
+    end
     return dst
 end
 
 # ── what a dispatch compiles to ──────────────────────────────────────────────
 
 """
-One compiled dispatch: the HIP kernel, its context and arguments, and the launch
-geometry. Everything KernelAbstractions would derive per launch is derived once
-at `Pipelines` time, which also makes a HIP graph capturable: compiling inside
-`hipStreamBeginCapture` invalidates the capture. Callable, so core's
-`emitdispatch!(::Immediate, d, name)` runs it.
+One compiled dispatch: the HIP kernel, its context and arguments, the launch
+geometry and the device stream it launches on. Everything KernelAbstractions
+would derive per launch is derived once at `Pipelines` time, which also makes a
+HIP graph capturable: compiling inside `hipStreamBeginCapture` invalidates the
+capture. Callable, so core's `emitdispatch!(::Immediate, d, name)` runs it.
 """
 struct ROCmCompiledDispatch{K,C,A<:Tuple,R<:Tuple,G,N}
     kernel::K
@@ -361,6 +370,7 @@ struct ROCmCompiledDispatch{K,C,A<:Tuple,R<:Tuple,G,N}
     # flattening silently made multi-dimensional dispatches one-dimensional.
     groupsize::G
     gridsize::N
+    stream::AMDGPU.HIP.HIPStream
 end
 
 function (d::ROCmCompiledDispatch)()
@@ -370,9 +380,10 @@ function (d::ROCmCompiledDispatch)()
     # `ctx === nothing` is a KernelInterface kernel, a plain function without
     # `CompilerMetadata`. The field type is concrete, so this specialises away.
     if d.ctx === nothing
-        d.kernel(d.args...; groupsize = d.groupsize, gridsize = d.gridsize)
+        d.kernel(d.args...; groupsize = d.groupsize, gridsize = d.gridsize, stream = d.stream)
     else
-        d.kernel(d.ctx, d.args...; groupsize = d.groupsize, gridsize = d.gridsize)
+        d.kernel(d.ctx, d.args...; groupsize = d.groupsize, gridsize = d.gridsize,
+                 stream = d.stream)
     end
     return nothing
 end
@@ -409,7 +420,7 @@ function kicompile(c::Mantle.Compile{ROCmDevice}, dev::ROCmDevice, d::Mantle.Dis
     # The tuples, not their products (see `ROCmCompiledDispatch`): the geometry
     # a `KI.Kernel` call resolves before `KI.launch`. `kern.kern.kernel` is the
     # `HIPKernel`; a plain function captures nothing, so it launches alone.
-    return ROCmCompiledDispatch(kern.kern.kernel, nothing, args, d.args, wg, ng)
+    return ROCmCompiledDispatch(kern.kern.kernel, nothing, args, d.args, wg, ng, dev.stream)
 end
 
 """
@@ -444,7 +455,8 @@ function Mantle.compile_dispatch(c::Mantle.Compile{ROCmDevice}, d::Mantle.Dispat
                                        obj, Mantle.dispatchrange(d.ndrange),
                                        Mantle.callgroup(obj, d.group))
     return ROCmCompiledDispatch(kernel, shape.ctx, args, d.args,
-                                Mantle.groupthreads(shape), Mantle.groupcount(shape))
+                                Mantle.groupthreads(shape), Mantle.groupcount(shape),
+                                dev.stream)
 end
 
 hiptypes(ctx, args) =
@@ -470,10 +482,8 @@ Mantle.recordsprofiled(::ROCmDevice) = false
 
 # Timing HIP events around each pass on the device stream; waiting on the stop
 # event serialises a profiled run.
-function Mantle.passbegin!(pl::Mantle.Plan{ROCmDevice}, ::Mantle.Immediate, ::Integer)
-    adopt!(pl.graph.dev)
-    return AMDGPU.HIP.HIPEvent(pl.graph.dev.stream; timing = true)
-end
+Mantle.passbegin!(pl::Mantle.Plan{ROCmDevice}, ::Mantle.Immediate, ::Integer) =
+    AMDGPU.HIP.HIPEvent(pl.graph.dev.stream; timing = true)
 function Mantle.passend!(pl::Mantle.Plan{ROCmDevice}, ::Mantle.Immediate, ::Integer, start)
     stop = AMDGPU.HIP.HIPEvent(pl.graph.dev.stream; timing = true)
     AMDGPU.HIP.hipEventSynchronize(stop)
@@ -489,9 +499,10 @@ Mantle.runscalls(::ROCmDevice) = true
 
 # ── fused library GEMM ──────────────────────────────────────────────────────
 
-"""A hipBLASLt matmul with the bias epilogue, carrying its owning device handle."""
+"""A hipBLASLt matmul with the bias epilogue, carrying its owning device's handle and stream."""
 struct HipBLASLtBias
     handle::Ptr{Cvoid}
+    stream::AMDGPU.HIP.HIPStream
 end
 
 Mantle.argument_usage(::Type{HipBLASLtBias},
@@ -503,7 +514,11 @@ Mantle.argument_usage(::Type{HipBLASLtBias},
     return nothing
 end
 
-function (call::HipBLASLtBias)(D, A, B, bias)
+# `pointer` takes each operand for the task's stream, so they are taken for the
+# stream the matmul runs on.
+(call::HipBLASLtBias)(D, A, B, bias) = onstream(() -> biasgemm!(call, D, A, B, bias), call.stream)
+
+function biasgemm!(call::HipBLASLtBias, D, A, B, bias)
     M, K = size(A)
     Kb, N = size(B)
     K == Kb && size(D) == (M, N) && length(bias) == M ||
@@ -547,7 +562,7 @@ function (call::HipBLASLtBias)(D, A, B, bias)
                            Ptr{Cvoid}),
                           call.handle, desc[], alpha, pointer(A), ad[], pointer(B), bd[],
                           beta, pointer(D), dd[], pointer(D), dd[], C_NULL, C_NULL, 0,
-                          AMDGPU.stream().stream), "matmul")
+                          call.stream.stream), "matmul")
         end
     finally
         for layout in (ad[], bd[], dd[])
@@ -626,7 +641,6 @@ function Mantle.native_conv2d_dispatch!(d::ROCmDevice, g, out, x, w; bias = noth
     y = eltype(out) === T ? out : Mantle.Transient.Buffer(g, T, size(out))
     xd, wd, yd = miodesc(T, size(x)), miodesc(T, size(w)), miodesc(T, size(out))
     cdesc = AMDGPU.MIOpen.ConvolutionDescriptor(2; padding = pad, stride, dilation, groups)
-    adopt!(d)
     wsize = Int(AMDGPU.MIOpen.get_workspace_size(AMDGPU.MIOpen.miopenConvFwdAlgorithm_t;
         handle = AMDGPU.MIOpen.lib_state().handle, a_desc = xd, b_desc = wd,
         conv_desc = cdesc, c_desc = yd))
@@ -701,16 +715,31 @@ function Mantle.librarygemm(d::ROCmDevice, out, A, B, bias, epilogue)
     size(A, 2) == size(B, 1) || return nothing
     size(out) == (size(A, 1), size(B, 2)) || return nothing
     ndims(bias) == 1 && length(bias) == size(out, 1) || return nothing
-    return HipBLASLtBias(d.blaslt)
+    return HipBLASLtBias(d.blaslt, d.stream)
 end
 
 """A recording walk deferred until HIP.capture owns its entire lifetime.
 Each closure delegates an unchanged core walk to Immediate, in emission order.
-No device work or host stores occur while the descriptors are collected."""
+No device work or host stores occur while the descriptors are collected.
+`owners` is the memory the piece's dispatches and calls use (see `ROCmRecording`)."""
 struct ROCmCapture
     walks::Vector{Function}
+    owners::Vector{Managed}
 end
-ROCmCapture() = ROCmCapture(Function[])
+ROCmCapture() = ROCmCapture(Function[], Managed[])
+
+"""
+The AMDGPU.jl memory a value's arrays live in, collected by walking the value as
+`rocconvert` walks a launch's arguments.
+"""
+struct Owners
+    managed::Vector{Managed}
+end
+Adapt.adapt_storage(o::Owners, a::AMDGPU.ROCArray) = (push!(o.managed, a.buf[]); a)
+
+"""What a piece's dispatch or call reads and writes, as its launch passes it."""
+operands(::ROCmDevice, cd::ROCmCompiledDispatch) = cd.args
+operands(d::ROCmDevice, c::Mantle.Call) = Mantle.resolve(d, c.args)
 
 Mantle.emithead!(e::ROCmCapture, pl::Mantle.Plan) =
     (push!(e.walks, () -> Mantle.emithead!(Mantle.Immediate(), pl)); nothing)
@@ -720,6 +749,25 @@ function Mantle.emitpasses!(e::ROCmCapture, pl::Mantle.Plan, range; stores::Bool
     push!(e.walks, () -> Mantle.emitpasses!(Mantle.Immediate(), pl, range; stores))
     return nothing
 end
+
+"""
+A walked run: core's `Immediate` walk inside [`onstream`](@ref). Its launches
+name the device stream themselves; what else it reaches (a call's rocBLAS, a
+transient's host store, a device-sized count read back) uses the task's stream,
+which is the device's here, whichever task runs the plan.
+"""
+struct ROCmRun
+    dev::ROCmDevice
+end
+
+Mantle.emithead!(e::ROCmRun, pl::Mantle.Plan) =
+    onstream(() -> Mantle.emithead!(Mantle.Immediate(), pl), e.dev)
+Mantle.emitloophead!(e::ROCmRun, pl::Mantle.Plan, body::AbstractUnitRange) =
+    onstream(() -> Mantle.emitloophead!(Mantle.Immediate(), pl, body), e.dev)
+Mantle.emitpasses!(e::ROCmRun, pl::Mantle.Plan, range; stores::Bool=true) =
+    onstream(() -> Mantle.emitpasses!(Mantle.Immediate(), pl, range; stores), e.dev)
+Mantle.emitupdate!(e::ROCmRun, pl::Mantle.Plan, pp::Mantle.PassPlan) =
+    onstream(() -> Mantle.emitupdate!(Mantle.Immediate(), pl, pp), e.dev)
 
 """Keep walk errors visible even if a capture implementation returns in finally.
 AMDGPU 2.13's HIP.capture does so after closing the stream and owning the graph.
@@ -762,14 +810,16 @@ function Mantle.openrecording(d::ROCmDevice, pl::Mantle.Plan, passes::AbstractUn
         "count is read on the host. A capture is invalidated by a host read, so " *
         "there is no graph to record — give the range a `max`, or run the plan " *
         "without recording it."))
-    adopt!(d)
     # Run every call of this piece once before capture: rocBLAS creates its
     # handle lazily, and creating it on a capturing stream segfaults in
     # libamdhip64 instead of invalidating the capture. The writes land in
     # plan-owned bytes the replay rewrites; a gated pass's call runs too, and
-    # its gate is still evaluated per run inside the graph.
-    for pp in piece, cd in pp.dispatches
-        cd isa Mantle.Call && cd()
+    # its gate is still evaluated per run inside the graph. On the device stream,
+    # which the drain below waits for.
+    onstream(d) do
+        for pp in piece, cd in pp.dispatches
+            cd isa Mantle.Call && cd()
+        end
     end
     # Take AMDGPU stream ownership of every argument before capture: an array
     # last used on another stream (constant folding across short plans) would
@@ -781,10 +831,14 @@ function Mantle.openrecording(d::ROCmDevice, pl::Mantle.Plan, passes::AbstractUn
         # ownership, so pass the launch stream.
         map(arg -> AMDGPU.rocconvert(arg, d.stream), cd.args)
     end
+    owners = Owners(Managed[])
+    for pp in piece, cd in pp.dispatches
+        Adapt.adapt(owners, operands(d, cd))
+    end
     # Drain the stream, warm-up included: work in flight would otherwise become
     # a dependency the graph waits for once and never again.
     Mantle.waitidle(d)
-    return ROCmCapture()
+    return ROCmCapture(Function[], unique!(owners.managed))
 end
 
 """
@@ -795,10 +849,12 @@ holds allocation or free nodes.
 """
 function Mantle.closerecording!(e::ROCmCapture, pl::Mantle.Plan{ROCmDevice})
     d = pl.graph.dev
-    adopt!(d)
     checkresolved(d, pl)
-    graph = capture_checked() do
-        foreach(walk -> walk(), e.walks)
+    # `HIP.capture` captures the task's stream, and the walk's calls submit to it.
+    graph = onstream(d) do
+        capture_checked() do
+            foreach(walk -> walk(), e.walks)
+        end
     end
     graph === nothing && throw(ErrorException(
         "record!: the capture was invalidated, so there is no graph. Something " *
@@ -812,7 +868,7 @@ function Mantle.closerecording!(e::ROCmCapture, pl::Mantle.Plan{ROCmDevice})
         "or freed on this device's stream while it was capturing. A graph that " *
         "frees memory it did not allocate segfaults in `hipGraphLaunch`, so the " *
         "recording is refused."))
-    recording = ROCmRecording(AMDGPU.HIP.instantiate(graph), graph)
+    recording = ROCmRecording(AMDGPU.HIP.instantiate(graph), graph, e.owners)
     empty!(e.walks)
     return recording
 end
@@ -834,14 +890,19 @@ function memorynodes(graph::AMDGPU.HIP.HIPGraph)
 end
 
 """
-A plan's recording: the executable graph, and the graph it came from, kept
-reachable so its `hipGraphDestroy` finalizer cannot run while the exec lives.
+A plan's recording: the executable graph, the graph it came from, kept reachable
+so its `hipGraphDestroy` finalizer cannot run while the exec lives, and the
+memory its nodes use. A graph launch takes no ownership of that memory the way a
+kernel launch does, so `submitpiece!` takes it for the device stream: that waits
+for another stream that used it last (an array's `fill!` on the caller's task),
+and makes such a stream wait for the replay before it uses it next.
 Concrete, so core's `submitplan!` narrows `Plan.recording` to it statically; a
 parametric one left every run building a boxed one-piece batch.
 """
 struct ROCmRecording
     exec::AMDGPU.HIP.HIPGraphExec
     graph::AMDGPU.HIP.HIPGraph
+    owners::Vector{Managed}
 end
 
 """
@@ -859,7 +920,7 @@ Mantle.release!(::ROCmRecording) = nothing
 An ordinary walk owns no open capture. Recording captures are enclosed by
 HIP.capture, which ends them before returning or throwing.
 """
-Mantle.abandonrun!(::ROCmDevice, ::Mantle.Immediate) = nothing
+Mantle.abandonrun!(::ROCmDevice, ::ROCmRun) = nothing
 
 """
     checkresolved(dev, plan)
@@ -876,11 +937,11 @@ function checkresolved(d::ROCmDevice, pl::Mantle.Plan)
         for (a, r) in zip(disp.args, disp.raw)
             a isa AMDGPU.ROCArray || continue
             now = Mantle.resolve(d, r)
-            now isa AMDGPU.ROCArray && pointer(now) == pointer(a) && continue
+            now isa AMDGPU.ROCArray && address(now) == address(a) && continue
             throw(ArgumentError(
                 "record!: a resource this plan was compiled against has moved — " *
-                "its storage is at $(pointer(now)) where the plan holds " *
-                "$(pointer(a)). A compiled dispatch on this backend keeps the " *
+                "its storage is at $(address(now)) where the plan holds " *
+                "$(address(a)). A compiled dispatch on this backend keeps the " *
                 "array rather than a pointer into argument memory, so there is " *
                 "nothing to patch and re-recording would capture the old " *
                 "address. Build the plan again."))
@@ -890,22 +951,19 @@ function checkresolved(d::ROCmDevice, pl::Mantle.Plan)
 end
 
 """
-    openrun(dev, plan) -> Immediate
+    openrun(dev, plan) -> ROCmRun
 
-Adopt the device stream for this run: every launch reads `AMDGPU.stream()`, and
-`waitidle` and the capture use the device stream.
+A walked run: a profiled plan, or the host stores in front of a recording.
 """
-Mantle.openrun(d::ROCmDevice, pl::Mantle.Plan) = (adopt!(d); Mantle.Immediate())
+Mantle.openrun(d::ROCmDevice, ::Mantle.Plan) = ROCmRun(d)
 
 """
     closerun!(dev, plan, emitter)
 
-Submit the plan's recording, if any. Two methods, because one with a `Union`
-third argument is ambiguous with core's `closerun!(dev, pl, ::Immediate)`. Core
-passes `nothing` when the run emitted nothing ahead of its recording.
+Submit the plan's recording, if any. Core passes `nothing` when the run emitted
+nothing ahead of its recording.
 """
-Mantle.closerun!(d::ROCmDevice, pl::Mantle.Plan, ::Mantle.Immediate) = submitrun!(d, pl)
-Mantle.closerun!(d::ROCmDevice, pl::Mantle.Plan, ::Nothing) = submitrun!(d, pl)
+Mantle.closerun!(d::ROCmDevice, pl::Mantle.Plan, ::Union{ROCmRun,Nothing}) = submitrun!(d, pl)
 
 function submitrun!(d::ROCmDevice, pl::Mantle.Plan)
     # Through core's `submitplan!`, which iterates a partitioned `RecordingParts`.
@@ -917,12 +975,15 @@ end
 """
     submitpiece!(dev, recording, emitter)
 
-Launch one captured graph on the device stream. The emitter is always empty
-here, since `openrun` returns `Immediate`. A partitioned recording is several of
-these in order on the same in-order stream.
+Launch one captured graph on the device stream, after taking the memory it uses
+for that stream (see `ROCmRecording`). Core passes no emitter: a run's walk ends
+before its recording is submitted. A partitioned recording is several of these
+in order on the same in-order stream.
 """
 function Mantle.submitpiece!(d::ROCmDevice, rec::ROCmRecording, _)
-    adopt!(d)
+    for m in rec.owners
+        AMDGPU.take_ownership_fast!(m, d.stream)
+    end
     AMDGPU.HIP.launch(rec.exec, d.stream)
     return nothing
 end
@@ -995,31 +1056,46 @@ end
 #
 # A `ROCmDevice` is a KernelInterface backend, as every `Device` is. AMDGPU.jl
 # implements the vocabulary for its `ROCBackend`, which works on the task's
-# current stream; the device answers each verb as that backend after making its
-# own stream current (`adopt!`), so a launch, an allocation or a copy goes to the
-# device's stream from any task.
+# current stream. The device answers each verb as that backend on its own stream:
+# its kernels launch on `d.stream`, its events are recorded and waited for there,
+# and allocation and copies run inside `onstream`. A kernel of AMDGPU.jl's
+# backend, compiled on one task and launched from another (each `bt_julia_eval`
+# is a new task), went to the launching task's stream, and `KI.synchronize`
+# returned before it finished.
 
 const ROC = AMDGPU.ROCBackend()
 
-KI.allocate(d::ROCmDevice, ::Type{T}, dims::Tuple) where {T} = (adopt!(d); KI.allocate(ROC, T, dims))
+KI.allocate(d::ROCmDevice, ::Type{T}, dims::Tuple) where {T} =
+    onstream(() -> KI.allocate(ROC, T, dims), d)
 KI.synchronize(d::ROCmDevice) = Mantle.waitidle(d)
-KI.copyto!(d::ROCmDevice, dest, src) = (adopt!(d); KI.copyto!(ROC, dest, src))
+KI.copyto!(d::ROCmDevice, dest, src) = onstream(() -> KI.copyto!(ROC, dest, src), d)
 KI.versioninfo(io::IO, ::ROCmDevice) = KI.versioninfo(io, ROC)
 KI.supports_shuffle(::ROCmDevice, ::Type{T}) where {T} = KI.supports_shuffle(ROC, T)
 KI.argconvert(::ROCmDevice, x) = KI.argconvert(ROC, x)
-KI.kernel_function(d::ROCmDevice, f::F, tt::TT = Tuple{}; kwargs...) where {F,TT} =
-    (adopt!(d); KI.kernel_function(ROC, f, tt; kwargs...))
-KI.record_event(d::ROCmDevice) = (adopt!(d); KI.record_event(ROC))
-KI.wait_event(d::ROCmDevice, ev::AMDGPU.HIP.HIPEvent) = (adopt!(d); KI.wait_event(ROC, ev))
+KI.record_event(d::ROCmDevice) = AMDGPU.HIP.HIPEvent(d.stream)
+KI.wait_event(d::ROCmDevice, ev::AMDGPU.HIP.HIPEvent) =
+    (AMDGPU.HIP.hipStreamWaitEvent(d.stream, ev, 0); nothing)
 for f in (:functional, :supports_float64, :supports_atomics, :supports_unified,
-          :supports_subgroups)
+          :supports_subgroups, :max_work_group_size, :max_work_group_dims, :max_num_groups,
+          :sub_group_size, :multiprocessor_count)
     @eval KI.$f(::ROCmDevice) = KI.$f(ROC)
 end
-# Device queries read the current device, which `adopt!` makes this one.
-for f in (:max_work_group_size, :max_work_group_dims, :max_num_groups, :sub_group_size,
-          :multiprocessor_count)
-    @eval KI.$f(d::ROCmDevice) = (adopt!(d); KI.$f(ROC))
+
+# AMDGPU.jl's kernel for `f`, as a kernel of the device.
+KI.kernel_function(d::ROCmDevice, f::F, tt::TT = Tuple{}; kwargs...) where {F,TT} =
+    KI.Kernel(d, KI.kernel_function(ROC, f, tt; kwargs...).kern)
+
+function KI.launch(k::KI.Kernel{ROCmDevice}, groups::Dims{3}, items::Dims{3}, args::Tuple;
+                   kwargs...)
+    haskey(kwargs, :stream) && throw(ArgumentError(
+        "a kernel of a Mantle ROCm device launches on that device's stream, so it " *
+        "takes no `stream`; launch AMDGPU.jl's kernel to choose one"))
+    d = k.backend
+    KI.launch(KI.Kernel(ROC, k.kern), groups, items, args; stream = d.stream, kwargs...)
 end
+KI.max_work_group_size(k::KI.Kernel{ROCmDevice}) = KI.max_work_group_size(KI.Kernel(ROC, k.kern))
+KI.launch_configuration(k::KI.Kernel{ROCmDevice}; kwargs...) =
+    KI.launch_configuration(KI.Kernel(ROC, k.kern); kwargs...)
 
 # AMDGPU.jl's KernelAbstractions extension tells the compiler a static workgroup
 # size; the same kernel built on the device asks it the same way.
@@ -1027,7 +1103,7 @@ KA.compiler_options(obj::KA.Kernel{ROCmDevice,W,N,F}) where {W,N,F} =
     KA.compiler_options(KA.Kernel{AMDGPU.ROCBackend,W,N,F}(ROC, obj.f))
 
 # `Adapt.adapt(dev, x)` uploads to the device.
-Adapt.adapt_storage(d::ROCmDevice, x) = (adopt!(d); Adapt.adapt_storage(ROC, x))
+Adapt.adapt_storage(d::ROCmDevice, x) = onstream(() -> Adapt.adapt_storage(ROC, x), d)
 
 # A library call is a pass declared with the three-argument `dispatch!`, which
 # states the written operand; `mul!` on a `ROCArray` then reaches rocBLAS:

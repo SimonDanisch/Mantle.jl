@@ -73,10 +73,12 @@ function gpu(d)
     ext = Base.get_extension(Mantle,:MantleROCmExt)
     HIP = ext.AMDGPU.HIP
     @testset "ROCm capture cleanup and replay" begin
-        Mantle.adopt!(d)
+        # `HIP.capture` captures the task's stream, so the capture runs inside
+        # `onstream`, as `closerecording!`'s does; so does the `fill!` the raw graph
+        # launch below must follow.
         original = ErrorException("failed recording walk")
         caught = try
-            ext.capture_checked(() -> throw(original))
+            ext.onstream(() -> ext.capture_checked(() -> throw(original)), d)
             nothing
         catch err
             err
@@ -85,11 +87,13 @@ function gpu(d)
         @test !HIP.is_capturing(d.stream)
         output = KI.allocate(d,Float32,(128,))
         kernel = Mantle.kikernel(capture_probe!,d,(output,))
-        graph = ext.capture_checked(() -> kernel(output;ndrange=128,workgroupsize=128))
+        graph = ext.onstream(d) do
+            ext.capture_checked(() -> kernel(output;ndrange=128,workgroupsize=128))
+        end
         @test !HIP.is_capturing(d.stream)
         executable = HIP.instantiate(graph)
         for _ in 1:2
-            fill!(output,-1f0)
+            ext.onstream(() -> fill!(output,-1f0), d)
             HIP.launch(executable,d.stream)
             KI.synchronize(d)
             @test Array(output) == Float32.(1:128)
