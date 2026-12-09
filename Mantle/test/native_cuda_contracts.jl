@@ -1,12 +1,13 @@
 # CPU-only checks. Loading this file does not create a CUDA context, allocate GPU
 # memory, compile a GPU kernel or submit work. Hardware validation is separate.
+module NativeCUDAContractTests
 using Test, Mantle
 import Shaders
 import KernelInterface as KI
 
-function native_cuda_contracts()
+function cpu()
     ext = Base.get_extension(Mantle, :MantleCUDAExt)
-    ext === nothing && error("load CUDACore or CUDA before native_cuda_contracts")
+    ext === nothing && error("load CUDACore or CUDA before the native CUDA contracts")
     @testset "Native CUDA host contracts" begin
         @test Mantle.CUDAAPI <: Mantle.Backend
         @test ext.CUDADevice <: Mantle.Device
@@ -62,4 +63,6 @@ function native_cuda_contracts()
         @test ext.cuda_fragment_scale(frag,0.7f0) == map(x->x*0.7f0,frag)
         @test ext.cuda_fragment_scale(half,Float16(0.7)) == map(x->Float16(x*Float16(0.7)),half)
     end
+end
+
 end

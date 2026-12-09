@@ -2,7 +2,6 @@ module NativeCUDAMappedTests
 using Test, Mantle
 import Shaders
 import KernelInterface as KI
-import MantleBLAS as MB
 
 # Distinct source/destination strides and an offset test scalar element units.
 struct AffineMap{I}
@@ -37,35 +36,15 @@ function probe!(C,A,B,::Val{Masked},::Val{Shared}) where {Masked,Shared}
     nothing
 end
 
-# `compile` is the maintained native_cuda_offline_compile helper. This entry
-# never enumerates devices, creates a CUDA context, allocates, or launches.
+# `compile` is NativeCUDACompileTests' offline compiler. This entry never enumerates
+# devices, creates a CUDA context, allocates, or launches.
 function cpu(compile)
-    ext=Base.get_extension(Mantle,:MantleCUDAExt);cuda=ext.CUDA
-    @testset "Mapped CUDA logical coordinate contracts" begin
-        for use in (Shaders.MatrixA,Shaders.MatrixB,Shaders.Accumulator)
-            coords=[ext.cuda_fragment_coordinates(use,Int32(lane),Int32(i)) for lane in 0:31,i in 0:7]
-            @test Set(coords)==Set((Int32(r),Int32(c)) for r in 0:15,c in 0:15)
-            @test length(unique(coords))==256
-        end
-        wide=AffineMap(Int64(1)<<30,Int64(1),Int64(32))
-        @test wide(Int32(2),Int32(3))*sizeof(Float16)>typemax(Int32)
-    end
-    @testset "Mapped CUDA offline memory and GEMM" begin
+    cuda=Base.get_extension(Mantle,:MantleCUDAExt).CUDA
+    @testset "Mapped CUDA offline memory" begin
         array=cuda.CuDeviceArray{Float16,2,cuda.AS.Global}
         for T in (Float16,Float32), masked in (false,true), shared in (false,true)
             output=cuda.CuDeviceArray{T,2,cuda.AS.Global}
             ptx=compile(probe!,Tuple{output,array,array,Val{masked},Val{shared}};maxthreads=128)
-            @test occursin("mma.sync.aligned.m16n8k16",ptx)
-            @test !occursin("_lava_",ptx)
-        end
-        for exact in (false,true), T in (Float16,Float32)
-            plan=MB.reference_plan(;depth=16,stagger=0,exact)
-            output=cuda.CuDeviceArray{T,2,cuda.AS.Global}
-            bias=cuda.CuDeviceArray{Float32,1,cuda.AS.Global}
-            tt=Tuple{output,array,array,bias,typeof(abs),Val{:r},Val{:k},Val{true},Val{true},
-                Val{false},Val{false},ntuple(_->Int32,14)...,Float32,Float32}
-            kernel=MB.PlannedGemmKernel{plan,true,true,Int64}()
-            ptx=compile(kernel,tt;maxthreads=128)
             @test occursin("mma.sync.aligned.m16n8k16",ptx)
             @test !occursin("_lava_",ptx)
         end

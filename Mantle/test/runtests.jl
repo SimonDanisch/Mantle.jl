@@ -34,6 +34,17 @@ if Base.get_extension(Mantle, :MantleROCmExt) !== nothing
     include(joinpath(@__DIR__, "native_rocm_address_width.jl"))
     NativeROCmAddressWidth.cpu()
 end
+# Native CUDA contracts that need CUDA loaded but no device: the extension's host
+# arithmetic and the PTX of its matrix, mapped-memory and barrier lowerings. Their
+# device half runs in `test_native_cuda_device.jl`.
+if Base.get_extension(Mantle, :MantleCUDAExt) !== nothing
+    include(joinpath(@__DIR__, "native_cuda_contracts.jl"))
+    NativeCUDAContractTests.cpu()
+    include(joinpath(@__DIR__, "native_cuda_compile.jl"))
+    NativeCUDACompileTests.cpu()
+    include(joinpath(@__DIR__, "native_cuda_mapped.jl"))
+    NativeCUDAMappedTests.cpu(NativeCUDACompileTests.native_cuda_offline_compile)
+end
 
 # Relative to this checkout, not to the tree it was first written in: `dev/Mantle`
 # and `dev/minimalloc` are siblings wherever the project is checked out, and an

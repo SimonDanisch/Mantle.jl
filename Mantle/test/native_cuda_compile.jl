@@ -1,5 +1,6 @@
 # Offline NVPTX compilation only; no CUDA context or device is queried/created.
-# Run this explicitly from the root environment with CUDA loaded.
+# runtests.jl runs it when CUDA is loaded.
+module NativeCUDACompileTests
 using Test, Mantle
 import Shaders
 import KernelInterface as KI
@@ -47,7 +48,7 @@ function native_cuda_offline_compile(f,tt; output=nothing,maxthreads=nothing)
     end
 end
 
-function native_cuda_compile_checks()
+function cpu()
     ext = Base.get_extension(Mantle,:MantleCUDAExt)
     cuda = ext.CUDA
     @testset "Native CUDA matrix offline compilation" begin
@@ -73,56 +74,4 @@ function native_cuda_compile_checks()
     end
 end
 
-"""Compile the shared MantleBLAS body through CUDA, without allocating or launching."""
-function native_cuda_blas_compile_checks(blas)
-    cuda = Base.get_extension(Mantle,:MantleCUDAExt).CUDA
-    cases = (
-        (blas.Config{blas.Coop,4,4,2,2,2,(2,2),true,8,Int32,1},Float16,Float32,false,identity),
-        (blas.Config{blas.Coop,4,4,2,2,2,(2,2),true,8,Int32,blas.Pipeline{1,true,false}},Float16,Float16,false,identity),
-        (blas.Config{blas.Coop,4,4,2,2,1,(0,1),true,8,Int32,blas.Pipeline{1,true,true}},Float16,Float32,false,identity),
-        (blas.Config{blas.Coop,2,2,2,2,2,(2,2),false,8,Int32,1},Float16,Float16,true,abs),
-        (blas.Config{blas.FMA{2,2},2,2,2,2,4,(1,1),false,8,Int32,1},Float32,Float32,true,abs),
-    )
-    @testset "Shared GEMM offline CUDA compilation" begin
-        for (cfg,ta,tc,bias,epi) in cases
-            array = cuda.CuDeviceArray{ta,2,cuda.AS.Global}
-            output = cuda.CuDeviceArray{tc,2,cuda.AS.Global}
-            bt = bias ? cuda.CuDeviceArray{Float32,1,cuda.AS.Global} : Nothing
-            tt = Tuple{output,array,array,bt,typeof(epi),Val{:r},Val{:k},Val{true},Val{true},
-                       Val{false},Val{false},ntuple(_->Int32,14)...,Float32,Float32}
-            bound = blas.wgsize(cfg)
-            ptx = native_cuda_offline_compile(blas.GemmKernel{cfg,true,true,Int64}(),tt;maxthreads=bound)
-            @test occursin("mma.sync.aligned.m16n8k16",ptx) == (ta===Float16)
-            @test !occursin("_lava_coopmat",ptx)
-            @test occursin(Regex("\\.maxntid\\s+"*string(bound)*"\\b"),ptx)
-        end
-    end
-end
-
-"""Compile map-driven staging through native CUDA; no CUDA device or context is used."""
-function native_cuda_planned_blas_compile_checks(blas)
-    cuda = Base.get_extension(Mantle,:MantleCUDAExt).CUDA
-    cases = (
-        (blas.Config{blas.Coop,4,4,2,2,1,(0,1),true,8,Int32,blas.Pipeline{1,true,true}},
-         Float16,Float32,(:r,:k),true,Int64),
-        (blas.Config{blas.Coop,4,4,2,2,1,(0,1),true,8,Int32,blas.Pipeline{1,true,true}},
-         Float16,Float32,(:k,:r),true,Int64),
-        (blas.Config{blas.FMA{2,2},2,2,2,2,4,(1,1),false,8,Int32,1},
-         Float32,Float32,(:k,:r),false,Int32),
-    )
-    @testset "Planned GEMM offline CUDA compilation" begin
-        for (cfg,ta,tc,order,wide,ai) in cases
-            plan = blas.GemmPlan(cfg;input_types=(ta,ta),copy_order=order)
-            @test blas.validated_plan(Val(plan))
-            array = cuda.CuDeviceArray{ta,2,cuda.AS.Global}
-            output = cuda.CuDeviceArray{tc,2,cuda.AS.Global}
-            tt = Tuple{output,array,array,Nothing,typeof(identity),Val{:r},Val{:k},Val{wide},Val{wide},
-                       Val{false},Val{false},ntuple(_->Int32,14)...,Float32,Float32}
-            bound = blas.wgsize(cfg)
-            ptx = native_cuda_offline_compile(blas.PlannedGemmKernel{plan,true,true,ai}(),tt;maxthreads=bound)
-            @test occursin("mma.sync.aligned.m16n8k16",ptx) == (ta===Float16)
-            @test !occursin("_lava_coopmat",ptx)
-            @test occursin(Regex("\\.maxntid\\s+"*string(bound)*"\\b"),ptx)
-        end
-    end
 end

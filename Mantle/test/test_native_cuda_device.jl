@@ -1,5 +1,6 @@
 # The device half of the native CUDA backend's contracts, on a CUDA device only. Its
-# CPU half, which creates no context, is `native_cuda_contracts.jl`.
+# CPU half, which creates no context, is `native_cuda_contracts.jl`, `native_cuda_compile.jl`
+# and `native_cuda_mapped.jl`, which runtests.jl runs when CUDA is loaded.
 using Test, Mantle
 include(joinpath(@__DIR__, "testbackend.jl"))
 
