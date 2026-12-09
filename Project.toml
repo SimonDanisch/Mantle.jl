@@ -41,8 +41,6 @@ MantleROCmExt = "AMDGPU"
 MantleWebGPUExt = "Bonito"
 
 [sources]
-# GPUArrays 12.3.0 with capability-aware union-array conformance tests.
-GPUArrays = {url = "https://github.com/SimonDanisch/GPUArrays.jl", rev = "7290db5ea73f8e5f60da6f2306eee38a7b4eeb4b"}
 Hikari = {url = "https://github.com/JuliaGraphics/Hikari.jl", rev = "d9ef5fc0ce71166cd667c9940e2c76146db22959"}
 
 [compat]
@@ -55,7 +53,7 @@ BFloat16s = "0.5, 0.6"
 ColorTypes = "0.12"
 FileWatching = "1"
 GLFW = "4"
-GPUArrays = "12.1"
+GPUArrays = "12.3"
 GPUArraysCore = "0.2.1"
 GPUCompiler = "2.22"
 GPUToolbox = "3.3"

@@ -61,8 +61,7 @@ rangefreegroup(k::KI.Kernel{LavaDevice}) = KI.launch_configuration(k).workgroups
 Device-side value for KI's type derivation; holds no resource. `KI.launch`
 receives the original arguments and holds their resources itself.
 """
-KI.argconvert(::LavaDevice, a::LavaArray{T,N}) where {T,N} =
-    LavaDeviceArray{T,N}(Ptr{T}(bda_address(a)), a.dims)
+KI.argconvert(::LavaDevice, a::LavaArray) = kernelarray(a)
 KI.argconvert(::LavaDevice, x) = x
 
 # `tt` is ignored: the signature is compiled from the actual arguments at
