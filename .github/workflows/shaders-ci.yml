@@ -1,0 +1,38 @@
+name: Shaders CI
+
+on:
+  pull_request:
+    paths:
+      - 'Shaders/**'
+      - '.github/workflows/shaders-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'Shaders/**'
+      - '.github/workflows/shaders-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Julia ${{ matrix.julia }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { julia: '1.12', os: ubuntu-24.04 }
+          - { julia: '1.13', os: ubuntu-24.04 }
+          - { julia: '1.14', os: ubuntu-24.04 }
+          - { julia: '1.13', os: macos-26 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.julia == '1.14' && '~1.14.0-0' || matrix.julia }}
+      - uses: julia-actions/cache@v2
+      - name: Run Shaders host tests
+        run: julia --project=Shaders --color=yes -e 'using Pkg; Pkg.test()'

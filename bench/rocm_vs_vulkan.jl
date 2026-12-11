@@ -1,6 +1,6 @@
 # The same Mantle graph on two backends: Lava/Vulkan and AMDGPU/ROCm.
 #
-#     julia --project=. bench/rocm_vs_vulkan.jl
+#     julia --project=Mantle bench/rocm_vs_vulkan.jl
 #
 # One device, two drivers, so what differs is the runtime and not the hardware:
 # a Radeon 8060S (gfx1151, Strix Halo, 20 WGPs, 32 MB Infinity Cache, 112 GiB
@@ -102,7 +102,7 @@ const RB = AMDGPU.rocBLAS
 # The backend under test. An extension once Mantle declares the weak dependency;
 # until then this is how it is loaded.
 isdefined(Main, :MantleROCmExt) ||
-    include(joinpath(@__DIR__, "..", "ext", "MantleROCmExt.jl"))
+    include(joinpath(@__DIR__, "..", "Mantle", "ext", "MantleROCmExt.jl"))
 const RE = Main.MantleROCmExt
 RE.__init__()
 

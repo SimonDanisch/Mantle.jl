@@ -16,7 +16,7 @@ using Pkg
 Pkg.activate("tools/similarity")
 Pkg.instantiate()
 include("tools/similarity/extract.jl")
-data = extract_chunks(pwd()) # repository root
+data = extract_chunks(joinpath(pwd(), "Mantle"))
 mkpath("tools/similarity/.cache")
 open(io -> TOML.print(io, data), "tools/similarity/.cache/chunks.toml", "w")
 ```
@@ -92,7 +92,7 @@ mistaken for a comment. These are source lines, not statement counts.
 
 ```julia
 include("tools/similarity/inventory.jl")
-write_inventory(pwd(), "tools/similarity/.cache/inventory.toml")
+write_inventory(joinpath(pwd(), "Mantle"), "tools/similarity/.cache/inventory.toml")
 ```
 
 Use the same metric at both revisions. Moving documentation, reformatting code,

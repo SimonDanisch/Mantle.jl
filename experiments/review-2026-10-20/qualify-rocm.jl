@@ -16,7 +16,7 @@ println((backend=typeof(MANTLE_TEST_BACKEND),device=AMDGPU.device()))
         @testset "$file" begin
             m = Module(gensym(:ROCmQualification))
             Core.eval(m,:(include(path)=Base.include(@__MODULE__,path)))
-            Base.include(m,joinpath(@__DIR__,"../../test",file))
+            Base.include(m,joinpath(@__DIR__,"../../Mantle/test",file))
         end
     end
 end
