@@ -187,7 +187,7 @@ function run()
                 end
                 for file in ("native.jl","../feasibility-2026-10-21/recorded-slots.jl",
                     "../../../Lava/src/compiler/spirv/emit.jl","../../../Lava/src/compiler/spirv/module.jl","../../../Lava/src/compiler/spirv/types.jl",
-                    "../../src/vulkan/runtime/device.jl",
+                    "../../Mantle/src/vulkan/runtime/device.jl",
                     "../../../Lava/src/compiler/target.jl","../../../Lava/src/device/atomics.jl")
                     println("SHA256 ",bytes2hex(sha256(read(joinpath(@__DIR__,file))))," ",file)
                 end

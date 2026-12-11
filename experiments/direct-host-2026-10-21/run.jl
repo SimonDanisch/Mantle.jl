@@ -35,8 +35,8 @@ function run()
                     @test isempty(P.ERRORS)
                 end
                 for file in ("probe.jl","diagnostics.jl","run.jl",
-                    "../../src/vulkan/runtime/external.jl","../../src/runtime/api.jl",
-                    "../../src/vulkan/runtime/memory.jl","../../../Vulkan/generated/linux.jl",
+                    "../../Mantle/src/vulkan/runtime/external.jl","../../Mantle/src/runtime/api.jl",
+                    "../../Mantle/src/vulkan/runtime/memory.jl","../../../Vulkan/generated/linux.jl",
                     "../../../Vulkan/generator/src/wrap/initialization.jl")
                     println("SHA256 ",bytes2hex(sha256(read(joinpath(@__DIR__,file))))," ",file)
                 end

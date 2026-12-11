@@ -2,7 +2,7 @@
 module SplitWorkspaceProbe
 using Mantle, GPUArrays, Test, Statistics
 using Mantle: LavaBackend, LavaArray, vk_context
-include(joinpath(@__DIR__,"../../test/split_workspace_helpers.jl"))
+include(joinpath(@__DIR__,"../../Mantle/test/split_workspace_helpers.jl"))
 
 mutable struct LegacyScratch
     gemm_split_scratch::Any

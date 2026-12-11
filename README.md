@@ -42,7 +42,9 @@ A GPU-accelerated video editor built with Makie. Edit footage and keyframe live 
 
 ## Try it
 
-Mantle is in active development and requires Julia 1.12 or later. Clone the repository, start Julia with `julia --project` from the checkout, and run `using Pkg; Pkg.instantiate()`.
+This repository contains the [Mantle](Mantle/) and [Shaders](Shaders/) packages.
+
+Mantle is in active development and requires Julia 1.12 or later. Clone the repository, start Julia with `julia --project=Mantle` from the checkout, and run `using Pkg; Pkg.instantiate()`.
 
 This graph runs two Julia kernels and keeps the intermediate buffer on the device.
 

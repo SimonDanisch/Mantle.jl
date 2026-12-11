@@ -52,7 +52,7 @@ end
 # and `dev/minimalloc` are siblings wherever the project is checked out, and an
 # absolute path here silently reads another tree's benchmarks — or fails on a
 # machine that has only one of them.
-global BENCH = normpath(joinpath(@__DIR__, "..", "..", "minimalloc", "benchmarks"))
+global BENCH = normpath(joinpath(@__DIR__, "..", "..", "..", "minimalloc", "benchmarks"))
 
 # The corpus is an EXTERNAL checkout, and unguarded its absence takes the whole
 # suite down: the four testsets below err, the enclosing `@testset "Mantle"`
@@ -63,7 +63,7 @@ global BENCH = normpath(joinpath(@__DIR__, "..", "..", "minimalloc", "benchmarks
 #
 # Guarded rather than deleted: with the corpus present these are the only thing
 # pinning how GOOD the packing is, as opposed to merely legal. Clone it beside this checkout to get them back:
-#     git clone https://github.com/google/minimalloc ../../minimalloc
+#     git clone https://github.com/google/minimalloc ../../../minimalloc
 global HAVE_BENCH = isdir(BENCH)
 HAVE_BENCH || @warn """
     minimalloc benchmarks not found at $BENCH — the packing-QUALITY ratchet is \
@@ -269,7 +269,7 @@ include(joinpath(@__DIR__, "test_lowering.jl"))
 # Whether a ray query through an accel is a call already; no device needed.
 
 # The isubd example's pass A (adaptive refinement) against a CPU reference written
-# independently of it (`examples/isubd/reference.jl`, vendored from
+# independently of it (`test/fixtures/isubd/reference.jl`, vendored from
 # koehlerson/mantle_mwe), key sets compared as EXACT integers. Unguarded and not
 # under `vulkan/`: it asks `Mantle.defaultbackend()`, so it runs everywhere.
 include(joinpath(@__DIR__, "test_isubd_mesh.jl"))

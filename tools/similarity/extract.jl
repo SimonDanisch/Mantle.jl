@@ -55,7 +55,7 @@ function extract_chunks(root)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    root = length(ARGS) >= 1 ? abspath(ARGS[1]) : normpath(joinpath(@__DIR__, "../.."))
+    root = length(ARGS) >= 1 ? abspath(ARGS[1]) : normpath(joinpath(@__DIR__, "..", "..", "Mantle"))
     out = length(ARGS) >= 2 ? ARGS[2] : joinpath(@__DIR__, ".cache/chunks.toml")
     mkpath(dirname(out))
     data = extract_chunks(root)

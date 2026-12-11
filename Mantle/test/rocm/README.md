@@ -20,7 +20,7 @@ include("test/rocm/test_rocm.jl")
 ```
 
 defaultbackend() still chooses the platform's preferred API. Select the ROCm
-device explicitly for qualification. The [qualification script](../../experiments/review-2026-10-20/qualify-rocm.jl)
+device explicitly for qualification. The [qualification script](../../../experiments/review-2026-10-20/qualify-rocm.jl)
 asserts its backend and runs the backend, array and recording checks together.
 The earlier 1,329 “ROCm” GEMM count accidentally exercised Vulkan and is withdrawn.
 Qualified 2026-10-22 on Linux, Julia 1.12.7, RX 7900 XTX/gfx1100: 2,019 assertions
