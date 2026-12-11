@@ -52,12 +52,12 @@ that scope; a settled choice does not close its phase's implementation gates.
 
 | id | item | baseline at 5c2d4c6 | status | evidence |
 |---|---|---|---|---|
-| P0.A1 | `docs/recording-plan.md`: the target state only | written | doing | fixed choices and native qualification gates in plan/execution-contracts.md; review committed in 45021c6; subsequent consolidation-order changes remain in progress |
-| P0.A2 | `docs/internals.jl`, `docs/examples.jl`, `docs/resizing-and-raytracing.jl` consistent with the plan | written | doing | |
-| P0.A3 | `docs/api.md`: every type and verb with its contract, ownership, invariants, corner cases, driver entry points, allowlists, vocabulary fates | written | doing | |
-| P0.A4 | `docs/refactor-ledger.md` (this file) | written | doing | document consistency pass committed in 45021c6; replacement gates and implementation consolidation remain open |
-| P0.D1 | delete `docs/design.md`, `docs/submission-refactor.md`, `docs/backend-independence.md`, `docs/mantle-owns-it.md`, `docs/dispatch-api.md`; repoint the 9 references in `src/` and `test/` to the plan; move the two contents that only they hold (`vulkan/runtime/command.jl:404`'s measurement, `test/runtests.jl:73`'s clone note) into a comment or the plan (not in the plan: confirm) | 5 files tracked | done | a81bf41; deleted; their references in src/ and test/ point to recording-plan.md and api.md |
-| P0.D2 | remove the review material (`docs/recording-plan-review.md`, `experiments/plan-review/`) | - | done | a81bf41 historical removal; execution-contracts.md is now a normative companion, new review evidence lives under experiments/review-2026-10-20 |
+| P0.A1 | `docs/src/recording-plan.md`: the target state only | written | doing | fixed choices and native qualification gates in plan/execution-contracts.md; review committed in 45021c6; subsequent consolidation-order changes remain in progress |
+| P0.A2 | `docs/src/internals.jl`, `docs/src/examples.jl`, `docs/src/resizing-and-raytracing.jl` consistent with the plan | written | doing | |
+| P0.A3 | `docs/src/api.md`: every type and verb with its contract, ownership, invariants, corner cases, driver entry points, allowlists, vocabulary fates | written | doing | |
+| P0.A4 | `docs/src/refactor-ledger.md` (this file) | written | doing | document consistency pass committed in 45021c6; replacement gates and implementation consolidation remain open |
+| P0.D1 | delete `docs/src/design.md`, `docs/src/submission-refactor.md`, `docs/src/backend-independence.md`, `docs/src/mantle-owns-it.md`, `docs/src/dispatch-api.md`; repoint the 9 references in `src/` and `test/` to the plan; move the two contents that only they hold (`vulkan/runtime/command.jl:404`'s measurement, `test/runtests.jl:73`'s clone note) into a comment or the plan (not in the plan: confirm) | 5 files tracked | done | a81bf41; deleted; their references in src/ and test/ point to recording-plan.md and api.md |
+| P0.D2 | remove the review material (`docs/src/recording-plan-review.md`, `experiments/plan-review/`) | - | done | a81bf41 historical removal; execution-contracts.md is now a normative companion, new review evidence lives under experiments/review-2026-10-20 |
 | P0.A5 | the docs committed | - | done | 034ae50 (the plan, api.md, internals, the suite) |
 
 ### Comments

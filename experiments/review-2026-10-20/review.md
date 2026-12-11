@@ -72,7 +72,7 @@ free (F52).
 ## Remaining implementation and qualification gates
 
 The follow-up has fixed the missing contracts in
-[execution-contracts.md](../../docs/execution-contracts.md). It supplies the
+[execution-contracts.md](../../docs/src/execution-contracts.md). It supplies the
 linearization/lifetime argument, native factories and capability schema,
 prepare/claim/accept failure boundary, foreign/video/external-memory ownership,
 and presentation retirement. It retains weak backreferences and the ordered
@@ -158,7 +158,7 @@ runtime facts.
 ## Follow-up: execution contracts and consumer evidence
 
 The direct follow-up specifies the remaining execution boundaries in
-[execution-contracts.md](../../docs/execution-contracts.md) and traces real
+[execution-contracts.md](../../docs/src/execution-contracts.md) and traces real
 consumer integration paths in [consumer-coverage.md](consumer-coverage.md).
 Earlier items described as unresolved above must now be read as native
 implementation/qualification obligations where these contracts fix the choice.

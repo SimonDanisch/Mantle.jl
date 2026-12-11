@@ -4,9 +4,9 @@
 
 Run compute, real-time graphics, and ray tracing in the same GPU graph. Write your kernels and shaders in Julia, then run the same application code across AMD, NVIDIA, Intel, and Apple GPUs.
 
-[Documentation](docs/index.md) · [API guide](docs/api-guide.md) · [Examples](examples/) · [WebGPU preview](#webgpu-preview) · [Compute! Paris talk](https://pretalx.com/compute-paris-2026/talk/E9QM8U/)
+[Documentation](docs/src/index.md) · [API guide](docs/src/api-guide.md) · [Examples](examples/) · [WebGPU preview](#webgpu-preview) · [Compute! Paris talk](https://pretalx.com/compute-paris-2026/talk/E9QM8U/)
 
-[![Six RayMakie renders show light bending around a black hole and revealing the far side of its accretion disk](docs/assets/showcase/raymakie-black-hole.png)](https://makie.org/website/blogposts/raytracing/)
+[![Six RayMakie renders show light bending around a black hole and revealing the far side of its accretion disk](docs/src/assets/showcase/raymakie-black-hole.png)](https://makie.org/website/blogposts/raytracing/)
 
 A custom medium written in Julia bends light around a black hole. Julia compiles that physics directly into the GPU path tracer alongside built-in materials. The same extension mechanism lets you define your own materials, media, and integrators. [RayMakie](https://makie.org/website/blogposts/raytracing/) · [Black hole demo source](https://github.com/SimonDanisch/RayDemo/blob/main/BlackHole/black_hole.jl)
 
@@ -28,9 +28,9 @@ The companion previews bring path-traced viewports to the browser and run select
 
 GPU algorithms and model runners for Julia, including image filtering, meshing, speech, text, and 3D reconstruction. At Compute! Paris, the same one-click SAM 2 workload ran on five GPUs from AMD, NVIDIA, and Apple. [MantleToolbox](https://github.com/SimonDanisch/MantleToolbox.jl)
 
-![SAM 2 selects a fox from a single click and produces a cutout](docs/assets/showcase/mantle-toolbox-sam2.jpg)
+![SAM 2 selects a fox from a single click and produces a cutout](docs/src/assets/showcase/mantle-toolbox-sam2.jpg)
 
-![A generated apple image followed by three RayMakie views of the mesh reconstructed with Hunyuan3D](docs/assets/showcase/mantle-toolbox-hunyuan3d.jpg)
+![A generated apple image followed by three RayMakie views of the mesh reconstructed with Hunyuan3D](docs/src/assets/showcase/mantle-toolbox-hunyuan3d.jpg)
 
 *One-click segmentation with SAM 2, and an image reconstructed with Hunyuan3D and rendered with RayMakie.*
 
@@ -38,7 +38,7 @@ GPU algorithms and model runners for Julia, including image filtering, meshing, 
 
 A GPU-accelerated video editor built with Makie. Edit footage and keyframe live [Makie](https://makie.org/website/) scenes on the same timeline. Mantle is used for workloads such as motion analysis and video matting. [VideoEditor.jl](https://github.com/SimonDanisch/VideoEditor.jl)
 
-![VideoEditor shows a 3D scene, editable object parameters, and keyframes on the timeline](docs/assets/showcase/videoeditor-scene.png)
+![VideoEditor shows a 3D scene, editable object parameters, and keyframes on the timeline](docs/src/assets/showcase/videoeditor-scene.png)
 
 ## Try it
 
