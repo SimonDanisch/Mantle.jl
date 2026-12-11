@@ -696,19 +696,20 @@ upload_typed!(dst::VkManagedBuffer, data::AbstractArray; offset::Int=0) =
 
 function upload_typed!(dst::VkManagedBuffer, data::AbstractArray{T},
                        first::Integer, n::Integer; offset::Int=0) where {T}
-    isbitstype(T) || throw(ArgumentError("upload_typed! requires an isbits element type, got $T"))
+    devicestorable(T) || throw(ArgumentError("upload_typed! requires an isbits element type, got $T"))
     n == 0 && return nothing
     first = copybounds(data,first,n)
     n = Int(n)
     data isa Array || dense_host_storage(data) ||
         return upload_typed!(dst,collect(data),first,n;offset)
-    GC.@preserve data copy_buffer!(:upload,dst,Ptr{UInt8}(pointer(data,first)),n*sizeof(T);offset)
+    # The elements' bytes; an isbits union's selectors are the caller's (`copyhost!`).
+    GC.@preserve data copy_buffer!(:upload,dst,Ptr{UInt8}(pointer(data,first)),n*Base.aligned_sizeof(T);offset)
 end
 
 """Fill `data`, which must be contiguous, from `src` at byte `offset`."""
 function download_typed!(data::AbstractVector{T}, src::VkManagedBuffer; offset::Int=0) where T
     GC.@preserve data copy_buffer!(:download, src, Ptr{UInt8}(pointer(data)),
-                                    length(data) * sizeof(T); offset)
+                                    length(data) * Base.aligned_sizeof(T); offset)
 end
 
 """

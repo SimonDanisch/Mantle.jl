@@ -5,13 +5,13 @@ import GPUArrays
 import Adapt
 
 """
-    adapt_storage(::LavaAdaptor, a::LavaArray) -> LavaDeviceArray
+    adapt_storage(::LavaAdaptor, a::LavaArray) -> kernelarray(a)
 
 The `(address, dims)` value of `a`. It retains nothing: callers `holdleaves!`
 the original arguments before adapting.
 """
 function Adapt.adapt_storage(::LavaAdaptor, a::LavaArray{T,N}) where {T,N}
-    return LavaDeviceArray{T,N}(Ptr{T}(bda_address(a)), a.dims)
+    return kernelarray(a)
 end
 Adapt.adapt_storage(::LavaAdaptor, x) = x  # Scalars pass through
 
@@ -262,6 +262,15 @@ function copyhost!(dest::LavaArray{T}, doffs::Integer,
                    src::AbstractArray{T}, soffs::Integer, n::Integer) where {T}
     n == 0 && return dest
     doffs,soffs,n = copybounds(dest,doffs,src,soffs,n)
+    if Base.isbitsunion(T)
+        # Elements and selectors, as `Array` holds them.
+        host = src isa Array ? src : collect(src)
+        GC.@preserve dest host begin
+            upload_typed!(dest.buf[],host,soffs,n;offset=dest.offset+(doffs-1)*Base.aligned_sizeof(T))
+            copy_buffer!(:upload,dest.buf[],selectorpointer(host,soffs),n;offset=dest.selectors+doffs-1)
+        end
+        return dest
+    end
     GC.@preserve dest upload_typed!(dest.buf[],src,soffs,n;offset=dest.offset+(doffs-1)*sizeof(T))
     return dest
 end
@@ -273,8 +282,11 @@ function Base.copyto!(dest::Array{T}, doffs::Integer,
     # Recorded on the channel that last named `src.buf[]`, so the host waits on
     # one timeline.
     GC.@preserve dest src copy_buffer!(:download, src.buf[],
-                                   Ptr{UInt8}(pointer(dest, doffs)), n * sizeof(T);
-                                   offset = src.offset + (Int(soffs) - 1) * sizeof(T))
+                                   Ptr{UInt8}(pointer(dest, doffs)), n * Base.aligned_sizeof(T);
+                                   offset = src.offset + (Int(soffs) - 1) * Base.aligned_sizeof(T))
+    Base.isbitsunion(T) &&
+        GC.@preserve dest src copy_buffer!(:download, src.buf[], selectorpointer(dest, doffs), n;
+                                           offset = src.selectors + Int(soffs) - 1)
     return dest
 end
 
@@ -295,16 +307,21 @@ function Base.copyto!(dest::LavaArray{T}, doffs::Integer,
         copyto!(dest, doffs, staging, 1, n)
         return dest
     end
-    src_offset = pool_offset(src.buf[]) + src.offset + (Int(soffs) - 1) * sizeof(T)
-    dst_offset = pool_offset(dest.buf[]) + dest.offset + (Int(doffs) - 1) * sizeof(T)
-    nbytes = n * sizeof(T)
+    src_offset = pool_offset(src.buf[]) + src.offset + (Int(soffs) - 1) * Base.aligned_sizeof(T)
+    dst_offset = pool_offset(dest.buf[]) + dest.offset + (Int(doffs) - 1) * Base.aligned_sizeof(T)
+    nbytes = n * Base.aligned_sizeof(T)
     bq = (dest.buf[].ctx::LavaDevice).default_bq
     # Hold the arrays, not just their buffers, until the copy completes.
     oneshot!(bq; tag = :copy) do e
         hold!(e, src)
         hold!(e, dest)
-        cmd_copy_buffer!(e, src.buf[], dest.buf[], nbytes;
-                         src_off=src_offset, dst_off=dst_offset)
+        # Elements of a union of singletons have no bytes, only selectors.
+        nbytes > 0 && cmd_copy_buffer!(e, src.buf[], dest.buf[], nbytes;
+                                       src_off=src_offset, dst_off=dst_offset)
+        Base.isbitsunion(T) &&
+            cmd_copy_buffer!(e, src.buf[], dest.buf[], n;
+                             src_off = pool_offset(src.buf[]) + src.selectors + Int(soffs) - 1,
+                             dst_off = pool_offset(dest.buf[]) + dest.selectors + Int(doffs) - 1)
     end
     # Return without a host wait; core orders later resource users.
     return dest
@@ -337,21 +354,31 @@ function Base.resize!(a::LavaArray{T,N}, new_dims::Dims{N}) where {T,N}
 
     buf = a.buf[]
     # In place only for the buffer's sole owner: a derived array (a view or a
-    # reshape) shares its parent's buffer and would grow into the parent.
-    if a.buf.rc.count[] == 1 && new_len * sizeof(T) <= buf.size - a.offset
+    # reshape) shares its parent's buffer and would grow into the parent. The
+    # selectors of isbits-union elements follow the elements, so such an array
+    # only shrinks in place.
+    fits = Base.isbitsunion(T) ? new_len <= old_len : new_len * sizeof(T) <= buf.size - a.offset
+    if a.buf.rc.count[] == 1 && fits
         a.dims = new_dims
         return a
     end
 
     ctx = buf.ctx::LavaDevice
     bq = ctx.default_bq
-    new_buf = pool_alloc(bq, max(new_len * sizeof(T), 16))
+    new_buf = pool_alloc(bq, max(checkedbytes(T, new_dims), 16))
+    new_selectors = selectorsafter(T, 0, new_len)
     if old_len > 0 && new_len > 0
-        copy_len = min(old_len, new_len) * sizeof(T)
+        kept = min(old_len, new_len)
         src_off = pool_offset(buf) + a.offset
         oneshot!(bq; tag = :copy) do e
-            cmd_copy_buffer!(e, buf, new_buf, copy_len;
-                             src_off=src_off, dst_off=pool_offset(new_buf))
+            # Elements of a union of singletons have no bytes, only selectors.
+            kept * Base.aligned_sizeof(T) > 0 &&
+                cmd_copy_buffer!(e, buf, new_buf, kept * Base.aligned_sizeof(T);
+                                 src_off=src_off, dst_off=pool_offset(new_buf))
+            Base.isbitsunion(T) &&
+                cmd_copy_buffer!(e, buf, new_buf, kept;
+                                 src_off = pool_offset(buf) + a.selectors,
+                                 dst_off = pool_offset(new_buf) + new_selectors)
         end
         # The one-shot's submit stamps `buf` as in use, so `unsafe_free!` below
         # defers its destroy with `retire!`; no flush is needed.
@@ -363,6 +390,7 @@ function Base.resize!(a::LavaArray{T,N}, new_dims::Dims{N}) where {T,N}
     a.buf = new_ref
     a.dims = new_dims
     a.offset = 0
+    a.selectors = new_selectors
     GPUArrays.unsafe_free!(old_ref)
     return a
 end

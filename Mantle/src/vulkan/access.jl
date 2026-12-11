@@ -13,7 +13,7 @@ accesscache(dev::LavaDevice) = dev.caches.accesses::AccessCache
 # The walk infers through Lava's interpreter, so it waits its turn like a compile.
 inferring(f, ::LavaDevice) = @lock Lava.INFERENCE_LOCK f()
 
-precompile_array_type(::Type{T}, N::Int) where {T} = LavaDeviceArray{T,N}
+precompile_array_type(::Type{T}, N::Int) where {T} = kernelarraytype(T, N)
 
 function kernel_precompile_abi(::Type{LavaDevice}, group::Int)
     CI = CartesianIndices{1,Tuple{Base.OneTo{Int}}}
@@ -26,7 +26,7 @@ end
 precompile_kernelinterpreter(::Type{LavaDevice}, kernel, tt, group::Int) =
     Lava.kernelinterpreter(kernel, tt; workgroup_size = (group,1,1))
 
-devicebuffertype(::LavaDevice, ::Type{T}, N::Int) where {T} = LavaDeviceArray{T,N}
+devicebuffertype(::LavaDevice, ::Type{T}, N::Int) where {T} = kernelarraytype(T, N)
 
 """Lava's interpreter, the one a macro-free kernel is compiled through."""
 kernelinterpreter(::LavaDevice, kernel, tt) = Lava.kernelinterpreter(kernel, tt)
@@ -98,8 +98,10 @@ isdevicearray(::LavaArray) = true
 resource_identity(a::LavaArray)=a.buf.rc
 # `offset` is in bytes of the buffer `buf` names: a pool block for every
 # `Mantle.storage` view, so the arrays of one block are told apart by it. An
-# empty array covers no bytes.
-bytespan(a::LavaArray{T}) where {T} = (a.offset + 1):(a.offset + length(a) * sizeof(T))
+# empty array covers no bytes. An isbits union's selectors follow its elements,
+# so its span reaches to its last selector.
+bytespan(a::LavaArray{T}) where {T} =
+    (a.offset + 1):(Base.isbitsunion(T) ? a.selectors + length(a) : a.offset + length(a) * sizeof(T))
 
 # Draw stages are compiled as wrappers (`resolve_shader_pair`) that add the
 # varyings and outputs, so accesses are inferred on the wrapper; the user

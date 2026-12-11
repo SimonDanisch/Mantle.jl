@@ -52,9 +52,13 @@ function backendsources()
     d = Dict{String,Vector{String}}(b => [joinpath(ROOT, "src", b)] for b in BACKEND_DIRS)
     extdir = joinpath(ROOT, "ext")
     for f in (isdir(extdir) ? readdir(extdir) : String[])
-        endswith(f, ".jl") || continue
         p = joinpath(extdir, f)
-        :caps in definednames([p]) && (d[f] = [p])
+        # An extension is a file, or a directory of them (`MantleWebGPUExt/`). Read
+        # as one file, the directory's methods were nobody's, and a name answered only
+        # by WebGPU counted as a core default once the extension loaded.
+        files = isdir(p) ? [joinpath(r, g) for (r, _, gs) in walkdir(p) for g in gs if endswith(g, ".jl")] :
+                endswith(f, ".jl") ? [p] : String[]
+        !isempty(files) && :caps in definednames(files) && (d[f] = files)
     end
     return d
 end

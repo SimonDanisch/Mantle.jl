@@ -159,8 +159,7 @@ end
 
 # Pure conversion for type reflection; launch paths hold the originals with
 # `holdleaves!`.
-KA.argconvert(::KA.Kernel{LavaDevice}, a::LavaArray{T,N}) where {T,N} =
-    LavaDeviceArray{T,N}(Ptr{T}(bda_address(a)), a.dims)
+KA.argconvert(::KA.Kernel{LavaDevice}, a::LavaArray) = kernelarray(a)
 KA.argconvert(::KA.Kernel{LavaDevice}, x) = x
 
 # `find_tlas_in_args` returns the hardware TLAS of any pre-adapt argument with

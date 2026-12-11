@@ -1,11 +1,28 @@
 # Typed pool-region handles and shared size/span validation.
 
-"""Plain-bit byte extent; reject negative dimensions and element-count/byte overflow."""
+"""
+    devicestorable(T) -> Bool
+
+Whether elements of type `T` can be stored in device memory: plain bits, an isbits
+union, or a struct stored inline without references (one with a field of isbits-union
+type, which is not `isbitstype`).
+"""
+devicestorable(::Type{T}) where {T} =
+    isbitstype(T) || Base.isbitsunion(T) ||
+    (T isa DataType && Base.allocatedinline(T) && Base.datatype_pointerfree(T))
+
+"""
+Byte extent of an array, as `Array` lays it out: elements `Base.aligned_sizeof(T)`
+apart, and for an isbits union one selector byte per element after them. Rejects
+negative dimensions and element-count/byte overflow.
+"""
 @inline function checkedbytes(::Type{T}, dims::Dims) where {T}
-    isbitstype(T) || throw(ArgumentError("device storage requires an isbits element type, got $T"))
+    devicestorable(T) || throw(ArgumentError("device storage requires an isbits element type, got $T"))
     all(d -> d >= 0,dims) || throw(ArgumentError("dimensions must be nonnegative: $dims"))
     any(iszero,dims) && return 0
-    return Base.checked_mul(sizeof(T),foldl(Base.checked_mul,dims;init=1))
+    n = foldl(Base.checked_mul,dims;init=1)
+    bytes = Base.checked_mul(Base.aligned_sizeof(T),n)
+    return Base.isbitsunion(T) ? Base.checked_add(bytes,n) : bytes
 end
 
 """Validate a byte span without overflowing offset + bytes."""
