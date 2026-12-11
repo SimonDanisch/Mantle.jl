@@ -1,6 +1,6 @@
-const TEST_LAVAPIPE = get(ENV, "MANTLE_TEST_LAVAPIPE", "false") == "true"
-const TEST_METAL = get(ENV, "MANTLE_TEST_METAL", "false") == "true"
-include(joinpath(@__DIR__, "select_lavapipe.jl"))
+const TEST_LAVAPIPE = "--lavapipe" in ARGS
+const TEST_METAL = "--metal" in ARGS
+TEST_LAVAPIPE && include(joinpath(@__DIR__, "select_lavapipe.jl"))
 
 using Mantle, Test
 
@@ -605,7 +605,7 @@ else
         # never `==` a `Symbol` — the comparison read false for every backend
         # and the child died on an empty `only`.
         bename = string(nameof(typeof(WINDOW_BE)))
-        child = """include($(repr(joinpath(@__DIR__, "select_lavapipe.jl"))))
+        child = """$TEST_LAVAPIPE && include($(repr(joinpath(@__DIR__, "select_lavapipe.jl"))))
             using Mantle, Test
             found = [b for b in Mantle.eachbackend() if string(nameof(typeof(b))) == $(repr(bename))]
             isempty(found) && error("child: no backend named $bename here; loaded: " *
@@ -614,7 +614,7 @@ else
             include($(repr(joinpath(@__DIR__, "test_inventory.jl"))))
             @testset $(repr(wf)) begin
                 include($(repr(joinpath(@__DIR__, wf))))
-                save_test_inventory()
+                save_test_inventory(; check_unrecorded = $(TEST_LAVAPIPE || TEST_METAL))
             end"""
         cmd = `$(Base.julia_cmd()) --project=$(Base.active_project()) -e $child`
         # `append`: both streams name one file, and opened twice without it each
@@ -639,5 +639,5 @@ else
 end
 end
 
-save_test_inventory("suite")
+save_test_inventory("suite"; check_unrecorded = TEST_LAVAPIPE || TEST_METAL)
 end  # @testset "Mantle.jl"

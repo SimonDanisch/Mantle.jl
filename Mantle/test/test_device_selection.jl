@@ -1,11 +1,10 @@
 """
 Choosing a device: the listing, the selector vocabulary, and the default.
 
-`Device(select)` and `defaultdevice!(select)` replace pinning the loader to one ICD
-with `VK_DRIVER_FILES`, which also hid every other device from these tests, and
-the `MANTLE_DEVICE` variable after it: a device is chosen in code. `selectdevice` is where a name substring, an index, a predicate
-and `nothing` all become one physical-device index, ranked discrete-first, so the
-answer is the same on every backend.
+`Device(select)` and `defaultdevice!(select)` choose a device without changing
+driver enumeration. `selectdevice` resolves a name substring, index, predicate
+or `nothing` to a physical-device index using the same discrete-first ranking
+on every backend.
 """
 
 using Test, Mantle

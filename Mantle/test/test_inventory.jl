@@ -32,13 +32,11 @@ end
 assertion_site(source) = "$(basename(string(source.file))):$(source.line)"
 assertion_site(::Nothing) = "<no source>"
 
-function save_test_inventory(name = nothing)
+function save_test_inventory(name = nothing; check_unrecorded = false)
     ts = Test.get_testset()
     dir = get(ENV, "MANTLE_TEST_INVENTORY", "")
     if isempty(dir)
-        if any(key -> get(ENV, key, "false") == "true", ("MANTLE_TEST_LAVAPIPE", "MANTLE_TEST_METAL"))
-            write_test_inventory(devnull, ts; record_passes = false)
-        end
+        check_unrecorded && write_test_inventory(devnull, ts; record_passes = false)
         return nothing
     end
     mkpath(dir)

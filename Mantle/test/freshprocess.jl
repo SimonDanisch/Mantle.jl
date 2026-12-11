@@ -25,8 +25,8 @@ function infreshprocess(code::AbstractString; before::AbstractString = "", debug
     i = findfirst(==(TESTBACKEND), Mantle.eachbackend())
     i === nothing && error("the backend under test is not among `Mantle.eachbackend()`")
     select_lavapipe = joinpath(@__DIR__, "select_lavapipe.jl")
-    script = string(before, "\n",
-                    "include(", repr(select_lavapipe), ")\n",
+    lavapipe_setup = "--lavapipe" in ARGS ? "include($(repr(select_lavapipe)))\n" : ""
+    script = string(before, "\n", lavapipe_setup,
                     "using Mantle, KernelAbstractions, Test\n",
                     "const KA = KernelAbstractions\n",
                     "const BACKEND = Mantle.eachbackend()[", i, "]\n")
