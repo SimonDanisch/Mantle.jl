@@ -1,10 +1,6 @@
 const TEST_LAVAPIPE = get(ENV, "MANTLE_TEST_LAVAPIPE", "false") == "true"
 const TEST_METAL = get(ENV, "MANTLE_TEST_METAL", "false") == "true"
-if TEST_LAVAPIPE
-    using Lavapipe_jll
-    ENV["VK_DRIVER_FILES"] = Lavapipe_jll.lvp_icd
-    ENV["VK_ICD_FILENAMES"] = Lavapipe_jll.lvp_icd
-end
+include(joinpath(@__DIR__, "select_lavapipe.jl"))
 
 using Mantle, Test
 
@@ -609,7 +605,8 @@ else
         # never `==` a `Symbol` — the comparison read false for every backend
         # and the child died on an empty `only`.
         bename = string(nameof(typeof(WINDOW_BE)))
-        child = """using Mantle, Test
+        child = """include($(repr(joinpath(@__DIR__, "select_lavapipe.jl"))))
+            using Mantle, Test
             found = [b for b in Mantle.eachbackend() if string(nameof(typeof(b))) == $(repr(bename))]
             isempty(found) && error("child: no backend named $bename here; loaded: " *
                                     string(collect(Mantle.eachbackend())))
