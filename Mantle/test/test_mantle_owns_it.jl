@@ -55,11 +55,16 @@ function backendsources()
     extdir = joinpath(ROOT, "ext")
     for f in (isdir(extdir) ? readdir(extdir) : String[])
         p = joinpath(extdir, f)
-        # An extension is a file, or a directory of them (`MantleWebGPUExt/`). Read
-        # as one file, the directory's methods were nobody's, and a name answered only
-        # by WebGPU counted as a core default once the extension loaded.
-        files = isdir(p) ? [joinpath(r, g) for (r, _, gs) in walkdir(p) for g in gs if endswith(g, ".jl")] :
-                endswith(f, ".jl") ? [p] : String[]
+        # A standalone entry point can include implementation files from a sibling
+        # directory. Only count that directory as part of the owning extension.
+        if isfile(joinpath(p, "$f.jl"))
+            files = [joinpath(r, g) for (r, _, gs) in walkdir(p) for g in gs if endswith(g, ".jl")]
+        elseif endswith(f, ".jl") && isfile(p)
+            files = [p; [joinpath(extdir, m.captures[1]) for m in
+                         eachmatch(r"^include\(\"([^\"]+\.jl)\"\)"m, read(p, String))]]
+        else
+            continue
+        end
         !isempty(files) && :caps in definednames(files) && (d[f] = files)
     end
     return d
@@ -85,6 +90,16 @@ const BACKEND_SPECIFIC_FUNCS = Set{Symbol}([
     :emitreadback!, :readbackbinding,     # native buffer transfer, only where nativebuffercopy(dev); others record a copy kernel
     :readstamps,                          # GPU timestamp pools only; a host profiler reads none (`collect!`)
     :submitpiece!,                        # backends that do not batch pieces; the others answer `submitrecording!`
+    :fftl_transform!, :fftl_dispatch!,    # FFTL supplies these on all supported backends
+])
+
+# CUDA currently launches array kernels through KernelInterface. It does not
+# provide Mantle's native graph arena, recording, or submission tokens.
+const CUDA_ARRAY_ONLY_FUNCS = Set([
+    :rawalloc, :rawfree, :constraintof, :compatible, :deviceview,
+    :upload!, :download, :devicecopy!, :ledger, :probe_device_memory_budget,
+    :save_pipeline_cache!, :fence, :passed, :issued, :awaittoken!,
+    :closerecording!, :workgroupsize,
 ])
 
 # Known missing implementations. New omissions and resolved entries both fail the guard.
@@ -141,7 +156,9 @@ const UNIMPLEMENTED_BACKEND_FUNCS = Set{Symbol}([
     for n in Mantle.BACKEND_VOCABULARY
         n in BACKEND_SPECIFIC_FUNCS && continue
         hasdefault(n) && continue
-        all(d -> n in d, values(defs)) || push!(lonely, n)
+        all(defs) do (backend, names)
+            n in names || (backend == "MantleCUDAExt.jl" && n in CUDA_ARRAY_ONLY_FUNCS)
+        end || push!(lonely, n)
     end
     backends = sort(collect(keys(defs)))
     new = sort(collect(setdiff(Set(lonely), UNIMPLEMENTED_BACKEND_FUNCS)); by = string)

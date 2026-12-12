@@ -36,6 +36,15 @@ wgmem_expected(N) = Float32[sum(Float32, i:64:N; init = 0f0) for i in 1:64]
     n = limit ÷ sizeof(Float32)
     out = KA.allocate(TESTBACKEND, Float32, 64)
 
+    @testset "the memory guard reports the kernel and budget" begin
+        @test Mantle.checkworkgroupmemory(dev, wgmem_sum!, limit) === nothing
+        t = @test_throws Mantle.WorkgroupMemoryExceeded Mantle.checkworkgroupmemory(
+            dev, wgmem_sum!, limit + sizeof(Float32))
+        @test t.value.limit == limit
+        @test t.value.bytes == limit + sizeof(Float32)
+        @test occursin("wgmem_sum", sprint(showerror, t.value))
+    end
+
     @testset "a kernel at exactly the limit runs" begin
         fill!(out, -1f0)
         wgmem_sum!(TESTBACKEND, 64)(out, Val(n); ndrange = 64)
@@ -43,7 +52,12 @@ wgmem_expected(N) = Float32[sum(Float32, i:64:N; init = 0f0) for i in 1:64]
         @test Array(out) == wgmem_expected(n)
     end
 
-    @testset "a launch past it throws and runs nothing" begin
+    # Metal obtains the static allocation size from a linked pipeline. Compiling
+    # an oversized kernel can fail before that query and disable the virtual GPU
+    # for the rest of the process. Exercise the guard above without that link.
+    can_link_oversize = !(Mantle.syncbackend(dev) isa Mantle.MetalAPI)
+    test_capability("a launch past it throws and runs nothing", can_link_oversize,
+                    "oversized workgroup memory can be inspected before native linking") do
         fill!(out, -1f0)
         KA.synchronize(TESTBACKEND)
         t = @test_throws Mantle.WorkgroupMemoryExceeded wgmem_sum!(TESTBACKEND, 64)(out, Val(n + 1);
@@ -59,7 +73,8 @@ wgmem_expected(N) = Float32[sum(Float32, i:64:N; init = 0f0) for i in 1:64]
         @test Array(out) == fill(-1f0, 64)
     end
 
-    @testset "a plan with it throws at Plan, before any run" begin
+    test_capability("a plan with it throws at Plan, before any run", can_link_oversize,
+                    "oversized workgroup memory can be inspected before native linking") do
         g = Mantle.Graph(dev)
         Mantle.dispatch!(g, wgmem_sum!, (out, Val(n + 1)), 64; group = 64)
         @test_throws Mantle.WorkgroupMemoryExceeded Mantle.Plan(g)

@@ -640,6 +640,7 @@ function initbackend! end
 const BACKEND_VOCABULARY = (
     :initbackend!,
     :devicename,
+    :fftl_transform!, :fftl_dispatch!,
     # Runtime hooks outside the graph (runtime/backendhooks.jl).
     :videodecodes, :decode_h264_gpu, :h264decoder, :feed!, :decodemore!, :remaining, :copytexels!,
     :isoutofmemory,
