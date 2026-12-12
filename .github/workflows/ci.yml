@@ -52,14 +52,17 @@ jobs:
           # Include tagged 1.14 prereleases until 1.14 is released.
           version: ${{ matrix.julia == '1.14' && '~1.14.0-0' || matrix.julia }}
       - uses: julia-actions/cache@v2
-      # The adaptive mesh tests use Hikari's geometry routines and compile
-      # their own kernels. Skip the dependency's shader warmup.
-      - name: Configure the Hikari test dependency
+      # The tests compile the geometry kernels and FFT plans they exercise.
+      # Skip the dependencies' optional warmups, which can stall on Julia 1.14.
+      - name: Configure test precompile workloads
         run: |
           cat >> Mantle/LocalPreferences.toml <<'EOF'
 
           [Hikari]
           precompile_workload = false
+
+          [FFTL]
+          precompile_workload = "none"
           EOF
       - name: Run Shaders tests
         run: julia --project=Shaders --color=yes -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
