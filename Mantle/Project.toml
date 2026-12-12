@@ -47,8 +47,8 @@ MantleWebGPUExt = "Bonito"
 
 [sources]
 Hikari = {url = "https://github.com/JuliaGraphics/Hikari.jl", rev = "d9ef5fc0ce71166cd667c9940e2c76146db22959"}
-# Includes the private-pointer PHI lowering needed by FFTL on Julia 1.14.
-Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "cddb26bcf5a0563d4e8c0605bbc2aac242d03f94"}
+# Includes the FFT and workgroup pointer lowering fixes for Julia 1.14.
+Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "8f9f0a4aea69a0e1cf88f090e6e995671d807687"}
 # The device vocabulary, beside this package in the repository.
 Shaders = {path = "../Shaders"}
 
