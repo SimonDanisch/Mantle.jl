@@ -1,5 +1,8 @@
 # Backend capability/refusal vocabulary available on every platform.
 
+"""Optional WGSL for a kernel, using the same argument layout and memory accesses."""
+webgpu_shader_source(kernel, types, layout, workgroup, heaps, linear) = nothing
+
 """Optional provider for a matrix product on GPU arrays."""
 accelerated_mul!(C, A, B, α, β) = nothing
 

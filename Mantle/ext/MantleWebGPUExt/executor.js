@@ -206,14 +206,14 @@ async function probeMatrixSubgroup(device, info) {
 // Open a device on the adapter matching `powerPreference`, with every feature
 // in `wanted` the adapter has and the adapter's own limits. Returns what the
 // Julia side needs to fill the device's capabilities.
-export async function open(powerPreference, wanted, maxCanvasScale) {
+export async function open(powerPreference, wanted, maxCanvasScale, portableCompute = false) {
     if (!navigator.gpu) {
         if (!globalThis.isSecureContext) {
             throw new Error("WebGPU requires a secure page context. Open the result over HTTPS.");
         }
         throw new Error("This browser does not expose WebGPU on this secure page (navigator.gpu is missing).");
     }
-    const key = JSON.stringify([powerPreference, wanted]);
+    const key = JSON.stringify([powerPreference, wanted, portableCompute]);
     let browserDevice = idleDevice;
     idleDevice = null;
     if (browserDevice?.key !== key || browserDevice.lost !== null) {
@@ -222,7 +222,9 @@ export async function open(powerPreference, wanted, maxCanvasScale) {
         if (!adapter) throw new Error("no WebGPU adapter for powerPreference " + powerPreference);
         const requiredFeatures = wanted.filter((f) => adapter.features.has(f));
         const requiredLimits = {};
-        for (const k of LIMITS) requiredLimits[k] = adapter.limits[k];
+        for (const k of LIMITS) {
+            if (!portableCompute || !k.startsWith("maxCompute")) requiredLimits[k] = adapter.limits[k];
+        }
         const device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
         browserDevice = new BrowserDevice(key, adapter, device);
     }
@@ -855,18 +857,13 @@ function begin(d, argbuffer, argdata) {
     return d.device.createCommandEncoder();
 }
 
-// Turn a device-written predicate into a dispatch grid. The grid is bound as
-// storage only during this pass, then read as an indirect command.
-function encodeGate(d, enc, c, staging) {
-    const counted = c.counter !== undefined;
-    if (d.gateGrid === null) {
-        d.gateGrid = d.device.createBuffer({ size: 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT });
-    }
-    if (counted && d.countGatePipeline === null) {
-        const bindings = d.heaps.map((_, heap) =>
+export function gateShaderSource(heapCount, counted) {
+    if (counted) {
+        const heaps = Array.from({ length: heapCount });
+        const bindings = heaps.map((_, heap) =>
             `@group(0) @binding(${heap + 3}) var<storage, read> heap${heap}: array<u32>;`).join("\n");
-        const cases = d.heaps.map((_, heap) => `case ${heap}u: { return heap${heap}[word]; }`).join("\n");
-        const code = `
+        const cases = heaps.map((_, heap) => `case ${heap}u: { return heap${heap}[word]; }`).join("\n");
+        return `
             @group(0) @binding(0) var<storage, read> args: array<u32>;
             @group(0) @binding(1) var<uniform> config: array<vec4u, 2>;
             @group(0) @binding(2) var<storage, read_write> grid: array<u32>;
@@ -885,20 +882,29 @@ function encodeGate(d, enc, c, staging) {
                 grid[1] = 1u;
                 grid[2] = 1u;
             }`;
-        const module = d.device.createShaderModule({ code });
-        d.countGatePipeline = d.device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "main" } });
-    } else if (!counted && d.gatePipeline === null) {
-        const code = `
-            @group(0) @binding(0) var<storage, read> flags: array<u32>;
-            @group(0) @binding(1) var<uniform> config: vec4u;
-            @group(0) @binding(2) var<storage, read_write> grid: array<u32>;
-            @compute @workgroup_size(1) fn main() {
-                grid[0] = select(0u, config.y, flags[config.x] != 0u);
-                grid[1] = config.z;
-                grid[2] = config.w;
-            }`;
-        const module = d.device.createShaderModule({ code });
-        d.gatePipeline = d.device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "main" } });
+    }
+    return `
+        @group(0) @binding(0) var<storage, read> flags: array<u32>;
+        @group(0) @binding(1) var<uniform> config: vec4u;
+        @group(0) @binding(2) var<storage, read_write> grid: array<u32>;
+        @compute @workgroup_size(1) fn main() {
+            grid[0] = select(0u, config.y, flags[config.x] != 0u);
+            grid[1] = config.z;
+            grid[2] = config.w;
+        }`;
+}
+
+// Turn a device-written predicate into a dispatch grid. The grid is bound as
+// storage only during this pass, then read as an indirect command.
+function encodeGate(d, enc, c, staging) {
+    const counted = c.counter !== undefined;
+    if (d.gateGrid === null) {
+        d.gateGrid = d.device.createBuffer({ size: 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT });
+    }
+    const keyForPipeline = counted ? "countGatePipeline" : "gatePipeline";
+    if (d[keyForPipeline] === null) {
+        const module = d.device.createShaderModule({ code: gateShaderSource(d.heaps.length, counted) });
+        d[keyForPipeline] = d.device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "main" } });
     }
     const [heap, offset] = c.gate;
     const pipeline = counted ? d.countGatePipeline : d.gatePipeline;
