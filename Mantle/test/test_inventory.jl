@@ -32,10 +32,13 @@ end
 assertion_site(source) = "$(basename(string(source.file))):$(source.line)"
 assertion_site(::Nothing) = "<no source>"
 
-function save_test_inventory(name = nothing)
+function save_test_inventory(name = nothing; check_unrecorded = false)
     ts = Test.get_testset()
     dir = get(ENV, "MANTLE_TEST_INVENTORY", "")
-    isempty(dir) && return nothing
+    if isempty(dir)
+        check_unrecorded && write_test_inventory(devnull, ts; record_passes = false)
+        return nothing
+    end
     mkpath(dir)
     file = name === nothing ? tempname(dir; cleanup = false) : joinpath(dir, name)
     open(file * ".tsv", "w") do io

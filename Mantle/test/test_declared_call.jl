@@ -21,7 +21,7 @@
 # caveat to work around: `run!` there submits a command buffer it built and a
 # Lava plan has no walk path, so a host call would run once at record time,
 # submit outside the buffer, and be missing from every replay. Refused at
-# compile, naming `coopmat_gemm!` as what to declare instead.
+# compile, naming `array_mul_dispatch!` as what to declare instead.
 
 using Test, Mantle
 using KernelAbstractions
@@ -111,7 +111,7 @@ end
     end
     @test can_call ? call isa M.Plan :
         call isa ArgumentError && all(word -> occursin(word, call.msg),
-                                       ("declared as a call", "mul!", "coopmat_gemm!"))
+                                       ("declared as a call", "mul!", "array_mul_dispatch!"))
     pl = can_call ? call : M.Plan(make_graph(g ->
         M.dispatch!(g, declared_mul_kernel!, (C, A, B), (n, n); name = "gemm")))
     M.record!(pl)

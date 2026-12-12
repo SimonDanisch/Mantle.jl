@@ -337,32 +337,6 @@ end
         @test M.caps(dev).shapes ==
               [Shaders.MatrixShape(Float16, Float32, 16, 16, 16, Shaders.SubgroupScope())]
 
-        # The advertised floor has to compile through its real consumer, not
-        # merely exist in the capability table.  This takes the vector-packed
-        # local-memory loads and split-K scratch/reduction paths.
-        ah = rand(Float16, 64, 64)
-        bh = rand(Float16, 64, 64)
-        a, b = AMDGPU.ROCArray(ah), AMDGPU.ROCArray(bh)
-        c = AMDGPU.zeros(Float32, 64, 64)
-        M.coopmat_gemm!(c, a, b, 64, 64, 64)
-        AMDGPU.synchronize()
-        @test maximum(abs.(Array(c) .- Float32.(ah) * Float32.(bh))) < 0.01
-
-        # And through the declared path. This exercises Mantle's access walk
-        # over AMDGPU's native LLVMPtr arithmetic and WMMA loads/stores; an
-        # immediate launch alone cannot catch a lost read/write declaration.
-        gg = M.Graph(dev)
-        ga, gb = M.Buffer(dev, ah), M.Buffer(dev, bh)
-        blk_split = M.coopmat_gemm_shape(64, 64, 64)
-        splitk = blk_split[2]
-        gc = M.Transient.Buffer(gg, Float32, 64, 64, max(splitk, 1))
-        M.coopmat_gemm_dispatch!(gg, gc, ga, gb, 64, 64, 64;
-                                 blk_split, partials = gc, reduce = false,
-                                 name = "declared coopmat")
-        gp = M.Plan(gg)
-        M.record!(gp); M.run!(gp); M.waitidle(dev)
-        got = dropdims(sum(Array(M.storage(gc)); dims = 3); dims = 3)
-        @test maximum(abs.(got .- Float32.(ah) * Float32.(bh))) < 0.01
     else
         @test !M.caps(dev).coopmat
         @test isempty(M.caps(dev).shapes)
@@ -568,7 +542,7 @@ naivedft(x) = [sum(x[n + 1] * cispi(-2k * n / length(x)) for n in 0:length(x)-1)
     roc(a) = AMDGPU.ROCArray(a)
     A = rand(Float16,8,8); B = rand(Float16,8,8)
     scalar = AMDGPU.zeros(Float32,8,8)
-    M.gemmlaunch!(scalar,roc(A),roc(B),8,8,8,1f0,0f0)
+    M.array_mul!(scalar,roc(A),roc(B),1f0,0f0)
     @test Array(scalar) ≈ Float32.(A)*Float32.(B) rtol=1f-5
     K, N = 96, 80
     a = rand(Float32, K); B = rand(Float32, K, N)

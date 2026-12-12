@@ -200,6 +200,21 @@ post(d::WebGPUDevice, name::String, args...) =
 const WANTED_FEATURES = ["subgroups", "shader-f16", "timestamp-query", "chromium-experimental-subgroup-matrix",
                          "float32-filterable", "float32-blendable", "indirect-first-instance"]
 
+"""Subgroup matrix shapes reported by the browser's GPU adapter."""
+function reported_matrix_shapes(info)
+    types = Dict("f16" => Float16, "f32" => Float32, "i8" => Int8,
+                 "u8" => UInt8, "i32" => Int32, "u32" => UInt32)
+    shapes = Mantle.MatrixShape[]
+    for config in get(info, "subgroupMatrixConfigs", ())
+        ab = get(types, config["componentType"], nothing)
+        acc = get(types, config["resultComponentType"], nothing)
+        (ab === nothing || acc === nothing) && continue
+        push!(shapes, Mantle.MatrixShape(ab, acc, Int(config["M"]), Int(config["N"]),
+                                       Int(config["K"]), Mantle.SubgroupScope()))
+    end
+    return unique(shapes)
+end
+
 """
 `Mantle.webgpudevice(page; memory)`: `memory`, 1 GiB by default, is split into as
 few heaps as the device's storage binding and buffer sizes allow, at most one fewer
@@ -224,11 +239,11 @@ function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-perf
     heapsize = cld(cld(Int(memory), nheaps), HEAP_ALIGN) * HEAP_ALIGN
     heaps = collect(2:nheaps + 1)
     sub = Int(get(info, "subgroupSize", info["subgroupMaxSize"]))
-    # No cooperative matrices, no scheduling barrier, selecting bounded accesses and
-    # 32-bit address arithmetic (WGSL has no 64-bit integers).
+    # Preserve the adapter's table. The cooperative-matrix gate also requires
+    # a WGSL lowering for these operations.
     caps = Mantle.DeviceCaps(false, 0, sub, 0, Int(limits["maxComputeWorkgroupStorageSize"]),
                              Int(limits["maxComputeInvocationsPerWorkgroup"]), 0, 0,
-                             NTuple{4,Int}[], Mantle.MatrixShape[], Mantle.Shaders.MatrixShapeRange[],
+                             NTuple{4,Int}[], reported_matrix_shapes(info), Mantle.Shaders.MatrixShapeRange[],
                              false, false, false, Int32)
     d = WebGPUDevice(session, Int(info["id"]), heaps, 1, heapsize, [HeapAllocator(heapsize) for _ in heaps],
                      Tuple{Int, Int, Int}[], Int[], Threads.SpinLock(), info, caps, Dict(), Dict(), 0, ReentrantLock(),
@@ -371,6 +386,14 @@ Mantle.retired(d::WebGPUDevice) = d.retired
 
 Mantle.devicename(d::WebGPUDevice) = "WebGPU $(d.info["vendor"]) $(d.info["architecture"])"
 Mantle.syncbackend(::WebGPUDevice) = WebGPUAPI()
+function Mantle.staged_matrix_gemm_width(d::WebGPUDevice)
+    probe = get(d.info, "matrixSubgroup", nothing)
+    return probe === nothing ? 0 : Int(probe["width"])
+end
+function Mantle.staged_matrix_gemm_limit(d::WebGPUDevice)
+    probe = get(d.info, "matrixSubgroup", nothing)
+    return probe === nothing ? 0 : Int(get(probe, "workgroupLimit", probe["width"]))
+end
 @inline Mantle.retype_pointer(::Type{T}, p::Lava.HeapPtr) where {T} = Lava.reinterpret_pointer(T, p)
 Mantle.waitidle(d::WebGPUDevice) = KI.synchronize(d)
 if isdefined(Mantle.Raycore, :refit_by_depth)
@@ -394,7 +417,9 @@ function KI.synchronize(d::WebGPUDevice)
     freed = takefreed!(d)
     # Read before the wait, so it is credited only with the retirements it covers.
     upto = UInt64(d.submissions)
-    threw = call(d, "finish", d.id)
+    # A queue wait can cover a whole sampler, which can run longer than the
+    # RPC deadline. The page still reports device loss and Bonito detects closure.
+    threw = call(d, "finish", d.id; timeout=Inf)
     completed!(d, upto, freed)
     checkexception(d, threw)
     return nothing
@@ -443,6 +468,23 @@ device's 65535 workgroups per dimension (core's `pad_to_3d`): Lava's lowering of
 KernelAbstractions' indices recovers the block from the dispatched grid.
 """
 kagrid(d::WebGPUDevice, blocks::Tuple) = Mantle.pad_to_3d(KI.max_num_groups(d), blocks)
+
+# An exact, statically grouped launch has no tail invocations to guard. Leaving
+# KA's per-lane guard in those kernels can put a workgroup barrier under a
+# divergent branch after structurization. Dynamic and counted ranges retain it.
+function webgpu_ka_context(kernel, nd, iterspace; launch = nothing, subgroups = nothing)
+    range = nd === nothing ? KA.static_ndrange(kernel) : nd
+    blocks = size(KA.blocks(iterspace))
+    exact = KA.workgroupsize(kernel) <: KA.NDIteration.StaticSize &&
+            range !== nothing && KA.bounded(range, iterspace) &&
+            KA.covers(range, size(KA.workitems(iterspace))) &&
+            prod(kagrid(KA.backend(kernel), blocks)) == prod(blocks)
+    check = exact ? KA.NoDynamicCheck : KA.DynamicCheck
+    return KA.CompilerMetadata{KA.ndrange(kernel),check}(nd, iterspace; launch, subgroups)
+end
+
+KA.mkcontext(kernel::KA.Kernel{WebGPUDevice}, nd, iterspace, launch; subgroups = nothing) =
+    webgpu_ka_context(kernel, nd, iterspace; launch, subgroups)
 
 """
 `(grid, linear)`: the dispatch grid of a KernelInterface kernel's `groups`, and
@@ -776,20 +818,20 @@ end
 # SPIR-V identity comes from Lava's world-aware cache. A kernel invalidation
 # produces new bytes. Include the current world so edits to the WGSL printer
 # also take effect when opening another logical device.
-const COMPUTE_WGSL = IdDict{Vector{UInt8}, Dict{Tuple{Int,Bool,UInt}, ComputeWGSL}}()
+const COMPUTE_WGSL = IdDict{Vector{UInt8}, Dict{Tuple{Int,Bool,Int,UInt}, ComputeWGSL}}()
 const COMPUTE_WGSL_LOCK = ReentrantLock()
 const COMPUTE_WGSL_BYTES = Ref(0)
 const COMPUTE_WGSL_LIMIT = 32 << 20
 
-function compute_wgsl(spirv::Vector{UInt8}, heaps::Int, linear::Bool)
-    variant = (heaps, linear, Base.tls_world_age())
+function compute_wgsl(spirv::Vector{UInt8}, heaps::Int, linear::Bool, matrix_subgroup_width::Int)
+    variant = (heaps, linear, matrix_subgroup_width, Base.tls_world_age())
     hit = lock(COMPUTE_WGSL_LOCK) do
         shaders = get(COMPUTE_WGSL, spirv, nothing)
         return shaders === nothing ? nothing : get(shaders, variant, nothing)
     end
     hit === nothing || return hit
 
-    source = Lava.spirv_to_wgsl(collect(reinterpret(UInt32, spirv)); heaps, linear)
+    source = Lava.spirv_to_wgsl(collect(reinterpret(UInt32, spirv)); heaps, linear, matrix_subgroup_width)
     shader = ComputeWGSL(source, bytes2hex(Bonito.SHA.sha256(Vector{UInt8}(codeunits(source)))))
     bytes = ncodeunits(source) + length(spirv)
     bytes <= COMPUTE_WGSL_LIMIT || return shader
@@ -798,7 +840,7 @@ function compute_wgsl(spirv::Vector{UInt8}, heaps::Int, linear::Bool)
             empty!(COMPUTE_WGSL)
             COMPUTE_WGSL_BYTES[] = 0
         end
-        shaders = get!(Dict{Tuple{Int,Bool,UInt}, ComputeWGSL}, COMPUTE_WGSL, spirv)
+        shaders = get!(Dict{Tuple{Int,Bool,Int,UInt}, ComputeWGSL}, COMPUTE_WGSL, spirv)
         return get!(shaders, variant) do
             COMPUTE_WGSL_BYTES[] += bytes
             shader
@@ -923,12 +965,19 @@ page. A shader the page rejects is an error showing its compiler diagnostics.
     end
     started = time_ns()
     heaps = length(d.heaps)
+    matrix_subgroups = Mantle.staged_matrix_subgroups(f)
+    width = matrix_subgroups > 1 ? Mantle.staged_matrix_gemm_width(d) : 0
+    if matrix_subgroups > 1
+        width > 0 && items == (width * matrix_subgroups, 1, 1) &&
+            items[1] <= Mantle.staged_matrix_gemm_limit(d) ||
+            throw(ArgumentError("staged matrix workgroup $items was not verified on this adapter"))
+    end
     layout, shader = if background && Threads.nthreads(:default) > 1
         # The host compiler can occupy the render thread even when calling it
         # from a cooperative task. Only pure shader generation runs here.
-        fetch(Threads.@spawn generate_shader($f, $tt, $items, $heaps, $linear))
+        fetch(Threads.@spawn generate_shader($f, $tt, $items, $heaps, $linear, $width))
     else
-        generate_shader(f, tt, items, heaps, linear)
+        generate_shader(f, tt, items, heaps, linear, width)
     end
     wgsl = shader.source
     id = lock(() -> (d.npipelines += 1), d.lock)
@@ -969,10 +1018,10 @@ page. A shader the page rejects is an error showing its compiler diagnostics.
     return entry
 end
 
-@noinline Base.@nospecializeinfer function generate_shader(@nospecialize(f), @nospecialize(tt), items, heaps, linear)
+@noinline Base.@nospecializeinfer function generate_shader(@nospecialize(f), @nospecialize(tt), items, heaps, linear, width)
     # A recorded plan can launch a kernel defined after its caller's world.
     compiled = Base.invokelatest(compilewebgpu, f, tt, items)::Lava.LavaGPUKernel
-    return compiled.push_info, compute_wgsl(compiled.spirv_bytes, heaps, linear)
+    return compiled.push_info, compute_wgsl(compiled.spirv_bytes, heaps, linear, width)
 end
 
 compilewebgpu(@nospecialize(f), @nospecialize(tt), items::Dims{3}) =
@@ -1352,7 +1401,8 @@ function Mantle.compile_dispatch(c::Mantle.Compile{WebGPUDevice}, d::Mantle.Disp
             iterspace, _ = KA.partition(obj, shape.ndrange, KI.threads_to_workgroupsize(threads, shape.ndrange))
             shape = Mantle.LaunchShape(shape.ndrange, iterspace, KA.mkcontext(obj, shape.ndrange, iterspace))
         end
-        f, ctx = obj.f, shape.ctx
+        f = obj.f
+        ctx = d.ndrange isa Mantle.DeviceRange ? shape.ctx : webgpu_ka_context(obj, shape.ndrange, shape.iterspace)
         items = (Mantle.groupthreads(shape), 1, 1)
         groups = kagrid(dev, size(KA.blocks(shape.iterspace)))
         linear = false

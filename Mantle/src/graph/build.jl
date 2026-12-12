@@ -873,7 +873,9 @@ function slice(g::Graph, x, range::UnitRange{Int})
     # of different element types cannot be compared.
     if isdevicearray(x)
         span = bytespan(x)
-        span === nothing && return x
+        # An isbits union's elements are not one range of bytes: their selectors
+        # are elsewhere.
+        (span === nothing || Base.isbitsunion(eltype(x))) && return x
         w = sizeof(eltype(x))
         bytes = (first(span) + (first(range) - 1) * w):(first(span) + last(range) * w - 1)
         return get!(g.views, (resourceid(g, x), bytes)) do

@@ -112,9 +112,7 @@ include("memory/resources.jl")   # needs Resource (api.jl) and blocksize (phases
 include("array/launch.jl")
 include("array/indexing.jl")
 include("array/gemv.jl")
-include("array/gemm.jl")
-include("array/gemm_tensile.jl") # rocBLAS's RDNA3 kernel, default for aligned fp16 shapes
-include("array/gemm_cm2.jl")
+include("array/matmul.jl")
 include("array/fft.jl")
 include("array/norm.jl")
 

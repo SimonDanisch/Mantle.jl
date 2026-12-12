@@ -1,4 +1,5 @@
 site_name: Mantle.jl
+docs_dir: src
 repo_url: https://github.com/SimonDanisch/Mantle.jl
 nav:
   - Home: index.md

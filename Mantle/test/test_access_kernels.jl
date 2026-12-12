@@ -460,7 +460,7 @@ end
     # `KernelInterface` cooperative matrix.
     if native_test_mode() && hasstagedgemm()
         dev = M.Device(TESTBACKEND)
-        t = Mantle.staged_gemm_tile()
+        t = Mantle.GEMM_TILE
         n = 64
         C = M.devicearray(dev, zeros(Float32, n, n))
         A = M.devicearray(dev, ones(Float16, n, n))

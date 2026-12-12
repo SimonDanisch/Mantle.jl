@@ -13,10 +13,10 @@ testeltypes(Ts...) = filter(T -> real(T) !== Float64 || extended_test_precision(
 
 # Whether the device runs the cooperative-matrix kernels this build's staged GEMM
 # is written at: it has cooperative matrices, at the tile those kernels are
-# emitted for. `Mantle.staged_gemm_tile` documents the comparison.
+# emitted for.
 function hasstagedgemm()
     c = Mantle.caps(TESTBACKEND)
-    return c.coopmat && (t = Mantle.staged_gemm_tile()) !== nothing && c.tile == t
+    return c.coopmat && c.tile == Mantle.GEMM_TILE
 end
 
 # Two guarantees Metal.jl does not give yet, each the subject of a performance PR of its

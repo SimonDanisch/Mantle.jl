@@ -301,6 +301,15 @@ native_gemm_dispatch!(::Device, graph, out, A, B;
 # device; backends may answer for either.
 native_gemm_available(::Union{Device,KA.Backend}, ::Type, ::Type, ::Type) = false
 
+"""Subgroup width for GEMM lowering that can load and store matrices only through workgroup memory."""
+staged_matrix_gemm_width(::Device) = 0
+
+"""Largest verified 1-D workgroup for the staged matrix lowering."""
+staged_matrix_gemm_limit(d::Device) = staged_matrix_gemm_width(d)
+
+"""Number of subgroups whose matrix operands a generated kernel proves subgroup-uniform."""
+staged_matrix_subgroups(kernel) = 1
+
 """
     native_batched_gemm_dispatch!(device, graph, out, A, B;
                                   transpose_a=false, transpose_b=false,
@@ -632,7 +641,7 @@ const BACKEND_VOCABULARY = (
     :initbackend!,
     :devicename,
     # Runtime hooks outside the graph (runtime/backendhooks.jl).
-    :staged_gemm_tile, :videodecodes, :decode_h264_gpu, :h264decoder, :feed!, :decodemore!, :remaining, :copytexels!,
+    :videodecodes, :decode_h264_gpu, :h264decoder, :feed!, :decodemore!, :remaining, :copytexels!,
     :isoutofmemory,
     # devices, memory, resources
     :Device, :batchqueue, :capacity, :caps, :maxalloc, :pool,

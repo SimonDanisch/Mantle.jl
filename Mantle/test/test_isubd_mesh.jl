@@ -1,7 +1,7 @@
 # Pass A of the isubd example, the adaptive refinement of curved FEM cells,
 # against its CPU reference.
 #
-# The reference is `examples/isubd/reference.jl`, vendored unedited from
+# The reference is `test/fixtures/isubd/reference.jl`, vendored unedited from
 # koehlerson/mantle_mwe. Keys are compared EXACTLY: they are integers, and a
 # topology that is one triangle different is a different mesh. That includes
 # every intermediate state of a coarsening sequence, not only the fixed point.
@@ -16,10 +16,10 @@ using Test
 using Mantle
 
 module IsubdRef
-include(joinpath(@__DIR__, "..", "examples", "isubd", "reference.jl"))
+include(joinpath(@__DIR__, "fixtures", "isubd", "reference.jl"))
 end
 module IsubdGpu
-include(joinpath(@__DIR__, "..", "examples", "isubd", "mantle_isubd.jl"))
+include(joinpath(@__DIR__, "fixtures", "isubd", "mantle_isubd.jl"))
 end
 
 # The reference's two kernels as host loops. No device can run them: they read

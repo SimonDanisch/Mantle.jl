@@ -2,7 +2,7 @@
 module SplitWorkspaceProbe
 using Mantle, GPUArrays, Test, Statistics
 using Mantle: LavaBackend, LavaArray, vk_context
-include(joinpath(@__DIR__,"../../test/split_workspace_helpers.jl"))
+include(joinpath(@__DIR__,"../../Mantle/test/split_workspace_helpers.jl"))
 
 mutable struct LegacyScratch
     gemm_split_scratch::Any
@@ -77,10 +77,13 @@ function measure(ctx)
         @test isempty(Mantle.validationmessages!(Mantle.lavadevice(ctx)))
     end
 end
+include(joinpath(@__DIR__, "..", "..", "test", "split_workspace_helpers.jl"))
+
 @noinline function completed(provider,backend,C,A,B,M,K,S)
     partials=provider(backend,C,M,1,S)
     try
-        launches=Mantle.scalar_gemm_launches(C,A,B,M,1,K,1f0,0f0;partials)
+        launches=(Mantle.ArrayLaunch(workspace_partial!, (partials,A,B,M,K÷S), M*S,64),
+                  Mantle.ArrayLaunch(workspace_merge!, (C,partials,M,S), M,64))
         Mantle.runlaunches!(backend,launches)
         KernelAbstractions.synchronize(backend)
     finally
@@ -96,7 +99,7 @@ function completed_measure(ctx,M,K;rounds=32)
     A=Mantle.devicearray(backend,ones(Float32,M,K))
     B=Mantle.devicearray(backend,ones(Float32,K))
     C=Mantle.devicearray(backend,zeros(Float32,M))
-    S=Mantle.gemv_split(C,A,B,M,K)
+    S=gcd(K,4)
     before,after=Float64[],Float64[]
     try
         for _ in 1:10

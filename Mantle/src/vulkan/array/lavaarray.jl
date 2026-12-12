@@ -15,13 +15,18 @@ mutable struct LavaArray{T,N} <: AbstractGPUArray{T,N}
     # Byte offset of the first element in the buffer. Bytes, not elements: a
     # reinterpret of an Int32 view can start mid-Int64 (offset 4).
     offset::Int
+    # Elements of an isbits-union type only: the byte offset of the first
+    # element's selector in the buffer. As in `Array`, the selectors follow the
+    # elements, one byte each; a view moves them by its first element, which the
+    # byte offset cannot say for elements of zero size (`Union{Nothing,Missing}`).
+    selectors::Int
 
     # `DataRef` releases only on `unsafe_free!`, never through GC, so without
     # the finalizer unreferenced arrays leak. `DataRef.freed` and the buffer's
     # atomic state make a second `unsafe_free!` a no-op.
     function LavaArray{T,N}(buf::GPUArrays.DataRef{VkManagedBuffer}, dims::NTuple{N,Int};
-                            offset::Integer=0) where {T,N}
-        xs = new{T,N}(buf, dims, offset)
+                            offset::Integer=0, selectors::Integer=0) where {T,N}
+        xs = new{T,N}(buf, dims, offset, selectors)
         finalizer(unsafe_free!, xs)
         return xs
     end
@@ -34,9 +39,6 @@ function LavaArray{T,N}(::UndefInitializer, dims::NTuple{N,Int};
                         extra_usage::UInt32=UInt32(0),
                         scratch::Bool=false,
                         unified::Bool=false) where {T,N}
-    # Otherwise the selector bytes are silently dropped and values read back wrong.
-    Base.isbitsunion(T) &&
-        throw(ArgumentError("LavaArray does not support isbits-union element types like $T: their type-selector bytes are not stored"))
     ctx = deviceof(bq)
     nbytes = checkedbytes(T,dims)
 
@@ -64,8 +66,17 @@ function LavaArray{T,N}(::UndefInitializer, dims::NTuple{N,Int};
     ref = GPUArrays.DataRef(managed_buf) do buf
         vk_free!(buf)
     end
-    LavaArray{T,N}(ref, dims; offset=byte_offset)
+    LavaArray{T,N}(ref, dims; offset=byte_offset, selectors=selectorsafter(T, byte_offset, prod(dims)))
 end
+
+"""
+    selectorsafter(T, offset, n) -> Int
+
+Where the selectors of `n` elements of type `T` at byte `offset` start: right after
+the elements for an isbits union, which has them, else 0.
+"""
+selectorsafter(::Type{T}, offset::Integer, n::Integer) where {T} =
+    Base.isbitsunion(T) ? Int(offset) + n * Base.aligned_sizeof(T) : 0
 
 LavaArray{T,N}(::UndefInitializer, dims::Int...; kw...) where {T,N} = LavaArray{T,N}(undef, dims; kw...)
 LavaArray{T,N}(::UndefInitializer, dims::Integer...; kw...) where {T,N} = LavaArray{T,N}(undef, Int.(dims); kw...)
@@ -121,8 +132,11 @@ GPUArrays.storage(a::LavaArray) = a.buf
 function GPUArrays.derive(::Type{T}, a::LavaArray, dims::Dims{N}, offset::Int) where {T,N}
     ref = copy(a.buf)
     # `offset` arrives in units of T (GPUArrays contract); a.offset is bytes.
-    byte_offset = a.offset + offset * sizeof(T)
-    LavaArray{T,N}(ref, dims; offset=byte_offset)
+    byte_offset = a.offset + offset * Base.aligned_sizeof(T)
+    # An array of isbits unions only derives arrays of its own element type
+    # (`reinterpret` rejects them), so the selectors move by `offset` elements.
+    selectors = Base.isbitsunion(T) ? a.selectors + offset : 0
+    LavaArray{T,N}(ref, dims; offset=byte_offset, selectors)
 end
 
 """
@@ -154,11 +168,12 @@ Base.similar(a::LavaArray, ::Type{T}, dims::Base.Dims{N}) where {T,N} = LavaArra
 
 Base.size(a::LavaArray) = a.dims
 Base.length(a::LavaArray) = prod(a.dims)
-Base.sizeof(a::LavaArray{T}) where T = length(a) * sizeof(T)
+# As `Array`'s: the elements' bytes, padding included, selectors not.
+Base.sizeof(a::LavaArray{T}) where T = length(a) * Base.aligned_sizeof(T)
 Base.eltype(::LavaArray{T}) where T = T
 Base.ndims(::LavaArray{T,N}) where {T,N} = N
 Base.IndexStyle(::Type{<:LavaArray}) = IndexLinear()
-Base.elsize(::Type{<:LavaArray{T}}) where T = sizeof(T)
+Base.elsize(::Type{<:LavaArray{T}}) where T = Base.aligned_sizeof(T)
 
 # Device address of the first element, view offset included.
 function bda_address(a::LavaArray{T}) where T
@@ -190,14 +205,25 @@ end
 """Upload host `data` into `dst`; lengths must match."""
 function upload!(dst::LavaArray{T}, data::AbstractArray{T}) where T
     @assert length(data) == length(dst) "Size mismatch: $(length(data)) vs $(length(dst))"
-    GC.@preserve dst upload_typed!(dst.buf[], data; offset=dst.offset)
+    copyhost!(dst, 1, data, 1, length(data))
 end
 
 """Download `src` to a new host `Array`."""
 function Base.Array(src::LavaArray{T,N}) where {T,N}
     result = Array{T}(undef, src.dims...)
-    download_typed!(vec(result), src.buf[]; offset=src.offset)
+    copyto!(result, 1, src, 1, length(src))
     return result
+end
+
+"""
+    selectorpointer(a::Array, i) -> Ptr{UInt8}
+
+The selector byte of element `i` of `a`, an `Array` of isbits-union elements.
+"""
+function selectorpointer(a::Array, i::Integer)
+    # For memory of isbits unions the reference holds the elements' offset, not an address.
+    tags = @ccall jl_genericmemory_typetagdata(a.ref.mem::Any)::Ptr{UInt8}
+    return tags + Int(a.ref.ptr_or_offset) + i - 1
 end
 
 Base.collect(a::LavaArray) = Array(a)
@@ -214,6 +240,22 @@ deprecated in Julia 1.12.
 function Lava.LavaDeviceArray(a::LavaArray{T,N}) where {T,N}
     LavaDeviceArray{T,N}(Ptr{T}(bda_address(a)), a.dims)
 end
+
+"""
+    kernelarray(a::LavaArray)
+
+The value a kernel receives for `a`: its `LavaDeviceArray`, or for isbits-union
+elements a `UnionDeviceArray` of the addresses of its elements and its selectors.
+"""
+function kernelarray(a::LavaArray{T,N}) where {T,N}
+    Base.isbitsunion(T) || return LavaDeviceArray(a)
+    elements = Lava.UnionPtr{T}(Ptr{UInt8}(bda_address(a)), a.selectors - a.offset)
+    return Lava.UnionDeviceArray(elements, a.dims)
+end
+
+"""The type of [`kernelarray`](@ref) for an `N`-dimensional array of `T`."""
+kernelarraytype(::Type{T}, N::Int) where {T} =
+    Base.isbitsunion(T) ? Lava.UnionDeviceArray{T,N} : LavaDeviceArray{T,N}
 
 # A recorded draw bakes the address; it changes exactly when `resize!` reallocates.
 Mantle.argidentity(a::LavaArray) = bda_address(a)

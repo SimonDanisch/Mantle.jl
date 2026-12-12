@@ -60,6 +60,7 @@ that changes is the geometry.
 |---|---|
 | `reference.jl` | the CPU reference, **vendored unedited** from [koehlerson/mantle_mwe](https://github.com/koehlerson/mantle_mwe) @ `d32c990` |
 | `REFERENCE_README.md` | its own README — read this for the FEM side |
+| `REFERENCE_LICENSE` | the upstream MIT license for the vendored reference |
 | `mantle_isubd.jl` | pass A (classify, scan, scatter), the key math, the mesh and the sky |
 | `isubd_overlay.jl` | passes B and C: the mesh and fragment stages RayMakie draws in RASTER mode |
 | `isubd_gui.jl` | the Makie GUI, on RayMakie; the traced half is Hikari's `FEMMaterial` |

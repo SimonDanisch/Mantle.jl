@@ -489,8 +489,8 @@ already completed hosted CI.
 
 Original edits are preserved in per-repository `recovery/mac-metal-20261101`
 commits and `mac-local-edits-integrated-20261101` stashes. Current implementations
-supersede the older tracked Mantle and Makie edits; historical design notes live
-under `docs/archive/mac-20261101`. Validated merges are installed in the main
+supersede the older tracked Mantle and Makie edits. Mantle's historical design
+notes are preserved in Git history. Validated merges are installed in the main
 Mac checkouts, not only in the isolated environment. The normal project's
 manifest was resolved against those sources.
 

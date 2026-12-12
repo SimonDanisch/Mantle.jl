@@ -17,6 +17,7 @@ class BrowserDevice {
         this.lost = null;
         this.subgroupSize = undefined;
         this.probedSubgroups = false;
+        this.matrixSubgroup = undefined;
         device.lost.then((info)=>{
             this.lost = info.message || info.reason || "device lost";
             if (idleDevice === this) idleDevice = null;
@@ -110,13 +111,35 @@ const LIMITS = [
     "minStorageBufferOffsetAlignment",
     "maxBindGroups"
 ];
-async function probeSubgroupSize(device) {
-    const n = Math.min(256, device.limits.maxComputeWorkgroupSizeX, device.limits.maxComputeInvocationsPerWorkgroup);
+async function probeSubgroupSize(device, { n =Math.min(256, device.limits.maxComputeWorkgroupSizeX, device.limits.maxComputeInvocationsPerWorkgroup) , matrix , matrixWidth =n  } = {}) {
+    const groups = n / matrixWidth;
+    const multiple = matrix && groups > 1;
+    const elements = matrix ? matrix.M * matrix.N : 0;
+    const matrixDecl = matrix ? `enable f16;
+        enable chromium_experimental_subgroup_matrix;
+        ${multiple ? "diagnostic(off, chromium.subgroup_matrix_uniformity);" : ""}
+        alias A = subgroup_matrix_left<f16, ${matrix.K}, ${matrix.M}>;
+        alias B = subgroup_matrix_right<f16, ${matrix.N}, ${matrix.K}>;
+        alias C = subgroup_matrix_result<f32, ${matrix.N}, ${matrix.M}>;
+        var<workgroup> matrix_result: array<f32, ${elements * groups}>;` : "";
+    const matrixBody = matrix ? `
+        if (size != ${matrixWidth}u) { return; }
+        let group = ${multiple ? "matrix_group" : "0u"};
+        let c = subgroupMatrixMultiplyAccumulate(A(f16(group + 1u)), B(1.0h), C());
+        subgroupMatrixStore(&matrix_result, group * ${elements}u, c, false, ${matrix.N}u);
+        workgroupBarrier();
+        var ok = true;
+        for (var j = 0u; j < ${groups}u; j++) {
+            ok = ok && matrix_result[j * ${elements}u] == f32((j + 1u) * ${matrix.K}u);
+        }` : "";
     const code = `enable subgroups;
+        ${matrixDecl}
         @group(0) @binding(0) var<storage, read_write> result: u32;
         @compute @workgroup_size(${n})
-        fn main(@builtin(local_invocation_index) i: u32, @builtin(subgroup_size) size: u32) {
-            if (i == 0u) { result = size; }
+        fn main(@builtin(local_invocation_index) i: u32, @builtin(subgroup_size) size: u32
+                ${multiple ? ", @builtin(subgroup_id) matrix_group: u32" : ""}) {
+            ${matrixBody}
+            if (i == 0u) { result = ${matrix ? "select(0u, size, ok)" : "size"}; }
         }`;
     const module = device.createShaderModule({
         code
@@ -167,6 +190,49 @@ async function probeSubgroupSize(device) {
         result.destroy();
     }
 }
+async function probeMatrixSubgroup(device, info) {
+    const n = info.subgroupMaxSize;
+    const matrix = info.subgroupMatrixConfigs?.find((c)=>c.componentType === "f16" && c.resultComponentType === "f32");
+    if (!device.features.has("chromium-experimental-subgroup-matrix") || !device.features.has("shader-f16") || !matrix || !n || n > device.limits.maxComputeWorkgroupSizeX || n > device.limits.maxComputeInvocationsPerWorkgroup) {
+        return {
+            width: 0
+        };
+    }
+    async function probe(workgroup) {
+        let width = 0, failure;
+        device.pushErrorScope("validation");
+        try {
+            width = await probeSubgroupSize(device, {
+                n: workgroup,
+                matrix,
+                matrixWidth: n
+            });
+        } catch (error) {
+            failure = error.message;
+        } finally{
+            const error = await device.popErrorScope();
+            if (error !== null) failure = error.message;
+        }
+        return failure === undefined ? {
+            width
+        } : {
+            width: 0,
+            failure
+        };
+    }
+    const base = await probe(n);
+    if (base.width === 0) return base;
+    let workgroupLimit = n;
+    const limit = Math.min(device.limits.maxComputeWorkgroupSizeX, device.limits.maxComputeInvocationsPerWorkgroup);
+    for(let group = 2 * n; group <= limit; group *= 2){
+        if ((await probe(group)).width !== n) break;
+        workgroupLimit = group;
+    }
+    return {
+        width: n,
+        workgroupLimit
+    };
+}
 async function open(powerPreference, wanted, maxCanvasScale) {
     if (!navigator.gpu) {
         if (!globalThis.isSecureContext) {
@@ -213,6 +279,7 @@ async function open(powerPreference, wanted, maxCanvasScale) {
             throw error;
         }
     }
+    browserDevice.matrixSubgroup ??= await probeMatrixSubgroup(device, info);
     const id = ++nextDeviceId;
     devices.set(id, d);
     const limits = {};
@@ -225,6 +292,14 @@ async function open(powerPreference, wanted, maxCanvasScale) {
         subgroupMinSize: info.subgroupMinSize || 0,
         subgroupMaxSize: info.subgroupMaxSize || 0,
         subgroupSize: browserDevice.subgroupSize,
+        matrixSubgroup: browserDevice.matrixSubgroup,
+        subgroupMatrixConfigs: Array.from(info.subgroupMatrixConfigs ?? [], (c)=>({
+                componentType: c.componentType,
+                resultComponentType: c.resultComponentType,
+                M: c.M,
+                N: c.N,
+                K: c.K
+            })),
         features,
         limits,
         pipelineKeys: [
@@ -1347,52 +1422,71 @@ function forget(id, recid) {
     const d = devices.get(id);
     if (d !== undefined) d.recordings.delete(recid);
 }
-function replay(id, recids, commands, argbuffer, argdata) {
-    guarded(id, (d)=>{
-        const recordings = [
-            commands
-        ];
-        for (const r of recids){
-            const c = d.recordings.get(r);
-            if (c === undefined) throw new Error("no recording " + r);
-            recordings.push(c);
-        }
-        let enc = begin(d, argbuffer, argdata);
-        let staging = [];
-        let count = 0;
-        for (const recording of recordings){
+function replayCommands(d, recids, commands) {
+    return [
+        commands,
+        ...recids.map((r)=>{
+            const recording = d.recordings.get(r);
+            if (recording === undefined) throw new Error("no recording " + r);
+            return recording;
+        })
+    ];
+}
+function submitReplay(d, recordings, argbuffer, argdata, profile = null) {
+    const maxWorkgroups = d.device.limits.maxComputeWorkgroupsPerDimension;
+    let enc = begin(d, argbuffer, argdata);
+    let staging = [];
+    let count = 0;
+    let workgroups = 0;
+    try {
+        for (const [index, recording] of recordings.entries()){
             for(let offset = 0; offset < recording.length;){
-                if (count === 16) {
+                let next = offset;
+                while(next < recording.length && count < 16){
+                    const groups = recording[next].groups;
+                    const grid = groups === undefined ? 0 : groups[0] * groups[1] * groups[2];
+                    if (count !== 0 && workgroups + grid > maxWorkgroups) break;
+                    workgroups += grid;
+                    count++;
+                    next++;
+                }
+                if (next > offset) {
+                    const chunk = offset === 0 && next === recording.length ? recording : recording.slice(offset, next);
+                    encode(d, enc, chunk, staging, index === 0 ? null : profile);
+                    offset = next;
+                }
+                if (offset < recording.length) {
                     end(d, enc, staging, false);
                     enc = d.device.createCommandEncoder();
                     staging = [];
                     count = 0;
+                    workgroups = 0;
                 }
-                const length = Math.min(recording.length - offset, 16 - count);
-                const chunk = offset === 0 && length === recording.length ? recording : recording.slice(offset, offset + length);
-                encode(d, enc, chunk, staging);
-                count += length;
-                offset += length;
             }
         }
+        profile?.resolve(enc);
         end(d, enc, staging);
-    });
+        staging.length = 0;
+    } finally{
+        for (const buffer of staging)buffer.destroy();
+    }
+}
+function replay(id, recids, commands, argbuffer, argdata) {
+    guarded(id, (d)=>submitReplay(d, replayCommands(d, recids, commands), argbuffer, argdata));
 }
 async function profileReplay(id, recids, commands, argbuffer, argdata) {
     const d = dev(id);
-    const recordings = recids.map((r)=>{
-        const c = d.recordings.get(r);
-        if (c === undefined) throw new Error("no recording " + r);
-        return c;
-    });
-    const count = recordings.reduce((n, recording)=>n + recording.filter((c)=>c.op === "dispatch").length, 0);
+    const recordings = replayCommands(d, recids, commands);
+    const count = recordings.slice(1).reduce((n, recording)=>n + recording.filter((c)=>c.op === "dispatch").length, 0);
+    if (count === 0) {
+        submitReplay(d, recordings, argbuffer, argdata);
+        return [];
+    }
     const slotsPerSet = 4096;
     const total = 2 * count;
-    const staging = [], sets = [], dispatches = [];
+    const sets = [], dispatches = [];
     let resolve, out;
     try {
-        const enc = begin(d, argbuffer, argdata);
-        encode(d, enc, commands, staging);
         for(let slot = 0; slot < total; slot += slotsPerSet){
             sets.push(d.device.createQuerySet({
                 type: "timestamp",
@@ -1411,25 +1505,22 @@ async function profileReplay(id, recids, commands, argbuffer, argdata) {
                         endOfPassWriteIndex: begin + 1
                     }
                 };
+            },
+            resolve (enc) {
+                sets.forEach((set, i)=>enc.resolveQuerySet(set, 0, set.count, resolve, i * 4096 * 8));
+                enc.copyBufferToBuffer(resolve, 0, out, 0, size);
             }
         };
-        for (const c of recordings)encode(d, enc, c, staging, profile);
-        if (total > 0) {
-            const size = total * 8;
-            resolve = d.device.createBuffer({
-                size,
-                usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC
-            });
-            out = d.device.createBuffer({
-                size,
-                usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
-            });
-            sets.forEach((set, i)=>enc.resolveQuerySet(set, 0, set.count, resolve, i * 4096 * 8));
-            enc.copyBufferToBuffer(resolve, 0, out, 0, size);
-        }
-        end(d, enc, staging);
-        staging.length = 0;
-        if (total === 0) return [];
+        const size = total * 8;
+        resolve = d.device.createBuffer({
+            size,
+            usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC
+        });
+        out = d.device.createBuffer({
+            size,
+            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+        });
+        submitReplay(d, recordings, argbuffer, argdata, profile);
         await out.mapAsync(GPUMapMode.READ);
         d.check();
         const ticks = new BigUint64Array(out.getMappedRange());
@@ -1439,7 +1530,6 @@ async function profileReplay(id, recids, commands, argbuffer, argdata) {
                 ns: ticks[2 * i + 1] >= ticks[2 * i] ? Number(ticks[2 * i + 1] - ticks[2 * i]) : null
             }));
     } finally{
-        for (const s of staging)s.destroy();
         for (const set of sets)set.destroy();
         resolve?.destroy();
         out?.destroy();

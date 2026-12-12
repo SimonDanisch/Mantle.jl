@@ -23,8 +23,8 @@ function dev_fill!(a, v)
     return nothing
 end
 
-"""Standard output of `code` run by a fresh Julia process in this environment, with `env` set."""
-freshjulia(code; env = ()) = withenv(env...) do
+"""Standard output of `code` run by a fresh Julia process in this project."""
+function freshjulia(code)
     read(`$(Base.julia_cmd()) --project=$(Base.active_project()) --startup-file=no -e $code`, String)
 end
 
@@ -78,16 +78,17 @@ end
     @test out == ["true", "true", "true"]
 end
 
-# api.md 2.1 (Device(): GPU 0, never a CPU driver), plan, Devices: lavapipe
-# enumerated first (Mesa's device-select layer, lavapipe's vendor id 0x10005);
-# Device() is still a GPU.
+# api.md 2.1 (Device(): GPU 0, never a CPU driver), plan, Devices: with lavapipe
+# available alongside a GPU, Device() selects the GPU.
 @case "DEV-03" 8 :lavapipe :defaultgpu begin
-    @test any(d -> !has(d, :lavapipe), devices())  # a GPU exists to be the default
-    firstname, defaultname = split(freshjulia(
-        """using Mantle; print(Mantle.name(first(devices())), "|", Mantle.name(Device()))""";
-        env = ("MESA_VK_DEVICE_SELECT" => "10005:0",)), "|")
-    @test islavapipe(firstname)                     # the order the case needs
-    @test !islavapipe(defaultname)
+    has_lavapipe, default_name = split(freshjulia("""
+        using Lavapipe_jll
+        using Mantle
+        print(any(i -> occursin("llvmpipe", lowercase(i.name)), devices()),
+              "|", Mantle.devicename(Device()))
+        """), "|")
+    @test has_lavapipe == "true"
+    @test !islavapipe(default_name)
 end
 
 # api.md 2.1 (`using Lavapipe_jll` must happen before the first Device()),

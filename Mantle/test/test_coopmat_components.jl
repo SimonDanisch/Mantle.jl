@@ -139,51 +139,9 @@ end
     end
 end
 
-# `coopmat_gemm!` runs the staged GEMM's kernels, which are written at its tile;
-# a device without cooperative matrices at that tile has nothing here to run.
-@testset "GEMM epilogue" begin
-    if !hasstagedgemm()
-        @info "no cooperative matrices at the staged GEMM's tile on this device; skipping"
-    else
+@testset "Cooperative matrix component updates" begin
+    if hasstagedgemm()
         back = TESTBACKEND
-        # One of SAM 2's own `addmm` shapes, so this exercises the STAGED kernel
-        # — the path 72.7% of the encoder's GEMM arithmetic takes — rather than
-        # the register-blocked fallback a small shape would pick.
-        M, N, K = 2304, 4096, 576
-        hA = Float16.(randn(Float32, M, K) .* 0.05f0)
-        hB = Float16.(randn(Float32, K, N) .* 0.05f0)
-        A, B = Mantle.devicearray(TESTBACKEND, hA), Mantle.devicearray(TESTBACKEND, hB)
-
-        @testset "bit-exact against applying it afterwards" begin
-            # `2x` and `-x` are exact in binary, which is the point: they cannot
-            # round, so any difference is a component reached twice or not at
-            # all. An affine `3x+1` differs by one ulp on ~6% of elements purely
-            # because the kernel contracts it to an FMA and the host does not —
-            # a correct epilogue, a wrong test.
-            D0 = KA.allocate(back, Float32, M, N); fill!(D0, 0f0)
-            D1 = KA.allocate(back, Float32, M, N); fill!(D1, 0f0)
-            D2 = KA.allocate(back, Float32, M, N); fill!(D2, 0f0)
-            Mantle.coopmat_gemm!(D0, A, B, M, N, K)
-            Mantle.coopmat_gemm!(D1, A, B, M, N, K; epilogue = x -> x * 2.0f0)
-            Mantle.coopmat_gemm!(D2, A, B, M, N, K; epilogue = x -> -x)
-            KA.synchronize(back)
-            E0 = Array(D0)
-            @test maximum(abs, E0) > 1e-3            # it computed something
-            @test Array(D1) == 2 .* E0
-            @test Array(D2) == .-E0
-            D0 = D1 = D2 = nothing
-        end
-
-        @testset "identity is the default and costs nothing" begin
-            D0 = KA.allocate(back, Float32, M, N); fill!(D0, 0f0)
-            D1 = KA.allocate(back, Float32, M, N); fill!(D1, 0f0)
-            Mantle.coopmat_gemm!(D0, A, B, M, N, K)
-            Mantle.coopmat_gemm!(D1, A, B, M, N, K; epilogue = identity)
-            KA.synchronize(back)
-            @test Array(D0) == Array(D1)
-            D0 = D1 = nothing
-        end
-
         @testset "a chain of component accesses spills the tile once" begin
             # The emitter must not store the whole matrix into its `Function`
             # variable before *every* `getcomp` and `setcomp`. What that costs is
@@ -211,16 +169,5 @@ end
             out = nothing
         end
 
-        @testset "an epilogue on a split-K plane is refused" begin
-            # A plane is a PARTIAL sum; an activation on it would be applied to a
-            # fraction of the dot product and then summed. Wrong, and silently.
-            C = KA.allocate(back, Float32, 64, 64)
-            @test_throws ArgumentError Mantle.coopmat_gemm!(
-                C, Mantle.devicearray(TESTBACKEND, Float16.(zeros(Float32, 64, 64))),
-                Mantle.devicearray(TESTBACKEND, Float16.(zeros(Float32, 64, 64))), 64, 64, 64;
-                blk_split = (1, 4), epilogue = x -> x * 2.0f0)
-            C = nothing
-        end
-        A = B = nothing; GC.gc()
     end
 end

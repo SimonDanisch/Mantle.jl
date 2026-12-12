@@ -58,7 +58,7 @@ function write_inventory(root, output)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    root = length(ARGS) >= 1 ? abspath(ARGS[1]) : normpath(joinpath(@__DIR__, "../.."))
+    root = length(ARGS) >= 1 ? abspath(ARGS[1]) : normpath(joinpath(@__DIR__, "..", "..", "Mantle"))
     output = length(ARGS) >= 2 ? ARGS[2] : joinpath(@__DIR__, ".cache/inventory.toml")
     mkpath(dirname(output))
     println(write_inventory(root, output))

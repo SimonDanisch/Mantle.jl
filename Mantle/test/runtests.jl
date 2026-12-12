@@ -1,11 +1,22 @@
-# The suite runs on the machine's default device. Loaded before the first device,
-# Lavapipe_jll adds its software driver (docs/api.md §10, suite case DEV-04): the
-# only device of a headless runner, ranked after every GPU elsewhere.
-using Lavapipe_jll
+const TEST_LAVAPIPE = "--lavapipe" in ARGS
+const TEST_METAL = "--metal" in ARGS
+TEST_LAVAPIPE && include(joinpath(@__DIR__, "select_lavapipe.jl"))
+
 using Mantle, Test
+
+if TEST_METAL
+    availablebackends() == [:metal] || error("Metal CI requires Metal as the sole backend")
+    @info "Metal test device" device = Mantle.devicename(Mantle.Device())
+end
 
 include(joinpath(@__DIR__, "test_capabilities.jl"))
 include(joinpath(@__DIR__, "test_inventory.jl"))
+
+if TEST_LAVAPIPE
+    availablebackends() == [:vulkan] || error("Lavapipe CI requires the Vulkan backend")
+    name = Mantle.devicename(Mantle.Device())
+    occursin("llvmpipe", lowercase(name)) || error("Expected Lavapipe, selected $name")
+end
 
 # ONE outer testset around everything, and the reason is the failure mode the
 # comment below already describes — from the other side.
@@ -20,6 +31,18 @@ include(joinpath(@__DIR__, "test_inventory.jl"))
 # Nested, they record and the run continues; the summary at the bottom is still
 # one number and the process still exits non-zero.
 @testset "Mantle.jl" begin
+
+if TEST_LAVAPIPE || TEST_METAL
+    @testset "CI device can exercise the shared suite" begin
+        dev = Mantle.Device()
+        @test Mantle.supports_graphics(dev)
+        @test Mantle.supports_mesh_pipeline(dev)
+        @test !Mantle.supports_procedural_traversal(dev) || Mantle.supports_hwtlas(dev)
+        @test !TEST_LAVAPIPE || Mantle.supports_procedural_traversal(dev)
+        @test Mantle.supportspredicate(dev)
+        @test get(ENV, "MANTLE_TEST_WINDOWS", "1") != "0"
+    end
+end
 
 # The device vocabulary belongs to the `Shaders` package; Lava only lowers it.
 include(joinpath(@__DIR__, "test_matrix_vocabulary.jl"))
@@ -267,7 +290,7 @@ include(joinpath(@__DIR__, "test_lowering.jl"))
 # Whether a ray query through an accel is a call already; no device needed.
 
 # The isubd example's pass A (adaptive refinement) against a CPU reference written
-# independently of it (`examples/isubd/reference.jl`, vendored from
+# independently of it (`test/fixtures/isubd/reference.jl`, vendored from
 # koehlerson/mantle_mwe), key sets compared as EXACT integers. Unguarded and not
 # under `vulkan/`: it asks `Mantle.defaultbackend()`, so it runs everywhere.
 include(joinpath(@__DIR__, "test_isubd_mesh.jl"))
@@ -422,11 +445,6 @@ foreachbackend(joinpath(@__DIR__, "test_device_selection.jl"))
 foreachbackend(joinpath(@__DIR__, "test_fastdiv.jl"))
 foreachbackend(joinpath(@__DIR__, "test_fft.jl"))
 foreachbackend(joinpath(@__DIR__, "test_gemv.jl"))
-# Under `test/vulkan/` and guarded, because it is that backend's: it builds a
-# Vulkan device and asserts `Mantle.gemv_split`, a rule with no core
-# default and no other backend's answer. It sat in the section above, whose
-# stated assertion is that its files need no GPU, so on a machine with no Vulkan
-# driver it threw from the first line of its testset rather than being skipped.
 foreachbackend(joinpath(@__DIR__, "test_gemv_splitk.jl"))
 foreachbackend(joinpath(@__DIR__, "test_launch_plan_key.jl"))
 foreachbackend(joinpath(@__DIR__, "test_workgroup_sort.jl"))
@@ -439,8 +457,6 @@ foreachbackend(joinpath(@__DIR__, "test_multiindex_getindex.jl"))
 foreachbackend(joinpath(@__DIR__, "test_double_indirect.jl"))
 foreachbackend(joinpath(@__DIR__, "test_const_table_index.jl"))
 foreachbackend(joinpath(@__DIR__, "test_gemm_fp16_accum.jl"))
-foreachbackend(joinpath(@__DIR__, "test_gemm_staged.jl"))
-foreachbackend(joinpath(@__DIR__, "test_gemm_staged_scalar.jl"))
 foreachbackend(joinpath(@__DIR__, "test_negative_offset_loads.jl"))
 foreachbackend(joinpath(@__DIR__, "test_bar_memcpy_sync.jl"))
 
@@ -616,7 +632,8 @@ else
         # never `==` a `Symbol` — the comparison read false for every backend
         # and the child died on an empty `only`.
         bename = string(nameof(typeof(WINDOW_BE)))
-        child = """using Mantle, Test
+        child = """$TEST_LAVAPIPE && include($(repr(joinpath(@__DIR__, "select_lavapipe.jl"))))
+            using Mantle, Test
             found = [b for b in Mantle.eachbackend() if string(nameof(typeof(b))) == $(repr(bename))]
             isempty(found) && error("child: no backend named $bename here; loaded: " *
                                     string(collect(Mantle.eachbackend())))
@@ -624,7 +641,7 @@ else
             include($(repr(joinpath(@__DIR__, "test_inventory.jl"))))
             @testset $(repr(wf)) begin
                 include($(repr(joinpath(@__DIR__, wf))))
-                save_test_inventory()
+                save_test_inventory(; check_unrecorded = $(TEST_LAVAPIPE || TEST_METAL))
             end"""
         cmd = `$(Base.julia_cmd()) --project=$(Base.active_project()) -e $child`
         # `append`: both streams name one file, and opened twice without it each
@@ -649,5 +666,5 @@ else
 end
 end
 
-save_test_inventory("suite")
+save_test_inventory("suite"; check_unrecorded = TEST_LAVAPIPE || TEST_METAL)
 end  # @testset "Mantle.jl"

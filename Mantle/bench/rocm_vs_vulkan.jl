@@ -1,6 +1,6 @@
 # The same Mantle graph on two backends: Lava/Vulkan and AMDGPU/ROCm.
 #
-#     julia --project=. bench/rocm_vs_vulkan.jl
+#     julia --project=Mantle bench/rocm_vs_vulkan.jl
 #
 # One device, two drivers, so what differs is the runtime and not the hardware:
 # a Radeon 8060S (gfx1151, Strix Halo, 20 WGPs, 32 MB Infinity Cache, 112 GiB
@@ -94,6 +94,7 @@
 # graph holds the address and not the value.
 
 using Mantle, KernelAbstractions, LinearAlgebra
+import MantleBLAS
 import AMDGPU
 using KernelAbstractions: @kernel, @index, @Const
 const M = Mantle
@@ -102,7 +103,7 @@ const RB = AMDGPU.rocBLAS
 # The backend under test. An extension once Mantle declares the weak dependency;
 # until then this is how it is loaded.
 isdefined(Main, :MantleROCmExt) ||
-    include(joinpath(@__DIR__, "..", "ext", "MantleROCmExt.jl"))
+    include(joinpath(@__DIR__, "..", "Mantle", "ext", "MantleROCmExt.jl"))
 const RE = Main.MantleROCmExt
 RE.__init__()
 
@@ -277,7 +278,7 @@ function gemms()
     for (cnt, mt, kt, nt) in SAM2_GEMMS
         m, n, k = nt, mt, kt
         a, b, c = gemmarrays(vdev, m, n, k)
-        l = timeit(() -> Mantle.coopmat_gemm!(c, a, b, m, n, k), vdev)
+        l = timeit(() -> MantleBLAS.gemm!(c, a, b), vdev)
         ar, br, cr = gemmarrays(rdev, m, n, k)
         # rocBLAS submits to the task's stream, and `timeit` waits for the device's.
         r = AMDGPU.stream!(rdev.stream) do
@@ -306,7 +307,7 @@ function gemmaccuracy(m = 2304, n = 4096, k = 576)
     ref = Float32.(ah) * Float32.(bh)
     A = M.Buffer(vdev, vec(ah)); B = M.Buffer(vdev, vec(bh)); C = M.Buffer(vdev, zeros(Float16, m * n))
     a = reshape(M.storage(A), m, k); b = reshape(M.storage(B), k, n); c = reshape(M.storage(C), m, n)
-    Mantle.coopmat_gemm!(c, a, b, m, n, k); M.waitidle(vdev)
+    MantleBLAS.gemm!(c, a, b); M.waitidle(vdev)
     Ar = M.Buffer(rdev, vec(ah)); Br = M.Buffer(rdev, vec(bh)); Cr = M.Buffer(rdev, zeros(Float16, m * n))
     ar = reshape(M.storage(Ar), m, k); br = reshape(M.storage(Br), k, n); cr = reshape(M.storage(Cr), m, n)
     Cr2 = M.Buffer(rdev, zeros(Float16, m * n)); cr2 = reshape(M.storage(Cr2), m, n)

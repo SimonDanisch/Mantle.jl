@@ -73,8 +73,6 @@ end
 loadframework(name::AbstractString) =
     (Libdl.dlopen("/System/Library/Frameworks/$name.framework/$name"); nothing)
 
-# `staged_gemm_tile` is core's (`array/gemm.jl`); a method here would be an
-# overwrite. Metal devices decline the staged GEMM by their 8x8 `caps` tile.
 
 # Metal counts compilations of compute kernels and render stages. A total for cache
 # hits also needs Metal's compute lookup counter, when the loaded version exposes it.

@@ -56,7 +56,11 @@ jobs:
           JULIA_TEST_RECORD_PASSES: ${{ matrix.julia == '1.13' && 'true' || 'false' }}
           MANTLE_TEST_INVENTORY: ${{ matrix.julia == '1.13' && format('{0}/mantle-tests', runner.temp) || '' }}
         run: |
-          ${{ matrix.backend == 'vulkan' && 'xvfb-run -a' || '' }} julia --project=Mantle --color=yes -e 'using Pkg; Pkg.instantiate(); Pkg.test(; julia_args = `--check-bounds=auto`)'
+          set --
+          if [ "${{ matrix.backend }}" = vulkan ]; then
+            set -- xvfb-run -a
+          fi
+          "$@" julia --project=Mantle --color=yes -e 'using Pkg; Pkg.instantiate(); Pkg.test(; julia_args = `--check-bounds=auto`, test_args = ARGS)' -- "${{ matrix.backend == 'vulkan' && '--lavapipe' || '--metal' }}"
       - uses: actions/upload-artifact@v4
         if: ${{ always() && !cancelled() && matrix.julia == '1.13' }}
         with:
@@ -97,9 +101,9 @@ jobs:
         working-directory: Mantle
         run: |
           python -m pip install mkdocs==1.6.1
-          python -m mkdocs build --strict
+          python -m mkdocs build --config-file docs/mkdocs.yml --strict
       - uses: actions/upload-artifact@v4
         with:
           name: mantle-docs
-          path: Mantle/site/
+          path: docs/site/
           if-no-files-found: error

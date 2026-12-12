@@ -68,7 +68,7 @@ else
 
     # Driven through the portable `Window(backend, w, h)` and not a backend's
     # own window type, so nothing here reaches for a backend module.
-    include(joinpath(@__DIR__, "..", "bench", "two_scatters.jl"))
+    include(joinpath(@__DIR__, "fixtures", "window", "two_scatters.jl"))
 
     # Reads along rows and writes down columns, which is the shape of anything
     # that shades a g-buffer, and the one the workgroup size matters for.
@@ -335,7 +335,7 @@ else
         # A chain where stage k reads t[k] and writes t[k+1]: only adjacent
         # transients are ever live together, so every other one can share bytes.
         # This is the allocator from the headless tests, driving real memory.
-        include(joinpath(@__DIR__, "..", "bench", "chain.jl"))
+        include(joinpath(@__DIR__, "fixtures", "window", "chain.jl"))
         dev = M.Device(TESTBACKEND)
         # No window: the graph never names one. The benchmark's frame loop copies
         # the framebuffer into `raw` and blits the chain's output to a window by
@@ -365,7 +365,7 @@ else
         # plan's buffer barrier is global, so one covers the passes after it
         # (`test_recorded_buffer_sync.jl`): fewer barriers than passes, at least
         # one, and a second run of the chains reproduces the first.
-        include(joinpath(@__DIR__, "..", "bench", "independent.jl"))
+        include(joinpath(@__DIR__, "fixtures", "window", "independent.jl"))
         dev = M.Device(TESTBACKEND)
         emitted(pl) = count(pp -> !isempty(pp.pre), pl.passes)
         unaliased = Base.invokelatest(build_interleaved, dev, 1 << 12, 8, 6; alias = false)
@@ -623,7 +623,7 @@ else
         # pair is also what makes the test unsatisfiable by a degenerate answer —
         # emitting nothing fails the first, one unconditional barrier per pass
         # fails the second.
-        include(joinpath(@__DIR__, "..", "bench", "independent.jl"))
+        include(joinpath(@__DIR__, "fixtures", "window", "independent.jl"))
         dev = M.Device(TESTBACKEND)
         SR = M.Storage{M.BufferKind,M.ReadOnly}
         SW = M.Storage{M.BufferKind,M.WriteOnly}
@@ -671,7 +671,7 @@ else
         # Persistent buffers and no aliasing on purpose: an alias handover is a
         # hazard between two resources that never mention each other, so it comes
         # from the placer and not from any usage sequence. It has its own test.
-        include(joinpath(@__DIR__, "..", "bench", "stress.jl"))
+        include(joinpath(@__DIR__, "fixtures", "window", "stress.jl"))
         dev = M.Device(TESTBACKEND)
         nbufs, npasses, seeds = 5, 12, 1:20
 
@@ -712,7 +712,7 @@ else
         #     at least as wide; a write-only alias barrier does not make a
         #     subsequent read visible
         #   - comparing every transient is meaningless once they are aliased
-        include(joinpath(@__DIR__, "..", "bench", "fuzz.jl"))
+        include(joinpath(@__DIR__, "fixtures", "window", "fuzz.jl"))
         r = Base.invokelatest(fuzzcases, M.Device(TESTBACKEND), 1:20)
         @test r.wrong == 0
         @test r.emitted_total > 0
@@ -848,7 +848,7 @@ else
         # compute what the CPU replay says. Checked absolutely rather than by
         # comparing the two: agreement alone would also be satisfied by both being
         # wrong the same way.
-        include(joinpath(@__DIR__, "..", "bench", "fuzz.jl"))
+        include(joinpath(@__DIR__, "fixtures", "window", "fuzz.jl"))
         dev = M.Device(TESTBACKEND)
         for pol in (M.Overlap(), M.Compact())
             r = Base.invokelatest(fuzzcases, dev, 1:12; passes = 12, policy = pol)
@@ -914,7 +914,7 @@ else
         # Two 1000x750 targets whose lifetimes do not overlap. The placer should
         # give the second the first's bytes, and the result must not change:
         # target A is copied out before B is rendered, so sharing is legal.
-        include(joinpath(@__DIR__, "..", "bench", "targets.jl"))
+        include(joinpath(@__DIR__, "fixtures", "window", "targets.jl"))
         dev = M.Device(TESTBACKEND)
         # The same points for both: `cloud` is random, so two graphs built from
         # separate calls differ for a reason that has nothing to do with aliasing.
@@ -1763,7 +1763,7 @@ else
         # keeps `typemax(Int)` as its first pass and reaches the placer as an
         # inverted span. That reported the allocator's internals for a mistake in
         # the graph, and named neither the transient nor what to do about it.
-        include(joinpath(@__DIR__, "..", "bench", "chain.jl"))
+        include(joinpath(@__DIR__, "fixtures", "window", "chain.jl"))
         dev = M.Device(TESTBACKEND)
         g = M.Graph(dev)
         used = M.Transient.Buffer(g, Float32, 1 << 10)

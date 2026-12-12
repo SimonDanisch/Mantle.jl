@@ -21,6 +21,7 @@ KI.supports_shuffle(::LavaDevice, ::Type{T}) where {T} = T in KI_SHFL_TYPES
 Shaders.supports_tensor_addressing(b::LavaDevice) = b.coopmat2.tensor_addressing
 Shaders.supports_coopmat_perelement(b::LavaDevice) = b.coopmat2.per_element_operations
 Shaders.supports_coopmat_reduce(b::LavaDevice) = b.coopmat2.reductions
+Shaders.supports_coopmat_convert(b::LavaDevice) = b.coopmat2.conversions
 Shaders.supports_flexible_coopmat_shapes(b::LavaDevice) = b.coopmat2.flexible_dimensions
 
 """
@@ -61,8 +62,7 @@ rangefreegroup(k::KI.Kernel{LavaDevice}) = KI.launch_configuration(k).workgroups
 Device-side value for KI's type derivation; holds no resource. `KI.launch`
 receives the original arguments and holds their resources itself.
 """
-KI.argconvert(::LavaDevice, a::LavaArray{T,N}) where {T,N} =
-    LavaDeviceArray{T,N}(Ptr{T}(bda_address(a)), a.dims)
+KI.argconvert(::LavaDevice, a::LavaArray) = kernelarray(a)
 KI.argconvert(::LavaDevice, x) = x
 
 # `tt` is ignored: the signature is compiled from the actual arguments at
