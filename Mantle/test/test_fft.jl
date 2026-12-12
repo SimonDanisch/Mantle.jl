@@ -1,30 +1,12 @@
-# `Mantle.fft!` — batched 1D FFT, ported from VkFFT.
-#
-# The oracle is a **naive O(N²) DFT in Float64**, not another FFT. That is
-# deliberate and it is the point of the file: an FFT compared against an FFT
-# shares every indexing assumption, so a transposed butterfly or an off-by-one in
-# the Stockham scatter agrees with itself. The direct sum shares nothing. It is
-# O(N²), which is why the exhaustive size sweep stops at 1024 and the large sizes
-# are checked by round-trip and by Parseval instead.
-#
-# Three properties, because they fail independently:
-#
-#   * *values* — against the DFT, every power of two through the whole plan
-#     space (pure radix 8, leading radix 2, leading radix 4).
-#   * *round trip* — `ifft(fft(x))/N == x`. Catches a forward/inverse sign error
-#     that the forward check alone cannot, because both would be wrong the same
-#     way only if the twiddle sign were right.
-#   * *Parseval* — `sum|X|² == N sum|x|²`. Independent of the ordering of the
-#     output, so it catches a permutation bug that a value check on a symmetric
-#     input would miss.
-#
-# The batch axis is swept alongside, including counts that do NOT divide the
-# workgroup group size — `fftgroup` has to fall back to 1 there, and a partial
-# group would read past the end of the batch.
+# Numerical checks for Mantle's eager and recorded FFTL transforms.
 
 using Test, KernelAbstractions
+import FFTL
 include(joinpath(@__DIR__, "testbackend.jl"))
 const KA = KernelAbstractions
+
+include(joinpath(@__DIR__, "test_fftl_extension.jl"))
+FFTLExtensionTests.run(Mantle.Device(TESTBACKEND))
 
 "The direct sum. Float64 throughout so it is the reference, not a competitor."
 function dftref(x::Vector{ComplexF64}, sign::Int = -1)
@@ -36,20 +18,6 @@ relerr(got, want) = maximum(abs, got .- want) / maximum(abs, want)
 
 @testset "fft" begin
     backend = TESTBACKEND
-
-    @testset "the plan covers every power of two" begin
-        # k % 3 picks the leading stage: 0 none, 1 radix 2, 2 radix 4.
-        for k in 3:12
-            N = 1 << k
-            T, lead = Mantle.fftplan(N)
-            @test T == N ÷ 8
-            @test lead == (k % 3 == 0 ? 1 : (k % 3 == 1 ? 2 : 4))
-            # the plan must actually reconstruct N
-            @test lead * 8^Int(round(log(8, N ÷ lead))) == N
-        end
-        @test_throws ArgumentError Mantle.fftplan(96)    # not a power of two
-        @test_throws ArgumentError Mantle.fftplan(4)     # below the radix-8 floor
-    end
 
     @testset "values against a Float64 DFT" begin
         for N in (8, 16, 32, 64, 128, 256, 512, 1024)
@@ -94,42 +62,7 @@ relerr(got, want) = maximum(abs, got .- want) / maximum(abs, want)
         end
     end
 
-    @testset "the group planner respects its bounds" begin
-        # It must never emit a partial group, exceed the workgroup limit, or
-        # claim more than half the shared budget — the last is what keeps more
-        # than one workgroup resident per SM.
-        for N in (64, 128, 256, 512, 1024, 4096), nbatch in (1, 3, 8, 64, 1000)
-            T, _ = Mantle.fftplan(N)
-            g = Mantle.fftgroup(N, T, nbatch, 1024, 49152)
-            @test g >= 1
-            @test nbatch % g == 0
-            @test g * T <= 1024
-            @test 2 * sizeof(Float32) * N * g <= 49152 ÷ 2 || g == 1
-        end
-    end
-
-    @testset "mixed radix reaches the sizes the audio models need" begin
-        # This is the reason the mixed path exists. Two of the three audio
-        # models are NOT powers of two, so the tuned radix-8 kernel covers
-        # exactly one of them.
-        @test Mantle.fftplan_mixed(400) == (8, 5, 5, 2)     # Whisper mel
-        @test Mantle.fftplan_mixed(960) == (8, 8, 5, 3)     # DeepFilterNet3
-        @test Mantle.fftplan_mixed(4096) == (8, 8, 8, 8)    # Demucs
-        @test Mantle.fftplan_mixed(97) === nothing          # prime: needs Rader
-        for radices in ((1,2),(0,),(2.0,))
-            @test_throws ArgumentError Mantle.fftplan_mixed(16;radices)
-        end
-        for RS in ((8,5,5,2), (8,8,5,3), (8,4,3), (5,4,3))
-            @test prod(RS) |> Mantle.fftplan_mixed == RS
-        end
-
-        # Sizes with `reps > 1` in a stage are the ones that caught the
-        # gather/scatter aliasing bug — a stage of radix r < Rmax has more
-        # butterflies than threads, so the second pass reads slots the first has
-        # already overwritten unless they are staged. 96 and 400 both hit it; 40
-        # does not,
-        # because its read and write sets happened to be disjoint. Keep all
-        # three.
+    @testset "mixed-radix lengths" begin
         for N in (6, 10, 12, 15, 20, 24, 40, 48, 60, 96, 120, 125, 400, 480, 960)
             h = ComplexF32.(randn(ComplexF64, N))
             d = KA.allocate(backend, ComplexF32, N)
@@ -179,44 +112,14 @@ relerr(got, want) = maximum(abs, got .- want) / maximum(abs, want)
         @test relerr(ComplexF64.(S), want) < 1.0f-4
     end
 
-    @testset "both shared-memory layouts agree" begin
-        # `skew` is off by measurement, not by correctness — so the padded
-        # addressing has to stay right, or turning it on to test another device
-        # would silently produce garbage.
-        for N in (64, 512, 1024)
-            h = ComplexF32.(randn(ComplexF64, N, 4))
-            d = KA.allocate(backend, ComplexF32, N, 4)
-            copyto!(d, h)
-            a = Array(Mantle.fft!(similar(d), d; skew = false))
-            c = Array(Mantle.fft!(similar(d), d; skew = true))
-            KA.synchronize(backend)
-            @test relerr(ComplexF64.(c), ComplexF64.(a)) < 1.0f-5
-        end
-    end
-
-    @testset "shared selection refuses incomplete or oversized groups" begin
-        c = (; workgrouplimit=1024,sharedbudget=49152)
-        src = zeros(ComplexF32,64,3); dst=similar(src)
-        for group in (0,-1,2,4,128)
-            @test_throws ArgumentError Mantle.fft_config(dst,src,c;group)
-        end
-        config = Mantle.fft_config(dst,src,c;group=3,skew=true)
-        @test config == (64,8,1,3,3)
-        @test only(Mantle.fftany_launches(dst,src,c;skew=true)).args[6] === Val(true)
-        @test isempty(Mantle.fftany_launches(zeros(ComplexF32,64,0),zeros(ComplexF32,64,0),c))
-        large = zeros(ComplexF32,4096,2)
-        @test_throws ArgumentError Mantle.fft_config(similar(large),large,c;group=2)
-        @test_throws ArgumentError Mantle.fftmixed_config(dst,src,(),c)
-        @test_throws DimensionMismatch Mantle.rfft_geometry(zeros(ComplexF32,33,2),zeros(Float32,64,3))
+    @testset "shape validation and empty batches" begin
         g = Mantle.Graph(Mantle.Device(backend))
         before = length(g.passes)
-        @test_throws DimensionMismatch Mantle.rfft_dispatch!(g,zeros(ComplexF32,33,3),
-            zeros(Float32,64,3),zeros(ComplexF32,16,6),zeros(ComplexF32,16,6))
-        @test_throws DimensionMismatch Mantle.irfft_dispatch!(g,zeros(Float32,64,3),
-            zeros(ComplexF32,33,2),zeros(ComplexF32,64,3),zeros(ComplexF32,64,3))
+        @test_throws DimensionMismatch Mantle.rfft_dispatch!(g, zeros(ComplexF32, 33, 2), zeros(Float32, 64, 3))
+        @test_throws DimensionMismatch Mantle.irfft_dispatch!(g, zeros(Float32, 64, 3), zeros(ComplexF32, 33, 2))
         @test length(g.passes) == before
-        empty = KA.allocate(backend,Float32,64,0)
-        @test size(Mantle.rfft(empty)) == (33,0)
+        empty = KA.allocate(backend, Float32, 64, 0)
+        @test size(Mantle.rfft(empty)) == (33, 0)
     end
 
     @testset "recorded complex FFTs share eager selection" begin
@@ -225,7 +128,7 @@ relerr(got, want) = maximum(abs, got .- want) / maximum(abs, want)
             h = randn(ComplexF32,N,3)
             src = Mantle.Buffer(dev,h); dst=Mantle.Buffer(dev,ComplexF32,size(h))
             g = Mantle.Graph(dev)
-            Mantle.fftany_dispatch!(g,dst,src;inverse,skew=true)
+            Mantle.fftany_dispatch!(g,dst,src; inverse)
             pl = Mantle.Plan(g;budget=Inf)
             try
                 Mantle.record!(pl)
@@ -243,18 +146,14 @@ relerr(got, want) = maximum(abs, got .- want) / maximum(abs, want)
 
     @testset "recorded real FFT and inverse preserve batches" begin
         dev = Mantle.Device(backend)
-        for N in (64,400)
+        for N in (15,64,400)
             h=randn(Float32,N,2); H=N÷2
             src=Mantle.Buffer(dev,h)
             half=Mantle.Buffer(dev,ComplexF32,(H+1,2))
             out=Mantle.Buffer(dev,Float32,size(h))
             g=Mantle.Graph(dev)
-            packed=Mantle.Transient.Buffer(g,ComplexF32,H,2)
-            spectrum=Mantle.Transient.Buffer(g,ComplexF32,H,2)
-            full=Mantle.Transient.Buffer(g,ComplexF32,N,2)
-            transformed=Mantle.Transient.Buffer(g,ComplexF32,N,2)
-            Mantle.rfft_dispatch!(g,half,src,packed,spectrum)
-            Mantle.irfft_dispatch!(g,out,half,full,transformed;scale=1f0/N)
+            Mantle.rfft_dispatch!(g, half, src)
+            Mantle.irfft_dispatch!(g, out, half; scale = 1f0 / N)
             pl=Mantle.Plan(g;budget=Inf)
             try
                 Mantle.record!(pl)

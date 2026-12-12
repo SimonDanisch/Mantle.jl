@@ -1,3 +1,3 @@
 # `vertex_index`, `instance_index`, the `frag_coord` family, `SHADER_BUILTINS`
-# and `clip_y` are declared in Lava's device vocabulary, not here: Mantle depends on Lava,
-# so Lava could not override Mantle's names without a bridge per name.
+# and `clip_y` are declared in the device vocabulary (`Shaders`), not here: every backend
+# overlays the one declaration, so no backend needs a bridge per name.

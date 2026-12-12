@@ -16,7 +16,7 @@ end
 
 @inline mesh_output_value(a, v) = eltype(a)(NamedTuple{fieldnames(eltype(a))}(v))
 
-@inline function Lava.set_mesh_vertex!(o::SoftwareMeshOutput, slot::Integer, v::NamedTuple)
+@inline function Shaders.set_mesh_vertex!(o::SoftwareMeshOutput, slot::Integer, v::NamedTuple)
     @inbounds o.vertices[o.vertex_base + Int32(slot)] = mesh_output_value(o.vertices, v)
     flat = Base.structdiff(v, NamedTuple{fieldnames(eltype(o.vertices))})
     if !isempty(flat)
@@ -27,13 +27,13 @@ end
         arity = Int32(fieldcount(eltype(o.primitives)))
         if s % arity == 0
             p = s ÷ arity + Int32(1)
-            p <= o.max_primitives && Lava.set_mesh_primitive_data!(o, p, flat)
+            p <= o.max_primitives && Shaders.set_mesh_primitive_data!(o, p, flat)
         end
     end
     return nothing
 end
 
-@generated function Lava.set_mesh_primitive_data!(o::SoftwareMeshOutput, slot::Integer,
+@generated function Shaders.set_mesh_primitive_data!(o::SoftwareMeshOutput, slot::Integer,
                                                 v::NamedTuple{Names}) where {Names}
     writes = [:(@inbounds getfield(o.flat, $(QuoteNode(name)))[i] = getfield(v, $(QuoteNode(name))))
               for name in Names]
@@ -45,25 +45,25 @@ end
     end
 end
 
-@inline function Lava.set_mesh_triangle!(o::SoftwareMeshOutput, slot::Integer, a::Integer, b::Integer, c::Integer)
+@inline function Shaders.set_mesh_triangle!(o::SoftwareMeshOutput, slot::Integer, a::Integer, b::Integer, c::Integer)
     @inbounds o.primitives[o.primitive_base + Int32(slot)] = (Int32(a), Int32(b), Int32(c))
     return nothing
 end
 
-@inline function Lava.set_mesh_line!(o::SoftwareMeshOutput, slot::Integer, a::Integer, b::Integer)
+@inline function Shaders.set_mesh_line!(o::SoftwareMeshOutput, slot::Integer, a::Integer, b::Integer)
     @inbounds o.primitives[o.primitive_base + Int32(slot)] = (Int32(a), Int32(b))
     return nothing
 end
 
-@inline function Lava.set_mesh_point!(o::SoftwareMeshOutput, slot::Integer, a::Integer)
+@inline function Shaders.set_mesh_point!(o::SoftwareMeshOutput, slot::Integer, a::Integer)
     @inbounds o.primitives[o.primitive_base + Int32(slot)] = (Int32(a),)
     return nothing
 end
 
-@inline function Lava.set_mesh_outputs!(o::SoftwareMeshOutput, nv::Integer, np::Integer)
+@inline function Shaders.set_mesh_outputs!(o::SoftwareMeshOutput, nv::Integer, np::Integer)
     # A native Vulkan mesh shader takes these values from the first invocation
     # in uniform control flow. Use the same writer for compute expansion.
-    if Lava.mesh_thread_index() == 1
+    if Shaders.mesh_thread_index() == 1
         @inbounds o.counts[o.group] = (Int32(nv), Int32(np))
     end
     return nothing

@@ -361,8 +361,43 @@ clamp01(x) = clamp(x, 0.0f0, 1.0f0)
             @inbounds h[i] = hypot(x[i], y[i])
             @inbounds c[i] = abs(complex(x[i], y[i]))
         end
+        @kernel function clamp_int_kernel!(out, x)
+            i = @index(Global, Linear)
+            @inbounds out[i] = clamp(x[i], 0, 1)
+        end
+        @kernel function clamp_bounds_kernel!(out, x, lo, hi)
+            i = @index(Global, Linear)
+            @inbounds out[i] = clamp(x[i], lo[i], hi[i])
+        end
+        # A NaN passes through, as Base's comparisons pass it, and so does the sign of a
+        # zero between the bounds. NVIDIA (RTX 3070 Laptop, driver 621.47) made Base's
+        # comparisons and selects its min and max: NaN came back as 0 and -0.0 as 0.0.
+        for T in testeltypes(Float16, Float32, Float64)
+            cx = T[NaN, -NaN, -0.0, 0.0, -1, 2, 0.25, 1, Inf, -Inf]
+            co = Mantle.devicearray(TESTBACKEND, zeros(T, length(cx)))
+            clamp_int_kernel!(TESTBACKEND)(co, Mantle.devicearray(TESTBACKEND, cx); ndrange = length(cx))
+            KA.synchronize(TESTBACKEND)
+            @test isequal(Array(co), clamp.(cx, 0, 1))
+            # every combination, with NaN and signed-zero bounds and `lo > hi`
+            v = T[NaN, -0.0, 0.0, -1, 2, 0.25, 1, Inf, -Inf]
+            x, lo, hi = (T[t[k] for t in Iterators.product(v, v, v)][:] for k in 1:3)
+            out = Mantle.devicearray(TESTBACKEND, zeros(T, length(x)))
+            clamp_bounds_kernel!(TESTBACKEND)(out, Mantle.devicearray(TESTBACKEND, x), Mantle.devicearray(TESTBACKEND, lo),
+                                              Mantle.devicearray(TESTBACKEND, hi); ndrange = length(x))
+            KA.synchronize(TESTBACKEND)
+            @test isequal(Array(out), clamp.(x, lo, hi))
+            # integer bounds that round to `T`, up and down: Base compares the values
+            n = 2^precision(T)
+            v, b = T[n, n + 2, n + 4, NaN, -0.0, 0], Int64[n-1:n+4; 0]
+            x = T[t[1] for t in Iterators.product(v, b, b)][:]
+            lo, hi = (Int64[t[k] for t in Iterators.product(v, b, b)][:] for k in 2:3)
+            out = Mantle.devicearray(TESTBACKEND, zeros(T, length(x)))
+            clamp_bounds_kernel!(TESTBACKEND)(out, Mantle.devicearray(TESTBACKEND, x), Mantle.devicearray(TESTBACKEND, lo),
+                                              Mantle.devicearray(TESTBACKEND, hi); ndrange = length(x))
+            KA.synchronize(TESTBACKEND)
+            @test isequal(Array(out), clamp.(x, lo, hi))
+        end
         for T in testeltypes(Float32, Float64)
-            # a NaN passes through, as Base's comparisons pass it
             cx = T[NaN, -0.0, 0.0, -1, 2, 0.25, Inf, -Inf]
             co = Mantle.devicearray(TESTBACKEND, zeros(T, length(cx)))
             clamp_kernel!(TESTBACKEND)(co, Mantle.devicearray(TESTBACKEND, cx); ndrange = length(cx))

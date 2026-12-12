@@ -460,7 +460,7 @@ end
     # `KernelInterface` cooperative matrix.
     if native_test_mode() && hasstagedgemm()
         dev = M.Device(TESTBACKEND)
-        t = Mantle.staged_gemm_tile()
+        t = Mantle.GEMM_TILE
         n = 64
         C = M.devicearray(dev, zeros(Float32, n, n))
         A = M.devicearray(dev, ones(Float16, n, n))
@@ -472,5 +472,50 @@ end
         # The extent and the `Val` are not accesses, which is the property the
         # scalar cases above pin and which a coopmat kernel must not break.
         @test all(u -> u === M.NOTOUCH, tt[4:end])
+    end
+end
+
+# A long straight-line kernel: `N` element updates, each through a call the walk
+# summarises once.
+@noinline acc_long_term(x, y) = x * y + 1f0
+@generated function acc_long!(dst, a, b, ::Val{N}) where {N}
+    body = [:(@inbounds dst[i + $k] = acc_long_term(a[i + $k], b[i + $(k + 1)]) + dst[i + $k])
+            for k in 0:N-1]
+    quote
+        i = KI.get_global_id().x
+        $(body...)
+        return nothing
+    end
+end
+
+@testset "inferred access: the walk grows with the kernel, not faster" begin
+    # A new MantleBLAS split-K kernel's first `kitouches` took up to 34 s. Inference
+    # running the kernel's `@generated` body was all of it but 0.1 s, and the compile
+    # reuses that inference. The walk itself stays linear in the IR, pinned here
+    # by its allocations, which a re-walk per argument or per statement multiplies.
+    dev = M.Device(TESTBACKEND)
+    dst = M.devicearray(dev, Float32, 2048)
+    a = M.devicearray(dev, Float32, 2048)
+    b = M.devicearray(dev, Float32, 2048)
+    function walk(N)
+        argT = map(x -> M.devicetype(dev, x), (dst, a, b, Val(N)))
+        interp = M.kernelinterpreter(dev, acc_long!, Tuple{argT...})
+        # A summary cache of its own: every call walks the whole kernel again.
+        w() = M.inferring(() -> M.accessof(interp, acc_long!, argT; cache = nothing), dev)
+        touches = w()              # infers
+        return touches, (@allocated w()), (@elapsed w())
+    end
+    try
+        t1, bytes1, _ = walk(500)
+        t2, bytes2, seconds2 = walk(1000)
+        @test t1 == t2 == [M.NOTOUCH, M.OPAQUE, M.READ, M.READ, M.NOTOUCH]
+        # Twice the statements, twice the bytes (15 and 31 MB on Lavapipe).
+        @test bytes2 < 2.5 * bytes1
+        # 26 ms on Lavapipe for ~14,000 statements.
+        @test seconds2 < 2.0
+    finally
+        M.unsafe_free!(dst)
+        M.unsafe_free!(a)
+        M.unsafe_free!(b)
     end
 end

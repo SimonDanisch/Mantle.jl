@@ -6,8 +6,8 @@
 # the ones the access walk inferred. They were `Lava.Const` wrappers, and Julia inferred
 # every kernel twice: once for the walk, once for the compile. Pinned here: which
 # arguments are read-only, that the compile finds the walk's inference, that their
-# uniform loads are NonWritable, and that every launch path still computes the same
-# results.
+# uniform loads are NonWritable unless the kernel writes them through a handle the walk
+# does not follow, and that every launch path still computes the same results.
 
 using Test, Mantle
 import Mantle.Lava
@@ -100,19 +100,59 @@ function ro_add_first!(dst, src)
     return
 end
 
+"""
+Whether `kernel` reads Float32 data through a NonWritable member. Lava reads the argument
+buffer and the arguments' bytes through such members whatever the flags say: nothing
+writes them while the kernel runs.
+"""
+function floatnonwritable(kernel)
+    d = Lava.disassemble_spirv(kernel.spirv_bytes)
+    return any(m -> occursin(Regex(m[1] * raw" = OpTypeStruct %float(\s|$)"), d),
+               eachmatch(r"OpMemberDecorate (%\w+) 0 NonWritable", d))
+end
+
+"The kernel a launch of `f` on `args` compiles, with the read-only flags `flags`."
+compiledkernel(dev, f, args, flags) =
+    Lava.compile_or_lookup(Lava.lava_kernel_job(f, Tuple{map(x -> M.devicetype(dev, x), args)...};
+        workgroup_size = (64, 1, 1), features = dev.features, readonly = flags))
+
 @testset "a read-only argument's uniform loads are NonWritable" begin
     dev = M.Device(TESTBACKEND)
     a = M.devicearray(dev, zeros(Float32, 16))
     b = M.devicearray(dev, ones(Float32, 16))
-    nonwritable(f, flags) = occursin("NonWritable", Lava.disassemble_spirv(
-        Lava.compile_or_lookup(Lava.lava_kernel_job(f, Tuple{map(x -> M.devicetype(dev, x), (a, b))...};
-            workgroup_size = (64, 1, 1), features = dev.features, readonly = flags)).spirv_bytes))
+    nonwritable(f, flags) = floatnonwritable(compiledkernel(dev, f, (a, b), flags))
     @test nonwritable(ro_add_first!, 0b10)
     @test !nonwritable(ro_add_first!, 0)
     # Per invocation only: nothing to gain from NonWritable but a driver free to move it.
     @test !nonwritable(ro_add_one!, 0b10)
     KI.@launch dev ndrange=16 ro_add_first!(a, b)
     @test Array(a) == fill(2f0, 16)
+end
+
+# Writes `x` through a handle stored in `table`, which the access walk does not follow:
+# the launch flags `x` read-only, and the compile sees the write.
+function ro_handle_write!(out, table, x)
+    i = KI.get_global_id().x
+    if i == 1
+        inner = @inbounds table[1]
+        @inbounds inner[1] = 5f0
+        @inbounds out[1] = x[1]
+    end
+    return nothing
+end
+
+@testset "a buffer written through a stored handle is not read as read-only" begin
+    dev = M.Device(TESTBACKEND)
+    x = M.devicearray(dev, Float32[1, 2, 3, 4])
+    table = M.devicearray(dev, [KI.argconvert(dev, x)])
+    out = M.devicearray(dev, zeros(Float32, 4))
+    raw = (out, table, x)
+    mask = M.readonlymask(nothing, M.argument_usage(dev, ro_handle_write!, raw, 4, nothing),
+                          M.resolve(dev, raw))
+    @test !floatnonwritable(compiledkernel(dev, ro_handle_write!, raw, mask))
+    KI.@launch dev ndrange=4 ro_handle_write!(out, table, x)
+    @test Array(out) == Float32[5, 0, 0, 0]
+    @test Array(x) == Float32[5, 2, 3, 4]
 end
 
 @testset "read-only broadcast reaches the launch plan" begin

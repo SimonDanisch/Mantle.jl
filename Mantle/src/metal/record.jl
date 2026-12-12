@@ -247,7 +247,7 @@ function Mantle.compile_dispatch(c::Mantle.Compile{<:MetalDevice}, d::Mantle.Dis
     # pipeline gets `indirect = true`, which the KI wrapper does not set.
     if !Mantle.buildskernel(d.kernel, dev)
         entry = icb_name(string(nameof(typeof(d.kernel))))
-        kernel = recordedkernel(Metal.mtlconvert(d.kernel), args, entry)
+        kernel = recordedkernel(dev, Metal.mtlconvert(d.kernel), args, entry)
         threads, groups = Mantle.ki_launch_extents(KI.Kernel(metalbackend(dev), kernel), nd, d.group)
         state = recorded_state(dev, kernel)
         recargs, nbytes = recorded_args(dev, (state, d.kernel, args...), argoff)
@@ -261,7 +261,7 @@ function Mantle.compile_dispatch(c::Mantle.Compile{<:MetalDevice}, d::Mantle.Dis
     # `maxthreads`. `callgroup`, not `nothing`: a `DynamicSize` kernel's launch
     # workgroup size lives only there, and a different size here would
     # desynchronise a body that reads its size from a `Val` argument.
-    kernel, shape = Mantle.tunedlaunch(ctx -> recordedkernel(obj.f, (Metal.mtlconvert(ctx), args...), entry),
+    kernel, shape = Mantle.tunedlaunch(ctx -> recordedkernel(dev, obj.f, (Metal.mtlconvert(ctx), args...), entry),
                                        (k, nd) -> Mantle.defaultgroup(nd, k.maxthreads),
                                        obj, nd, Mantle.callgroup(obj, d.group))
     adapted = (Metal.mtlconvert(shape.ctx), args...)
@@ -273,12 +273,14 @@ function Mantle.compile_dispatch(c::Mantle.Compile{<:MetalDevice}, d::Mantle.Dis
 end
 
 """
-    recordedkernel(f, adapted, entry) -> kernel
+    recordedkernel(dev, f, adapted, entry) -> kernel
 
 `f` compiled for the converted arguments `adapted`, for an indirect command
 buffer, under the entry name `entry`. Refuses a kernel with device-side logging,
 whose launch path allocates a log buffer per launch; a recorded plan has no
-per-launch path, so run the plan without recording it to use the log.
+per-launch path, so run the plan without recording it to use the log. Refuses one
+whose threadgroup memory is more than `dev` has: an indirect command buffer
+encodes it without the check Metal.jl's launch makes.
 
 Every callee is inlined (`always_inline`), as Mantle's render stages are. Apple's
 compiler intermittently gets a call wrong in a large kernel: in Hikari's general
@@ -288,9 +290,10 @@ closure taking the 48-byte instance matrix by reference, its result through
 launch of the same kernel on the same data. The same call in a small kernel is
 right, and inlined it is right; nothing in the LLVM handed over is undefined.
 """
-function recordedkernel(f, adapted::Tuple, entry::String)
+function recordedkernel(dev::MetalDevice, f, adapted::Tuple, entry::String)
     kernel = Metal.mtlfunction(f, Tuple{map(Core.Typeof, adapted)...}; name = entry, indirect = true,
                                always_inline = true)
+    Mantle.checkworkgroupmemory(dev, entry, Int(kernel.pipeline.staticThreadgroupMemoryLength))
     kernel.loggingEnabled && throw(ArgumentError(
         "record!: kernel $(entry) was compiled with device-side logging, whose " *
         "launch path allocates a log buffer per launch. A recorded plan has no " *
@@ -775,7 +778,7 @@ later `patchwriter!`.
 """
 function auxcommand!(e::MetalRecorder, f, adapted::Tuple, name::String;
                      groups::Integer = 1, threads::Integer = 1, pack::Bool = true)
-    kernel = recordedkernel(f, adapted, name)
+    kernel = recordedkernel(e.dev, f, adapted, name)
     state = recorded_state(e.dev, kernel)
     args, nbytes = recorded_args(e.dev, (state, f, adapted...), e.auxcursor)
     e.auxcursor += Mantle.argalign(nbytes)

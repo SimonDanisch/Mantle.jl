@@ -7,6 +7,7 @@
 # a one-element integer array (`len[1] = n`).
 
 using LinearAlgebra: mul!
+import FFTL
 
 function ea_scale!(x, s)
     i = KI.get_global_id().x
@@ -67,14 +68,17 @@ cudamodule() = Base.require(Base.PkgId(Base.UUID("052768ef-5323-5732-b1bb-66c8b6
     A = MantleArray(d, reshape(testdata(Float32, 4096; seed = 2), 64, 64))
     B = MantleArray(d, reshape(testdata(Float32, 4096; seed = 3), 64, 64))
     C = MantleArray(d, Float32, 64, 64)
-    z = MantleArray(d, ComplexF32.(x))
-    for op in (() -> mul!(C, A, B), () -> Mantle.fft(z))
-        k = calls(d, :compilekernel)
-        _, diag = counted(op, d)
-        @test submitcount(diag) >= 1
-        @test calls(d, :compilekernel) - k == submitcount(diag)   # one submission per launch
-    end
+    k = calls(d, :compilekernel)
+    _, diag = counted(() -> mul!(C, A, B), d)
+    @test submitcount(diag) >= 1
+    @test calls(d, :compilekernel) - k == submitcount(diag)
     @test Array(C) ≈ Array(A) * Array(B)
+    z = MantleArray(d, ComplexF32.(x))
+    k = calls(d, :compilekernel)
+    spectrum, diag = counted(() -> Mantle.fft(z), d)
+    @test submitcount(diag) >= 1
+    @test calls(d, :compilekernel) > k
+    @test Array(spectrum) ≈ FFTL.fft(ComplexF32.(x))
     img = Image(d, Float32, 16, 16)
     _, diag = counted(() -> clear!(d, img, 1f0), d)
     @test submitcount(diag) == 1

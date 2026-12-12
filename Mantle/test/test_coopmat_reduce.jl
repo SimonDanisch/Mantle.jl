@@ -37,7 +37,7 @@ usage.
 using Test, Mantle, KernelAbstractions
 import Lava
 include(joinpath(@__DIR__, "testbackend.jl"))
-using Lava: AcceleratedMatrix, Accumulator, CoopMatReduce, coopmat_reduce
+using Shaders: AcceleratedMatrix, Accumulator, CoopMatReduce, coopmat_reduce
 const KA = KernelAbstractions
 const RT = Mantle.GEMM_TILE
 
@@ -57,7 +57,7 @@ end
 
 @testset "coopmat_reduce: OpCooperativeMatrixReduceNV" begin
     backend = TESTBACKEND
-    if !Lava.supports_coopmat_reduce(backend)
+    if !Shaders.supports_coopmat_reduce(backend)
         @info "no cooperative-matrix reductions on this device; skipping" Mantle.devicename(Mantle.Device(backend))
     else
         # One subgroup, at the width a cooperative-matrix kernel runs at.

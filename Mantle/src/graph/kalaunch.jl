@@ -292,7 +292,7 @@ function bake(c::Compile, d::Dispatch)
             "$(typeof(dev)) cannot run one: its `run!` submits a recording it " *
             "built as a command buffer, and a host call cannot be written into " *
             "one. Declare the operation as dispatches instead — on this backend " *
-            "a GEMM is `coopmat_gemm!`, which records like any other dispatch."))
+            "declare an array product with `array_mul_dispatch!` or use a package's graph GEMM."))
         return Call(d.kernel, d.args, dev)
     end
     # A `KI.Kernel` takes the same `ndrange`/`workgroupsize` keywords as a

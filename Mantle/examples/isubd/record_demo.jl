@@ -3,7 +3,7 @@ using Mantle, Makie, RayMakie, GeometryBasics
 
 include(joinpath(@__DIR__, "mantle_isubd.jl"))
 include(joinpath(@__DIR__, "isubd_gui.jl"))
-include(joinpath(@__DIR__, "..", "..", "..", "Makie", "docs", "fake_interaction.jl"))
+include(joinpath(@__DIR__, "..", "..", "..", "..", "Makie", "docs", "fake_interaction.jl"))
 using .FakeInteraction: Wait, MouseTo, LeftClick, LeftDown, LeftUp, Lazy, Scroll, relative_pos
 
 backend = Mantle.defaultbackend()

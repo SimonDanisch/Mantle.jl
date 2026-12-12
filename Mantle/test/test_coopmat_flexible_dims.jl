@@ -13,25 +13,26 @@
 # tests the KHR path under a flexible-sounding name), and the result is compared
 # against a CPU reference elementwise.
 using Test, Mantle, KernelAbstractions
+import Shaders
 import Lava
 include(joinpath(@__DIR__, "testbackend.jl"))
 const KA = KernelAbstractions
-const AMg = Lava.AcceleratedMatrix
+const AMg = Shaders.AcceleratedMatrix
 
 @kernel cpu = false unsafe_indices = true function flexdim_mul!(C, @Const(A), @Const(B))
-    a = Lava.coopmat_load(AMg{Float16,64,16,Lava.MatrixA}, pointer(A), 1, 64)
-    b = Lava.coopmat_load(AMg{Float16,16,16,Lava.MatrixB}, pointer(B), 1, 16)
-    c = Lava.coopmat_muladd(a, b, Lava.coopmat_zero(AMg{Float32,64,16,Lava.Accumulator}))
+    a = Shaders.coopmat_load(AMg{Float16,64,16,Shaders.MatrixA}, pointer(A), 1, 64)
+    b = Shaders.coopmat_load(AMg{Float16,16,16,Shaders.MatrixB}, pointer(B), 1, 16)
+    c = Shaders.coopmat_muladd(a, b, Shaders.coopmat_zero(AMg{Float32,64,16,Shaders.Accumulator}))
     Mantle.copyto!(pointer(C), 1, 64, c)
 end
 
 @testset "coopmat2 flexible dimensions" begin
-    if !Mantle.caps(TESTBACKEND).coopmat || !Lava.supports_flexible_coopmat_shapes(TESTBACKEND)
+    if !Mantle.caps(TESTBACKEND).coopmat || !Shaders.supports_flexible_coopmat_shapes(TESTBACKEND)
         @info "flexible dimensions unavailable — skipping"
     else
         # The premise. If some device DOES report a 64-row shape, this test is
         # exercising the ordinary KHR path and proves nothing about flexibility.
-        @test !any(s -> s.M == 64 && s.N == 16 && s.K == 16, Lava.matrix_shapes(TESTBACKEND))
+        @test !any(s -> s.M == 64 && s.N == 16 && s.K == 16, Shaders.matrix_shapes(TESTBACKEND))
 
         back = TESTBACKEND
         # A cooperative matrix is subgroup-scoped, so the launch is exactly one

@@ -3,6 +3,8 @@
 
 using Test, Mantle
 
+import Shaders
+
 const ROOT = dirname(dirname(pathof(Mantle)))
 const BACKEND_DIRS = ["vulkan", "metal"]
 
@@ -53,11 +55,16 @@ function backendsources()
     extdir = joinpath(ROOT, "ext")
     for f in (isdir(extdir) ? readdir(extdir) : String[])
         p = joinpath(extdir, f)
-        # An extension is a file, or a directory of them (`MantleWebGPUExt/`). Read
-        # as one file, the directory's methods were nobody's, and a name answered only
-        # by WebGPU counted as a core default once the extension loaded.
-        files = isdir(p) ? [joinpath(r, g) for (r, _, gs) in walkdir(p) for g in gs if endswith(g, ".jl")] :
-                endswith(f, ".jl") ? [p] : String[]
+        # A standalone entry point can include implementation files from a sibling
+        # directory. Only count that directory as part of the owning extension.
+        if isfile(joinpath(p, "$f.jl"))
+            files = [joinpath(r, g) for (r, _, gs) in walkdir(p) for g in gs if endswith(g, ".jl")]
+        elseif endswith(f, ".jl") && isfile(p)
+            files = [p; [joinpath(extdir, m.captures[1]) for m in
+                         eachmatch(r"^include\(\"([^\"]+\.jl)\"\)"m, read(p, String))]]
+        else
+            continue
+        end
         !isempty(files) && :caps in definednames(files) && (d[f] = files)
     end
     return d
@@ -83,6 +90,16 @@ const BACKEND_SPECIFIC_FUNCS = Set{Symbol}([
     :emitreadback!, :readbackbinding,     # native buffer transfer, only where nativebuffercopy(dev); others record a copy kernel
     :readstamps,                          # GPU timestamp pools only; a host profiler reads none (`collect!`)
     :submitpiece!,                        # backends that do not batch pieces; the others answer `submitrecording!`
+    :fftl_transform!, :fftl_dispatch!,    # FFTL supplies these on all supported backends
+])
+
+# CUDA currently launches array kernels through KernelInterface. It does not
+# provide Mantle's native graph arena, recording, or submission tokens.
+const CUDA_ARRAY_ONLY_FUNCS = Set([
+    :rawalloc, :rawfree, :constraintof, :compatible, :deviceview,
+    :upload!, :download, :devicecopy!, :ledger, :probe_device_memory_budget,
+    :save_pipeline_cache!, :fence, :passed, :issued, :awaittoken!,
+    :closerecording!, :workgroupsize,
 ])
 
 # Known missing implementations. New omissions and resolved entries both fail the guard.
@@ -118,7 +135,10 @@ const UNIMPLEMENTED_BACKEND_FUNCS = Set{Symbol}([
     core, _ = sourcefiles()
     coredefs = definednames(core)
     backendfiles = reduce(vcat, values(bysrc))
-    isbackendfile(f) = any(b -> occursin(b, string(f)), backendfiles)
+    # Every extension's source is a backend's, also one that is a directory
+    # (`MantleWebGPUExt/`) and is loaded only because its trigger package is.
+    isbackendfile(f) = any(b -> occursin(b, string(f)), backendfiles) ||
+        startswith(string(f), joinpath(ROOT, "ext"))
 
     # Read implementation presence from all backend source trees. Inspect defaults in
     # method tables, excluding extensions and test doubles: neither supplies a core default.
@@ -136,7 +156,9 @@ const UNIMPLEMENTED_BACKEND_FUNCS = Set{Symbol}([
     for n in Mantle.BACKEND_VOCABULARY
         n in BACKEND_SPECIFIC_FUNCS && continue
         hasdefault(n) && continue
-        all(d -> n in d, values(defs)) || push!(lonely, n)
+        all(defs) do (backend, names)
+            n in names || (backend == "MantleCUDAExt.jl" && n in CUDA_ARRAY_ONLY_FUNCS)
+        end || push!(lonely, n)
     end
     backends = sort(collect(keys(defs)))
     new = sort(collect(setdiff(Set(lonely), UNIMPLEMENTED_BACKEND_FUNCS)); by = string)
@@ -173,7 +195,6 @@ end
     twice = sort(collect(intersect(nullary(core), nullary(backend))); by = string)
     isempty(twice) || @info "0.2b no-argument methods defined in core and in a backend tree" twice
     @test isempty(twice)
-    @test :staged_gemm_tile in nullary(core)
 end
 
 # 0.3: backend vocabulary methods with neither driver operations nor delegation are
@@ -234,60 +255,12 @@ end
 
 # 0.4: core names no driver in code, except the exact backend-loader imports.
 #
-# Lava is two things to Mantle: the Vulkan backend's compiler, which core must not
-# name, and the home of the device vocabulary (`Lava/src/vocabulary/`: matrices,
-# tensors, graphics and mesh stages, `DeviceCaps`) that every backend lowers and
-# core is written against. Core may name Lava for the second only.
-
-"Every name `Lava/src/vocabulary/` defines at top level."
-function vocabulary_names()
-    dir = joinpath(pkgdir(Mantle.Lava), "src", "vocabulary")
-    out = Set{Symbol}()
-    stripname(x) = x isa Expr && x.head in (:curly, :<:, :where, :(::)) ? stripname(x.args[1]) : x
-    function signame(x)
-        while x isa Expr && x.head in (:where, :(::))
-            x = x.args[1]
-        end
-        return x isa Expr && x.head === :call ? stripname(x.args[1]) : x
-    end
-    function def(ex)
-        ex isa Expr || return
-        if ex.head in (:block, :toplevel, :const, :macrocall)
-            foreach(def, ex.args)
-        elseif ex.head === :struct
-            n = stripname(ex.args[2]); n isa Symbol && push!(out, n)
-        elseif ex.head in (:abstract, :primitive)
-            n = stripname(ex.args[1]); n isa Symbol && push!(out, n)
-        elseif ex.head === :function
-            n = signame(ex.args[1]); n isa Symbol && push!(out, n)
-        elseif ex.head === :(=)
-            # `f(x) = …`, `const X = …`, and the alias `const A{T} = B{T, …}`
-            lhs = ex.args[1]
-            n = lhs isa Expr && lhs.head === :curly ? stripname(lhs) : signame(lhs)
-            n isa Symbol && push!(out, n)
-        end
-    end
-    for f in readdir(dir; join = true)
-        endswith(f, ".jl") && def(Meta.parseall(read(f, String)))
-    end
-    return out
-end
-
-"""`code` without the places it names Lava for the vocabulary: `Lava.x` and
-`using/import Lava: x, …` for vocabulary names `x`, and a bare `import Lava`."""
-function withoutvocabulary(code::AbstractString, voc)
-    code = replace(code, r"\bLava\.(\w+!?)" => m -> Symbol(m[6:end]) in voc ? "" : m)
-    stmt = r"^[ \t]*(?:using|import)[ \t]+Lava[ \t]*:((?:[^\n]*,[ \t]*\n)*[^\n]*)$"m
-    code = replace(code, stmt => function (m)
-        names = Symbol.(strip.(split(replace(m, r"^[ \t]*(?:using|import)[ \t]+Lava[ \t]*:" => ""), ',')))
-        all(in(voc), names) ? "" : m
-    end)
-    return replace(code, r"^[ \t]*import[ \t]+Lava[ \t]*$"m => "")
-end
+# Not even Lava: the device vocabulary core is written against (matrices, tensors,
+# graphics and mesh stages, `DeviceCaps`) is the `Shaders` package's, which every
+# backend lowers, and Lava is only the Vulkan backend's compiler.
 
 @testset "0.4 core names no backend" begin
     core, _ = sourcefiles()
-    voc = vocabulary_names()
     # `VulkanAPI`, `MetalAPI`, `WebGPUAPI` are core's own marker types and the
     # suffix is deliberate — `sync/backend.jl` explains that a marker called
     # `Vulkan` shadows the package inside this module. They are not violations.
@@ -295,7 +268,7 @@ end
     hits = Tuple{String,String}[]
     for p in core
         for m in eachmatch(r"\b(Lava\w*|lava_\w+|Vulkan\w*|vk_\w+|VK_\w+|MTL\w*|mtl[a-z]\w*)\b",
-                           withoutvocabulary(codeonly(read(p, String)), voc))
+                           codeonly(read(p, String)))
             occursin(markers, m.match) && continue
             # `/` on every OS, so the pinned exceptions below match on Windows too.
             push!(hits, (replace(relpath(p, ROOT), '\\' => '/'), m.match))
@@ -306,10 +279,6 @@ end
     extra = sort(hits) != sort(allowed) ? hits : Tuple{String,String}[]
     isempty(extra) || @info "0.4 backend names in core" count = length(hits) first10 = first(hits, 10)
     @test sort(hits) == sort(allowed)
-    # The filter is not vacuous: it drops vocabulary names and nothing else.
-    @test :MatrixShape in voc && :vertex_index in voc && !(:lava_compile in voc)
-    @test occursin("Lava", withoutvocabulary("Lava.lava_compile(f)", voc))
-    @test !occursin("Lava", withoutvocabulary("Lava.supports(b, s)", voc))
 end
 
 # The device returned by an array must resolve to the same device and pool that
@@ -411,7 +380,7 @@ end
     # memory), `supports_tessellation`, which Metal answers through core's `false` now
     # that core refuses tessellation (`checkstages`; the old regex had read Metal's
     # call to it as a definition), and `adopt!`, core's identity that Metal (and the
-    # ROCm extension, not scanned here) answer. 34 with `submitlimit`: only RADV caps
+    # CUDA extension, not scanned here) answer. 34 with `submitlimit`: only RADV caps
     # the command buffers of one submission, so only Vulkan answers it. 35 with
     # `compilekernels!`: compiling a plan's kernels at once needs a thread-safe
     # compiler, and only Lava's is known to be; Metal compiles each in turn. 36 with

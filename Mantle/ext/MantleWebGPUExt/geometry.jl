@@ -18,32 +18,32 @@ end
 
 @inline outputconvert(a, v) = eltype(a)(NamedTuple{fieldnames(eltype(a))}(v))
 
-@inline function Lava.set_mesh_vertex!(o::GeometryOutput, i::Integer, v::NamedTuple)
+@inline function Shaders.set_mesh_vertex!(o::GeometryOutput, i::Integer, v::NamedTuple)
     @inbounds o.vertices[o.vertex_base + Int32(i)] = outputconvert(o.vertices, v)
     return nothing
 end
 
-@inline function Lava.set_mesh_primitive_data!(o::GeometryOutput, i::Integer, v::NamedTuple)
+@inline function Shaders.set_mesh_primitive_data!(o::GeometryOutput, i::Integer, v::NamedTuple)
     @inbounds o.flat[o.primitive_base + Int32(i)] = outputconvert(o.flat, v)
     return nothing
 end
 
-@inline function Lava.set_mesh_triangle!(o::GeometryOutput, i::Integer, a::Integer, b::Integer, c::Integer)
+@inline function Shaders.set_mesh_triangle!(o::GeometryOutput, i::Integer, a::Integer, b::Integer, c::Integer)
     @inbounds o.primitives[o.primitive_base + Int32(i)] = (Int32(a), Int32(b), Int32(c))
     return nothing
 end
 
-@inline function Lava.set_mesh_line!(o::GeometryOutput, i::Integer, a::Integer, b::Integer)
+@inline function Shaders.set_mesh_line!(o::GeometryOutput, i::Integer, a::Integer, b::Integer)
     @inbounds o.primitives[o.primitive_base + Int32(i)] = (Int32(a), Int32(b))
     return nothing
 end
 
-@inline function Lava.set_mesh_point!(o::GeometryOutput, i::Integer, a::Integer)
+@inline function Shaders.set_mesh_point!(o::GeometryOutput, i::Integer, a::Integer)
     @inbounds o.primitives[o.primitive_base + Int32(i)] = (Int32(a),)
     return nothing
 end
 
-@inline function Lava.set_mesh_outputs!(o::GeometryOutput, ::Integer, n::Integer)
+@inline function Shaders.set_mesh_outputs!(o::GeometryOutput, ::Integer, n::Integer)
     @inbounds o.counts[o.group] = Int32(n)
     return nothing
 end

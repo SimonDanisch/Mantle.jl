@@ -17,6 +17,8 @@
 module TestGraphicsMetal
 
 using Test, Mantle, Metal, LLVM, GPUCompiler
+
+import Shaders
 import Lava
 using Metal: MTL
 using Mantle: StageOut
@@ -263,7 +265,7 @@ end
 end
 
 function gfx_pointsize_vertex(verts::GfxTri, vid::VertexID, out::StageOut{GfxOnlyPos})
-    Lava.set_point_size!(4f0)
+    Shaders.set_point_size!(4f0)
     Base.unsafe_store!(out, GfxOnlyPos(verts.v[Int(vid.value) + 1]))
     return nothing
 end
@@ -351,14 +353,14 @@ end
 # Written the way Mantle's shaders are: Lava's `vertex_index()` as a free call, not
 # as a declared parameter, reaching Metal through the stage method table.
 function gfx_builtin_vertex(verts::GfxTri, out::StageOut{GfxOnlyPos})
-    Base.unsafe_store!(out, GfxOnlyPos(verts.v[Lava.vertex_index()]))
+    Base.unsafe_store!(out, GfxOnlyPos(verts.v[Shaders.vertex_index()]))
     return nothing
 end
 
 function gfx_builtin_fragment(out::StageOut{GfxFOut})
     # Reading the interpolated position is what makes this a stage input rather than
     # a constant-folded shader.
-    x = Lava.frag_coord_x()
+    x = Shaders.frag_coord_x()
     Base.unsafe_store!(out, GfxFOut((0f0, x > -1f0 ? 1f0 : 0f0, 0f0, 1f0)))
     return nothing
 end

@@ -1,4 +1,4 @@
-# `discard()` is KernelInterface's, and it throws a fragment away.
+# `discard()` is the device vocabulary's (`Shaders`), and it throws a fragment away.
 #
 # It was never declared there. Lava defined it by overriding
 # `Mantle.discard() = …`, and a qualified definition CREATES the
@@ -13,13 +13,14 @@
 # every backend with graphics, with the same assertions.
 
 using Test, Mantle
+import Shaders
 using Mantle: Vec4f
 using ColorTypes: BGRA
 using ColorTypes.FixedPointNumbers: N0f8
 
-@testset "discard is declared by Lava's device vocabulary" begin
+@testset "discard is declared by the device vocabulary" begin
     # Mantle re-exports the vocabulary's function, not a copy of its own.
-    @test Mantle.discard === Mantle.discard
+    @test Mantle.discard === Shaders.discard
     # On the host it SAYS something, like every other shader builtin, rather
     # than being a MethodError. Before the declaration, the only method on a
     # Vulkan machine was Lava's device overlay, so this was a MethodError there

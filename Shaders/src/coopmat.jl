@@ -307,6 +307,9 @@ supports_coopmat_perelement(::KI.Backend) = false
 """    supports_coopmat_reduce(backend)::Bool — [`coopmat_reduce`](@ref) is available. The fallback is `false`."""
 supports_coopmat_reduce(::KI.Backend) = false
 
+"""Whether [`coopmat_convert`](@ref) can change a matrix accumulator's use to A or B."""
+supports_coopmat_convert(::KI.Backend) = false
+
 """
     supports_flexible_coopmat_shapes(backend)::Bool
 

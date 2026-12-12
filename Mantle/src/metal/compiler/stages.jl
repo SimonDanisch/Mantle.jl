@@ -203,6 +203,30 @@ end
 writes_point_size(mod::LLVM.Module) =
     haskey(mod.globals, POINT_SIZE_GLOBAL) && !isempty(mod.globals[POINT_SIZE_GLOBAL].uses)
 
+"""Whether the stage in `mod` calls `set_frag_depth!`."""
+writes_frag_depth(mod::LLVM.Module) =
+    haskey(mod.globals, FRAG_DEPTH_GLOBAL) && !isempty(mod.globals[FRAG_DEPTH_GLOBAL].uses)
+
+"""
+    redirect_output_global!(mod, name, entry, slot)
+
+Point every store to the output global `name` at `slot`, a stack slot of `entry`, and
+erase the global. Only the entry is left using it by then: stages are inlined into
+their entry, so a use anywhere else is a body `stage_return!` never saw.
+"""
+function redirect_output_global!(mod::LLVM.Module, name::String, entry::LLVM.Function, slot)
+    gv = mod.globals[name]
+    for use in collect(gv.uses)
+        u = use.user
+        (u isa LLVM.StoreInst && LLVM.parent(LLVM.parent(u)) == entry) ||
+            error("@$name is used by a $(typeof(u)) outside the " *
+                  "entry; only a store inlined into it is expected")
+        LLVM.operands(u)[2] = slot
+    end
+    erase!(gv)
+    return nothing
+end
+
 """
     stage_return!(job, mod, f; pointsize = false) -> LLVM.Function
 
@@ -210,6 +234,8 @@ Turn `f(args..., out::Ptr{T})` into `f(args...) -> T`.
 
 With `pointsize`, the returned struct has one more field after `T`'s: a `float`
 holding what `set_point_size!` stored, `[[point_size]]` once `retag_stage!` tags it.
+`fragdepth` does the same for what `set_frag_depth!` stored, `[[depth(any)]]`, after
+the point size's field when there are both.
 The global it stored into becomes a stack slot, initialised to 1, and every exit
 returns the slot's value in that field. Last rather than second, where SpriteKit's
 `PointSprite_VertexFunc` puts it: the output list is matched to the fields by
@@ -219,7 +245,7 @@ Returns the new entry. `f` is erased and the new function takes its name, so
 callers must re-look-up the entry afterwards.
 """
 function stage_return!(@nospecialize(job::CompilerJob), mod::LLVM.Module, f::LLVM.Function;
-                       pointsize::Bool = false)
+                       pointsize::Bool = false, fragdepth::Bool = false)
     ft = f.function_type
     params = collect(ft.parameters)
     isempty(params) &&
@@ -234,7 +260,7 @@ function stage_return!(@nospecialize(job::CompilerJob), mod::LLVM.Module, f::LLV
     # a PACKED struct of VECTORS, and a struct of arrays is a different type that
     # the Metal loader rejects.
     T_jl  = stage_output_type(job)
-    T_out = air_output_struct(T_jl; pointsize)
+    T_out = air_output_struct(T_jl; pointsize, fragdepth)
 
     new_ft = LLVM.FunctionType(T_out, params[1:(end - 1)])
     new_f = LLVM.Function(mod, "", new_ft)
@@ -245,6 +271,7 @@ function stage_return!(@nospecialize(job::CompilerJob), mod::LLVM.Module, f::LLV
 
     slot = nothing
     psslot = nothing
+    fdslot = nothing
     @dispose builder = IRBuilder() begin
         entry = BasicBlock(new_f, "conversion")
         position!(builder, LLVM.at_end(entry))
@@ -252,6 +279,9 @@ function stage_return!(@nospecialize(job::CompilerJob), mod::LLVM.Module, f::LLV
             psslot = alloca!(builder, LLVM.FloatType(), "point_size")
             store!(builder, LLVM.ConstantFP(1f0), psslot)
         end
+        # No initial value to speak of: the depth is part of what a fragment stage
+        # returns (`stage_fragment_out`), so every exit has stored it.
+        fragdepth && (fdslot = alloca!(builder, LLVM.FloatType(), "frag_depth"))
 
         # The body keeps writing to a pointer; it just points at a stack slot now.
         # Cast into the address space the old parameter had, so nothing in the
@@ -292,6 +322,10 @@ function stage_return!(@nospecialize(job::CompilerJob), mod::LLVM.Module, f::LLV
                 ps = load!(builder, LLVM.FloatType(), psslot)
                 out = insert_value!(builder, out, ps, fieldcount(T_jl))
             end
+            if fragdepth
+                fd = load!(builder, LLVM.FloatType(), fdslot)
+                out = insert_value!(builder, out, fd, fieldcount(T_jl) + pointsize)
+            end
             ret!(builder, out)
         end
         erase!(inst)
@@ -303,19 +337,8 @@ function stage_return!(@nospecialize(job::CompilerJob), mod::LLVM.Module, f::LLV
     replace_metadata_uses!(f, new_f)
     erase!(f)
     new_f.name = fn
-    if pointsize
-        # Only the clone is left using the global now. Stages are inlined into their
-        # entry, so a store anywhere else is a body this pass never saw.
-        gv = mod.globals[POINT_SIZE_GLOBAL]
-        for use in collect(gv.uses)
-            u = use.user
-            (u isa LLVM.StoreInst && LLVM.parent(LLVM.parent(u)) == new_f) ||
-                error("@$POINT_SIZE_GLOBAL is used by a $(typeof(u)) outside the " *
-                      "entry; only a store inlined into it is expected")
-            LLVM.operands(u)[2] = psslot
-        end
-        erase!(gv)
-    end
+    pointsize && redirect_output_global!(mod, POINT_SIZE_GLOBAL, new_f, psslot)
+    fragdepth && redirect_output_global!(mod, FRAG_DEPTH_GLOBAL, new_f, fdslot)
     return new_f
 end
 
@@ -352,7 +375,8 @@ varyings tagged with the `generated(...)` linkage string; for a fragment every
 field is a render target. Field ORDER is the contract: the metadata list and the
 struct's fields are matched positionally, not by name.
 """
-function stage_outputs(stage::Symbol, @nospecialize(T::Type); pointsize::Bool = false)
+function stage_outputs(stage::Symbol, @nospecialize(T::Type); pointsize::Bool = false,
+                       fragdepth::Bool = false)
     # A mesh stage returns nothing at all: everything it produces goes through the
     # object it was handed, so its `air.mesh` node carries an EMPTY output list.
     # That is the structural difference from the two stages below, and it is what
@@ -397,6 +421,14 @@ function stage_outputs(stage::Symbol, @nospecialize(T::Type); pointsize::Bool = 
                                             MDString("float"),
                                             MDString("air.arg_name"),
                                             MDString("point_size")]))
+    # …and `[[depth(any)]]`: the fragment's depth, unconstrained against the rasterised one.
+    fragdepth && push!(out, MDNode(Metadata[MDString("air.depth"),
+                                            MDString("air.depth_qualifier"),
+                                            MDString("air.any"),
+                                            MDString("air.arg_type_name"),
+                                            MDString("float"),
+                                            MDString("air.arg_name"),
+                                            MDString("depth")]))
     return out
 end
 
@@ -424,14 +456,14 @@ function shift_buffer_location(node::LLVM.MDNode, by::Integer)
 end
 
 """
-    retag_stage!(job, mod, entry, stage, T_out, markers; pointsize)
+    retag_stage!(job, mod, entry, stage, T_out, markers; pointsize, fragdepth)
 
 Move `entry` from `air.kernel` to the stage's own named metadata, with outputs.
 """
 function retag_stage!(@nospecialize(job::CompilerJob), mod::LLVM.Module,
                       entry::LLVM.Function, stage::Symbol, @nospecialize(T_out::Type),
                       markers::Vector{Union{Nothing,Type}} = Union{Nothing,Type}[];
-                      pointsize::Bool = false)
+                      pointsize::Bool = false, fragdepth::Bool = false)
     md = mod.metadata
     haskey(md, "air.kernel") ||
         error("no air.kernel metadata to convert; did GPUCompiler's finish_ir! run?")
@@ -509,7 +541,7 @@ function retag_stage!(@nospecialize(job::CompilerJob), mod::LLVM.Module,
     end
 
     node = MDNode(Metadata[Metadata(entry),
-                           MDNode(stage_outputs(stage, T_out; pointsize)),
+                           MDNode(stage_outputs(stage, T_out; pointsize, fragdepth)),
                            MDNode(arg_infos)])
     push!(get!(md, stage_metadata_key(stage)).operands, node)
 
@@ -537,12 +569,13 @@ the same thing `<4 x float>`, and the reference metallib's entries return
 `<{ <4 x float>, <2 x float>, … }>`. The two are distinct LLVM types and the loader
 only accepts the second.
 """
-function air_output_struct(@nospecialize(T::Type); pointsize::Bool = false)
+function air_output_struct(@nospecialize(T::Type); pointsize::Bool = false, fragdepth::Bool = false)
     fields = LLVMType[]
     for i in 1:fieldcount(T)
         push!(fields, air_field_type(fieldtype(T, i)))
     end
     pointsize && push!(fields, LLVM.FloatType())
+    fragdepth && push!(fields, LLVM.FloatType())
     # A single output is still WRAPPED here, though every shipped single-target
     # fragment returns the vector bare: `TextureCopy` returns `<4 x float>`, and the
     # packed struct appears only with several fields. The one-field struct is what
@@ -1031,14 +1064,15 @@ function stage_passes!(@nospecialize(job::CompilerJob), mod::LLVM.Module, entry:
     # Asked before it runs, because it consumes the global `set_point_size!` stored
     # into; `retag_stage!` then tags the field it appended.
     pointsize = stage === :vertex && writes_point_size(mod)
-    stage === :mesh || (entry = stage_return!(job, mod, entry; pointsize))
+    fragdepth = stage === :fragment && writes_frag_depth(mod)
+    stage === :mesh || (entry = stage_return!(job, mod, entry; pointsize, fragdepth))
     entry = stage_inputs!(job, mod, entry, markers)
     # Textures last of the signature rewrites: the placeholders a shader body emits
     # for "the texture at binding N" are replaced with the entry's own parameters,
     # so the entry has to be the final one. See `texture.jl` for why this cannot be
     # an argument the body takes.
     lower_texture_bindings!(job, mod, entry, length(markers))
-    retag_stage!(job, mod, entry, stage, T_out, markers; pointsize)
+    retag_stage!(job, mod, entry, stage, T_out, markers; pointsize, fragdepth)
     # A stage has no kernel state, so the throw sites GPUCompiler lowered cannot
     # signal through one. Before the cleanup, so the emptied function is inlined
     # away.

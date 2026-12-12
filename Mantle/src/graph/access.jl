@@ -1009,7 +1009,7 @@ method defined twice, which precompilation refuses.
 """
 function intrinsic_usage(name::Symbol)
     name in MEMORYLESS_LLVM_MATH && return NOTOUCH
-    for api in (VulkanAPI(), MetalAPI(), WebGPUAPI())
+    for api in (VulkanAPI(), MetalAPI(), WebGPUAPI(), ROCmAPI())
         u = intrinsic_usage(api, name)
         u === nothing || return u
     end

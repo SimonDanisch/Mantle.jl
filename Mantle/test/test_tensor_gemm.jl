@@ -1,8 +1,9 @@
 using Test, Mantle, KernelAbstractions, LinearAlgebra
+import Shaders
 import Lava
 include(joinpath(@__DIR__, "testbackend.jl"))
 const KA = KernelAbstractions
-const AMg = Lava.AcceleratedMatrix
+const AMg = Shaders.AcceleratedMatrix
 
 # What does a product of two TENSOR-LOADED operands actually compute?
 #
@@ -30,21 +31,21 @@ const TGt = 16          # one tile, one subgroup — the smallest thing that mul
 @kernel cpu = false function tensorgemm_kernel!(out, @Const(A), @Const(B))
     # Dims REVERSED relative to the Julia array: the tensor's last dimension is
     # fastest-varying, Julia's first is. See `test_tensor_load.jl`.
-    lay = Lava.tensor_slice(
-            Lava.tensor_setdim(
-                Lava.tensor_layout(Val(2), Val(Lava.TENSOR_CLAMP_CONSTANT)),
+    lay = Shaders.tensor_slice(
+            Shaders.tensor_setdim(
+                Shaders.tensor_layout(Val(2), Val(Shaders.TENSOR_CLAMP_CONSTANT)),
                 (Int32(TGt), Int32(TGt))),
             (Int32(0), Int32(0)), (Int32(TGt), Int32(TGt)))
-    za = Lava.coopmat_zero(AMg{Float16,TGt,TGt,Lava.MatrixA})
-    zb = Lava.coopmat_zero(AMg{Float16,TGt,TGt,Lava.MatrixB})
-    ma = Lava.tensor_load(za, UInt64(pointer(A)), lay)
-    mb = Lava.tensor_load(zb, UInt64(pointer(B)), lay)
-    acc = Lava.coopmat_zero(AMg{Float32,TGt,TGt,Lava.Accumulator})
-    Mantle.copyto!(pointer(out), 1, TGt, Lava.coopmat_muladd(ma, mb, acc))
+    za = Shaders.coopmat_zero(AMg{Float16,TGt,TGt,Shaders.MatrixA})
+    zb = Shaders.coopmat_zero(AMg{Float16,TGt,TGt,Shaders.MatrixB})
+    ma = Shaders.tensor_load(za, UInt64(pointer(A)), lay)
+    mb = Shaders.tensor_load(zb, UInt64(pointer(B)), lay)
+    acc = Shaders.coopmat_zero(AMg{Float32,TGt,TGt,Shaders.Accumulator})
+    Mantle.copyto!(pointer(out), 1, TGt, Shaders.coopmat_muladd(ma, mb, acc))
 end
 
 @testset "a product of tensor-loaded operands is P' * Q'" begin
-    if !Lava.supports_tensor_addressing(TESTBACKEND)
+    if !Shaders.supports_tensor_addressing(TESTBACKEND)
         @info "device has no coopmat2 tensor addressing — skipping"
     else
         back = TESTBACKEND

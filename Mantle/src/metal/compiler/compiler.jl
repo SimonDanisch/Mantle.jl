@@ -15,11 +15,11 @@ using LLVM, LLVM.IR, LLVM.Build
 import Metal
 using Metal: MTL
 using ..MetalIntrinsics: VertexID, InstanceID, FragCoord, Varying, Texture2DPtr, SamplerPtr,
-    MeshObject, VERTEX_ID_GLOBAL, INSTANCE_ID_GLOBAL, FRAG_COORD_GLOBAL, POINT_SIZE_GLOBAL,
+    MeshObject, VERTEX_ID_GLOBAL, INSTANCE_ID_GLOBAL, FRAG_COORD_GLOBAL, POINT_SIZE_GLOBAL, FRAG_DEPTH_GLOBAL,
     TEXTURE_PLACEHOLDER, SAMPLER_PLACEHOLDER
 
 """
-Overlays that apply only inside render stages: the shader vocabulary (Lava's
+Overlays that apply only inside render stages: the shader vocabulary (`Shaders`:
 `vertex_index`, `frag_coord`, `sample_texture_2d`, the mesh setters, ...) mapped
 onto Metal's stage intrinsics. Stage jobs search it first, then the tables a
 Metal.jl kernel uses; compute kernels never see it. Methods are added with

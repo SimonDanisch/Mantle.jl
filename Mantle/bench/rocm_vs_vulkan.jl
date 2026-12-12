@@ -94,6 +94,7 @@
 # graph holds the address and not the value.
 
 using Mantle, KernelAbstractions, LinearAlgebra
+import MantleBLAS
 import AMDGPU
 using KernelAbstractions: @kernel, @index, @Const
 const M = Mantle
@@ -277,10 +278,12 @@ function gemms()
     for (cnt, mt, kt, nt) in SAM2_GEMMS
         m, n, k = nt, mt, kt
         a, b, c = gemmarrays(vdev, m, n, k)
-        l = timeit(() -> Mantle.coopmat_gemm!(c, a, b, m, n, k), vdev)
+        l = timeit(() -> MantleBLAS.gemm!(c, a, b), vdev)
         ar, br, cr = gemmarrays(rdev, m, n, k)
-        RE.adopt!(rdev)
-        r = timeit(() -> gemm_ex!(cr, ar, br, m, n, k), rdev)
+        # rocBLAS submits to the task's stream, and `timeit` waits for the device's.
+        r = AMDGPU.stream!(rdev.stream) do
+            timeit(() -> gemm_ex!(cr, ar, br, m, n, k), rdev)
+        end
         tl += cnt * l; tr += cnt * r; gflop += cnt * 2 * m * n * k / 1e9
         println("  ", lpad(cnt, 3), " x  M=", lpad(m, 5), " N=", lpad(n, 5), " K=", lpad(k, 4),
                 "   Lava ", lpad(round(l; digits = 3), 7), " ms   rocBLAS ",
@@ -304,12 +307,14 @@ function gemmaccuracy(m = 2304, n = 4096, k = 576)
     ref = Float32.(ah) * Float32.(bh)
     A = M.Buffer(vdev, vec(ah)); B = M.Buffer(vdev, vec(bh)); C = M.Buffer(vdev, zeros(Float16, m * n))
     a = reshape(M.storage(A), m, k); b = reshape(M.storage(B), k, n); c = reshape(M.storage(C), m, n)
-    Mantle.coopmat_gemm!(c, a, b, m, n, k); M.waitidle(vdev)
+    MantleBLAS.gemm!(c, a, b); M.waitidle(vdev)
     Ar = M.Buffer(rdev, vec(ah)); Br = M.Buffer(rdev, vec(bh)); Cr = M.Buffer(rdev, zeros(Float16, m * n))
     ar = reshape(M.storage(Ar), m, k); br = reshape(M.storage(Br), k, n); cr = reshape(M.storage(Cr), m, n)
-    RE.adopt!(rdev); gemm_ex!(cr, ar, br, m, n, k)
     Cr2 = M.Buffer(rdev, zeros(Float16, m * n)); cr2 = reshape(M.storage(Cr2), m, n)
-    RB.gemm!('N', 'N', one(Float16), ar, br, zero(Float16), cr2)
+    AMDGPU.stream!(rdev.stream) do
+        gemm_ex!(cr, ar, br, m, n, k)
+        RB.gemm!('N', 'N', one(Float16), ar, br, zero(Float16), cr2)
+    end
     M.waitidle(rdev)
     err(x) = maximum(abs.(Float32.(Array(x)) .- ref))
     println("  scale ", round(maximum(abs.(ref)); digits = 3),
@@ -341,9 +346,11 @@ function epilogue()
         B = M.Buffer(rdev, zeros(Float16, m))
         c = M.storage(C); b = M.storage(B)
         k1 = biasgelu!(AMDGPU.ROCBackend()); k2 = addone!(AMDGPU.ROCBackend())
-        RE.adopt!(rdev)
-        tepi += cnt * timeit(() -> k1(c, b, Int32(m); ndrange = length(c)), rdev)
-        tfloor += cnt * timeit(() -> k2(c; ndrange = length(c)), rdev)
+        # AMDGPU.jl's backend launches on the task's stream; `timeit` waits for the device's.
+        AMDGPU.stream!(rdev.stream) do
+            tepi += cnt * timeit(() -> k1(c, b, Int32(m); ndrange = length(c)), rdev)
+            tfloor += cnt * timeit(() -> k2(c; ndrange = length(c)), rdev)
+        end
         bytes += cnt * m * n * 2
         GC.gc(false)
     end

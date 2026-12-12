@@ -13,7 +13,7 @@ removed was the same thing — a capability query routed through a `LavaDevice`:
     workgroup_limit(vk_context(A))   ->   workgrouplimit(A)
     max_shared_memory(vk_context(A)) ->   sharedbudget(A)
 
-Array to context to caps, versus array to backend to `Lava.caps`. Same
+Array to context to caps, versus array to backend to `Shaders.caps`. Same
 three fields, and the middle step is the one a Metal backend does not have.
 `test_array_capability_queries.jl` checks on every backend that the array's
 queries answer for its device; this file needs no device.
@@ -28,23 +28,12 @@ This file is the ratchet: the count may fall and may not rise. A new
 """
 
 using Test, Mantle
+
+import Shaders
 import Lava
 
-# ── What moved ────────────────────────────────────────────────────────────────
-#
-# `gemv.jl`, `fft.jl`, `gemm.jl` and `gemm_cm2.jl` are in `src/array/` now — core,
-# not the backend — and a second backend gets them for free. GEMV and FFT widened
-# their dispatch from `::LavaArray` to `::AbstractGPUArray`, which is safe because
-# `gemv!`, `fft!`, `rfft!` and `stft` are Mantle's own functions.
-#
-# GEMM split instead (2026-10-09): `LinearAlgebra.mul!` is Base's, and a method on
-# `::AbstractGPUArray` would have Mantle answering for every GPU array package in
-# the session, so the `mul!` entry points stay in each backend and the kernels,
-# tilings and launch planning moved. What a backend adds is vocabulary:
-# `gemmstrides` for its dense arrays and `splitscratch` for split-k scratch. The
-# cooperative-matrix kernels are written against KernelInterface's `CoopMatrix`
-# and its operations, and `gemm_cm2.jl` against KI's tensor layouts, gated on
-# `Lava.supports_tensor_addressing`.
+# Core owns the generic strided product and array layout. The backend owns
+# its LinearAlgebra.mul! methods, and MantleBLAS can supply a generated product.
 #
 # `coopmat_gemm_available` stays in the Vulkan tree: it is the probe that fills
 # `DeviceCaps.coopmat`, and consumers ask the portable `coopmatgemm(x)`.
@@ -56,7 +45,7 @@ function vulkan_lines(path::AbstractString)
 end
 
 # Where each algorithm stood on 2026-08-27, after the capability queries moved to
-# `Lava.caps`. Zero means the file is portable as far as this measure
+# `Shaders.caps`. Zero means the file is portable as far as this measure
 # goes.
 const VULKAN_BUDGET = Dict(
     # `gemm.jl` keeps the `mul!` entry points and `coopmat_gemm_available`, the
@@ -72,9 +61,9 @@ const VULKAN_BUDGET = Dict(
     dir = joinpath(dirname(pathof(Mantle)), "vulkan", "array")
 
     @testset "Mantle exposes Lava's complete cooperative-matrix surface" begin
-        @test Mantle.CoopMatrix === Lava.CoopMatrix
-        @test Mantle.AcceleratedMatrix === Lava.AcceleratedMatrix
-        @test Mantle.WorkgroupMatrix === Lava.WorkgroupMatrix
+        @test Mantle.CoopMatrix === Shaders.CoopMatrix
+        @test Mantle.AcceleratedMatrix === Shaders.AcceleratedMatrix
+        @test Mantle.WorkgroupMatrix === Shaders.WorkgroupMatrix
         for name in (:coopmat_load, :coopmat_store, :coopmat_muladd,
                      :coopmat_mul, :coopmat_add, :coopmat_zero, :coopmat_undef,
                      :coopmat_convert, :coopmat_length, :coopmat_getcomp,
@@ -97,7 +86,7 @@ const VULKAN_BUDGET = Dict(
     @testset "the moved algorithms name no backend array type" begin
         core = joinpath(dirname(pathof(Mantle)), "array")
         @test isdir(core)
-        for f in ("gemv.jl", "fft.jl", "gemm.jl", "gemm_cm2.jl")
+        for f in ("gemv.jl", "fft.jl", "matmul.jl")
             src = read(joinpath(core, f), String)
             # In CODE. The headers discuss these names, so the word itself is
             # expected in prose.
@@ -110,7 +99,7 @@ const VULKAN_BUDGET = Dict(
         # the backend.
         @test occursin(joinpath("src", "array"), String(first(methods(Mantle.gemv!)).file))
         @test occursin(joinpath("src", "array"), String(first(methods(Mantle.fft!)).file))
-        @test occursin(joinpath("src", "array"), String(first(methods(Mantle.coopmat_gemm!)).file))
+        @test occursin(joinpath("src", "array"), String(first(methods(Mantle.array_mul!)).file))
     end
 
     # The point of the exercise — the portable queries answer for the device an

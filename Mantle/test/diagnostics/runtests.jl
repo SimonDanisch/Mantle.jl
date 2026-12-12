@@ -69,10 +69,9 @@ include(joinpath(TEST_ROOT, "foreachbackend.jl"))
                  "test_tensor_clamp.jl", "test_tensor_store.jl", "test_coopmat_flexible_dims.jl",
                  "test_coopmat_perelement.jl", "test_coopmat_reduce.jl",
                  "test_coopmat_shared.jl", "test_coopmat_epilogue.jl",
-                 "test_gemm_batched.jl", "test_gemm_tensile.jl", "test_coopmat_components.jl",
+                 "test_coopmat_components.jl",
                  "test_coopmat_add.jl", "test_coopmat_phi_cycle.jl",
-                 "test_subgroup_size_pinning.jl", "test_workgroup_scope.jl",
-                 "test_gemm_cm2.jl")
+                 "test_subgroup_size_pinning.jl", "test_workgroup_scope.jl")
         foreachbackend(joinpath(TEST_ROOT, file))
     end
     withenv("MANTLE_TEST_NATIVE_DIAGNOSTICS" => "true") do
@@ -86,8 +85,8 @@ include(joinpath(TEST_ROOT, "foreachbackend.jl"))
                      "test_spirv_pattern_correctness.jl", "test_smatrix_in_kernel.jl",
                      "test_shared_memory_stress.jl", "test_mul_nonnumeric_eltype.jl",
                      "test_norm_overflow.jl", "test_struct_alignment_systematic.jl",
-                     "test_gemm_staged_scalar.jl", "test_subgroup_shuffle.jl",
-                     "test_gemm_staged.jl", "test_access_kernels.jl",
+                     "test_subgroup_shuffle.jl",
+                     "test_access_kernels.jl",
                      "test_gemv.jl", "test_hwtlas_refit_stress.jl",
                      "test_recorded_move_patch.jl",
                      "test_arena_recording.jl")

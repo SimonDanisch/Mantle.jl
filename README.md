@@ -4,7 +4,7 @@
 
 Run compute, real-time graphics, and ray tracing in the same GPU graph. Write your kernels and shaders in Julia, then run the same application code across AMD, NVIDIA, Intel, and Apple GPUs.
 
-[Documentation](docs/src/index.md) · [API guide](docs/src/api-guide.md) · [Examples](examples/) · [WebGPU preview](#webgpu-preview) · [Compute! Paris talk](https://pretalx.com/compute-paris-2026/talk/E9QM8U/)
+[Documentation](docs/src/index.md) · [API guide](docs/src/api-guide.md) · [Examples](Mantle/examples/) · [WebGPU preview](#webgpu-preview) · [Compute! Paris talk](https://pretalx.com/compute-paris-2026/talk/E9QM8U/)
 
 [![Six RayMakie renders show light bending around a black hole and revealing the far side of its accretion disk](docs/src/assets/showcase/raymakie-black-hole.png)](https://makie.org/website/blogposts/raytracing/)
 

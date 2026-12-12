@@ -1,6 +1,6 @@
 # Sampling a bound texture, and the layout it is bound in.
 #
-# `Lava.sample_texture_2d` names a SLOT, and how a texture reaches the
+# `Shaders.sample_texture_2d` names a SLOT, and how a texture reaches the
 # intrinsic is each backend's business (a descriptor set on Vulkan, a lowering
 # onto an argument on Metal). What is asserted here is what a caller can see:
 # which texel a coordinate lands on, that the FILTERING is the sampler's rather
@@ -10,6 +10,7 @@
 # Gated on `supports_graphics`, the same assertions everywhere.
 
 using Test, Mantle
+
 using Mantle: Vec4f
 using ColorTypes: RGBA, BGRA
 using ColorTypes.FixedPointNumbers: N0f8

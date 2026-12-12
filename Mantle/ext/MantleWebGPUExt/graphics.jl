@@ -238,7 +238,7 @@ function raster_pipeline(d::WebGPUDevice, p::Mantle.GraphicsPipeline, colors, de
     vf = Mantle.stagefunction(p.vertex)
     ff = Mantle.stagefunction(p.fragment)
     flats = Mantle.flatoutputs(p.vertex)
-    vid = Lava.wantsvertexindex(vf, fieldtypes(vtt))
+    vid = Shaders.wantsvertexindex(vf, fieldtypes(vtt))
     vfn = Lava.VertexWrapper{typeof(vf), flats, vid}()
     ffn = Lava.FragmentWrapper{typeof(ff), Mantle.outputtype(p.vertex), flats}()
     key = (typeof(p), typeof(vfn), typeof(ffn), vtt, ftt, Tuple(colors), depth, flip_y, indexed, textures)

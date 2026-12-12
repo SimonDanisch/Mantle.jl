@@ -256,30 +256,34 @@ function clear_kernel_cache!(ctx::LavaDevice = Device(VulkanAPI()))
 end
 
 """
-    link_kernel(ctx, compiled::LavaGPUKernel) -> LavaLinkedKernel
+    link_kernel(ctx, compiled::LavaGPUKernel, f) -> LavaLinkedKernel
 
-`ctx`'s pipeline and argument layout for a compiled kernel.
+`ctx`'s pipeline and argument layout for `compiled`, the kernel `f` compiled.
 """
-function link_kernel(ctx::LavaDevice, compiled::LavaGPUKernel)
+function link_kernel(ctx::LavaDevice, compiled::LavaGPUKernel, @nospecialize(f))
+    # Named after `f`: the entry point is `main` for every kernel, and `compiled` can be
+    # the first of several kernels with the same code.
     pipeline = get_compute_pipeline(ctx, compiled.spirv_bytes, compiled.entry_name;
                                     push_constant_size=compiled.push_info.push_size,
-                                    needs_tlas_descriptor=compiled.enable_ray_query)
+                                    needs_tlas_descriptor=compiled.enable_ray_query,
+                                    name = kernelname(f))
     offsets = compiled.push_info.arg_offsets
     byval_sizes = compiled.push_info.byval_llvm_sizes
     return LavaLinkedKernel(compiled, pipeline, offsets, byval_sizes)
 end
 
 """
-    linkedkernel(ctx, compiled) -> LavaLinkedKernel
+    linkedkernel(ctx, compiled, f) -> LavaLinkedKernel
 
-`compiled` linked on `ctx`: found, or its pipeline created (`link_kernel`). The driver
-compiles outside the lock, so `compilekernels!` links a plan's kernels at once; when
-two threads link one kernel, the first stored is the one every caller gets.
+`compiled`, the kernel `f` compiled, linked on `ctx`: found, or its pipeline created
+(`link_kernel`). The driver compiles outside the lock, so `compilekernels!` links a
+plan's kernels at once; when two threads link one kernel, the first stored is the
+one every caller gets.
 """
-function linkedkernel(ctx::LavaDevice, compiled::LavaGPUKernel)
+function linkedkernel(ctx::LavaDevice, compiled::LavaGPUKernel, @nospecialize(f))
     linked = @lock ctx.caches.lock get(ctx.caches.linked, compiled, nothing)
     linked === nothing || return linked
-    made = link_kernel(ctx, compiled)
+    made = link_kernel(ctx, compiled, f)
     return @lock ctx.caches.lock get!(ctx.caches.linked, compiled, made)
 end
 
@@ -299,7 +303,7 @@ specialised launch callers.
     job = lava_kernel_job(f, tt; workgroup_size, enable_ray_query, features = ctx.features, readonly)
     # `invokelatest` keeps compiler invalidations away from the warm launch path.
     compiled = Base.invokelatest(compile_or_lookup, job)::LavaGPUKernel
-    linked = linkedkernel(ctx, compiled)
+    linked = linkedkernel(ctx, compiled, f)
 
     return linked.compiled, linked.pipeline, linked.offsets, linked.byval_sizes
 end

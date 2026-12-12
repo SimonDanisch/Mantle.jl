@@ -44,6 +44,31 @@ if TEST_LAVAPIPE || TEST_METAL
     end
 end
 
+# The device vocabulary belongs to the `Shaders` package; Lava only lowers it.
+include(joinpath(@__DIR__, "test_matrix_vocabulary.jl"))
+# Native ROCm contracts that need AMDGPU loaded but no device: the capture adapter,
+# the mapped bundle store's validated gfx1151 code and the matrix address width.
+# Their device halves run in `test_native_rocm_matrix.jl`.
+if Base.get_extension(Mantle, :MantleROCmExt) !== nothing
+    include(joinpath(@__DIR__, "test_rocm_capture_contract.jl"))
+    ROCmCaptureTests.cpu()
+    include(joinpath(@__DIR__, "native_mapped_store.jl"))
+    NativeMappedStoreTests.cpu()
+    include(joinpath(@__DIR__, "native_rocm_address_width.jl"))
+    NativeROCmAddressWidth.cpu()
+end
+# Native CUDA contracts that need CUDA loaded but no device: the extension's host
+# arithmetic and the PTX of its matrix, mapped-memory and barrier lowerings. Their
+# device half runs in `test_native_cuda_device.jl`.
+if Base.get_extension(Mantle, :MantleCUDAExt) !== nothing
+    include(joinpath(@__DIR__, "native_cuda_contracts.jl"))
+    NativeCUDAContractTests.cpu()
+    include(joinpath(@__DIR__, "native_cuda_compile.jl"))
+    NativeCUDACompileTests.cpu()
+    include(joinpath(@__DIR__, "native_cuda_mapped.jl"))
+    NativeCUDAMappedTests.cpu(NativeCUDACompileTests.native_cuda_offline_compile)
+end
+
 # Relative to this checkout, not to the tree it was first written in: `dev/Mantle`
 # and `dev/minimalloc` are siblings wherever the project is checked out, and an
 # absolute path here silently reads another tree's benchmarks — or fails on a
@@ -259,7 +284,7 @@ include(joinpath(@__DIR__, "test_video_bitstream.jl"))
 # Also needs no GPU, and that is the point of the design rather than a happy
 # accident: everything the geometry-to-mesh lowering does except read one builtin
 # is portable code over an output object, so `runprimitive` plus
-# `Lava.HostMeshOutput` runs what a mesh stage runs and shows the
+# `Shaders.HostMeshOutput` runs what a mesh stage runs and shows the
 # vertices, indices and per-primitive values a frame can only imply.
 include(joinpath(@__DIR__, "test_lowering.jl"))
 # Whether a ray query through an accel is a call already; no device needed.
@@ -289,6 +314,9 @@ include(joinpath(@__DIR__, "test_argmap.jl"))
 # method for.
 include(joinpath(@__DIR__, "test_tuple_varyings.jl"))
 include(joinpath(@__DIR__, "test_integer_attachments.jl"))
+# A fragment's own depth (`(color = …, depth = z)`), which later draws are tested
+# against: RayMakie's composite blit writes the traced picture's depth this way.
+include(joinpath(@__DIR__, "test_fragment_depth.jl"))
 include(joinpath(@__DIR__, "test_core_names_no_backend.jl"))
 # The guards for the plan's first rule, core decides and device types implement
 # verbs (`docs/recording-plan.md`, Rules). Mostly `@test_broken`: they are
@@ -343,6 +371,8 @@ foreachbackend(joinpath(@__DIR__, "test_kernel_preparation.jl"))
 # A plain kernel guards its own tail; eight lost the guard with `@kernel` and
 # wrote past their outputs. Every backend's launch pads to whole workgroups.
 foreachbackend(joinpath(@__DIR__, "test_kernel_tails.jl"))
+# Shaders' bounds-checked loads and stores on every backend's lowering.
+foreachbackend(joinpath(@__DIR__, "test_bounded_memory.jl"))
 # A run-time index into a tuple of device arrays, `ml[l][T]` as in BiotSavartBCs'
 # FMM kernel: the stack copy of the tuple is stepped in bytes.
 foreachbackend(joinpath(@__DIR__, "test_dynamic_tuple_getindex.jl"))
@@ -415,11 +445,6 @@ foreachbackend(joinpath(@__DIR__, "test_device_selection.jl"))
 foreachbackend(joinpath(@__DIR__, "test_fastdiv.jl"))
 foreachbackend(joinpath(@__DIR__, "test_fft.jl"))
 foreachbackend(joinpath(@__DIR__, "test_gemv.jl"))
-# Under `test/vulkan/` and guarded, because it is that backend's: it builds a
-# Vulkan device and asserts `Mantle.gemv_split`, a rule with no core
-# default and no other backend's answer. It sat in the section above, whose
-# stated assertion is that its files need no GPU, so on a machine with no Vulkan
-# driver it threw from the first line of its testset rather than being skipped.
 foreachbackend(joinpath(@__DIR__, "test_gemv_splitk.jl"))
 foreachbackend(joinpath(@__DIR__, "test_launch_plan_key.jl"))
 foreachbackend(joinpath(@__DIR__, "test_workgroup_sort.jl"))
@@ -432,13 +457,12 @@ foreachbackend(joinpath(@__DIR__, "test_multiindex_getindex.jl"))
 foreachbackend(joinpath(@__DIR__, "test_double_indirect.jl"))
 foreachbackend(joinpath(@__DIR__, "test_const_table_index.jl"))
 foreachbackend(joinpath(@__DIR__, "test_gemm_fp16_accum.jl"))
-foreachbackend(joinpath(@__DIR__, "test_gemm_staged.jl"))
-foreachbackend(joinpath(@__DIR__, "test_gemm_staged_scalar.jl"))
 foreachbackend(joinpath(@__DIR__, "test_negative_offset_loads.jl"))
 foreachbackend(joinpath(@__DIR__, "test_bar_memcpy_sync.jl"))
 
 foreachbackend(joinpath(@__DIR__, "test_coopmat_gemm_subgroup.jl"))
 foreachbackend(joinpath(@__DIR__, "test_coopmat_shape.jl"))
+foreachbackend(joinpath(@__DIR__, "test_tensor_view_phi.jl"))
 
 foreachbackend(joinpath(@__DIR__, "test_aabb_blas_overlap.jl"))
 foreachbackend(joinpath(@__DIR__, "test_aabb_blas_device.jl"))
@@ -525,6 +549,9 @@ foreachbackend(joinpath(@__DIR__, "test_backend_context.jl"))
 foreachbackend(joinpath(@__DIR__, "test_backend_equality.jl"))
 foreachbackend(joinpath(@__DIR__, "test_batch_queue_lifetime.jl"))
 foreachbackend(joinpath(@__DIR__, "test_device_caps.jl"))
+foreachbackend(joinpath(@__DIR__, "test_workgroup_memory_limit.jl"))
+foreachbackend(joinpath(@__DIR__, "test_native_rocm_matrix.jl"))
+foreachbackend(joinpath(@__DIR__, "test_native_cuda_device.jl"))
 foreachbackend(joinpath(@__DIR__, "test_device_identity.jl"))
 foreachbackend(joinpath(@__DIR__, "test_discarded_iteration_prepare.jl"))
 foreachbackend(joinpath(@__DIR__, "test_partitioned_recording.jl"))

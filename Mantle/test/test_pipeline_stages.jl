@@ -2,7 +2,7 @@
 #
 # No GPU: everything here is a description or a name, and that it needs no
 # device is part of what is being asserted. The mesh emitter's arithmetic is
-# tested where it lives, in `KernelInterface`'s suite, over `HostMeshOutput`.
+# tested over `Shaders.HostMeshOutput` in `test_lowering.jl`.
 
 using Test, Mantle
 const M = Mantle
@@ -10,7 +10,7 @@ const M = Mantle
 # front of every stage's declared list. Mantle uses GeometryBasics internally but
 # does not re-export it, so the name is taken from the source.
 using GeometryBasics: Vec2f, Vec3f, Vec4f
-# Not `import KernelInterface`: the assertion is that these names come from ONE
+# Not `import Shaders`: the assertion is that these names come from ONE
 # module below Mantle, so the reference is taken from where a name actually
 # lives rather than from a second import that could resolve elsewhere.
 const STAGE_KI = parentmodule(M.MeshEmitter)
@@ -177,7 +177,7 @@ const STAGE_KI = parentmodule(M.MeshEmitter)
                   :set_mesh_vertex!, :mesh_thread_index)
             @test n in names(Mantle)
         end
-        # And the device-side half is KernelInterface's, not a copy: a second
+        # And the device-side half is the vocabulary's, not a copy: a second
         # declaration here would need a bridge, and would drift.
         for n in (:Flat, :MeshConfig, :GeometryConfig, :NativeEmitter, :MeshEmitter,
                   :emit!, :endprimitive!, :set_mesh_vertex!, :mesh_thread_index)

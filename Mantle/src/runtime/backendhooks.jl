@@ -1,10 +1,7 @@
 # Backend capability/refusal vocabulary available on every platform.
 
-"""staged_gemm_tile() -> Union{Int,Nothing}
-
-Square cooperative-matrix extent supported by this build's staged GEMM, or
-nothing. Eligibility also requires caps(device).coopmat and a matching device tile."""
-function staged_gemm_tile end
+"""Optional provider for a matrix product on GPU arrays."""
+accelerated_mul!(C, A, B, α, β) = nothing
 
 """videodecodes(dev) -> Bool
 

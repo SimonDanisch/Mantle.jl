@@ -40,7 +40,6 @@ end
 
 @testset "a plain kernel writes nothing past its ndrange — $(nameof(typeof(TAILS_BACKEND)))" begin
     dev = Mantle.todevice(TAILS_BACKEND)
-    canary = ComplexF32(-12345, 678)
 
     @testset "fill_kernel!" begin
         n = 99
@@ -50,37 +49,6 @@ end
         @test all(==(7f0), got[1:n])
         @test all(==(1f0), tail(p, n))
         Mantle.free!(p)
-    end
-
-    @testset "the real-FFT kernels" begin
-        N, nb = 40, 3                    # 60, 63, 120 and 115 lanes: none a multiple of 64
-        H = N ÷ 2
-        # pack: H * nb complex out of 2H * nb reals
-        src = Mantle.Buffer(dev, ones(Float32, N * nb))
-        p, dst = tailed(dev, H * nb, 64, canary)
-        runtails!(dev, Mantle.rfft_pack_kernel!, (dst, src), H * nb)
-        @test all(==(canary), tail(p, H * nb))
-        Mantle.free!(p)
-        # post: (H + 1) * nb bins out of the half-length spectrum
-        Z = Mantle.Buffer(dev, ones(ComplexF32, H * nb))
-        p, dst = tailed(dev, (H + 1) * nb, 64, canary)
-        runtails!(dev, Mantle.rfft_post_kernel!, (dst, Z, Val(N), Val(-1), 1f0), (H + 1) * nb)
-        @test all(==(canary), tail(p, (H + 1) * nb))
-        Mantle.free!(p)
-        # extend: N * nb complex out of the NB-bin half spectrum
-        NB = H + 1
-        half = Mantle.Buffer(dev, ones(ComplexF32, NB * nb))
-        p, dst = tailed(dev, N * nb, 64, canary)
-        runtails!(dev, Mantle.irfft_extend_kernel!, (dst, half, Val(N), Val(NB)), N * nb)
-        @test all(==(canary), tail(p, N * nb))
-        Mantle.free!(p)
-        # real: N * nb reals out of the inverse transform
-        full = Mantle.Buffer(dev, ones(ComplexF32, N * nb))
-        p, dst = tailed(dev, N * nb - 5, 64, -3f0)
-        runtails!(dev, Mantle.irfft_real_kernel!, (dst, full, 0.5f0), N * nb - 5)
-        @test all(==(-3f0), tail(p, N * nb - 5))
-        Mantle.free!(p)
-        foreach(Mantle.free!, (src, Z, half, full))
     end
 
     @testset "stft_frames_kernel!" begin

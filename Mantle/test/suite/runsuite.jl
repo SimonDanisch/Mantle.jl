@@ -8,7 +8,7 @@
 # Run it in the main environment of the project, in a persistent session
 # (never Pkg.test: its --check-bounds=yes changes Lava's codegen):
 #
-#     include("dev/Mantle/test/suite/runsuite.jl")
+#     include("dev/Mantle/Mantle/test/suite/runsuite.jl")
 #     runsuite(; phase = 3)                       # every case up to phase 3
 #     runsuite(; phase = 3, areas = ["ordering"]) # one area
 #

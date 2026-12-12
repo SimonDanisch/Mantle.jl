@@ -1,6 +1,6 @@
 # Host side of `KernelInterface` (KI) for `LavaDevice`: the methods that need a
 # device. Device-side intrinsics are in Lava's
-# `device/kernelinterface.jl`. `caps(::LavaDevice)` is `Lava.caps` (imported in
+# `device/kernelinterface.jl`. `caps(::LavaDevice)` is `Shaders.caps` (imported in
 # `Mantle.jl`); KI derives `matrix_shapes`, `supports`, `bestshape` and
 # `wggranularity` from it.
 
@@ -18,10 +18,11 @@ KI.supports_subgroups(::LavaDevice) = true
 KI.supports_shuffle(::LavaDevice, ::Type{T}) where {T} = T in KI_SHFL_TYPES
 
 # `VK_NV_cooperative_matrix2` features as reported at device creation.
-Lava.supports_tensor_addressing(b::LavaDevice) = b.coopmat2.tensor_addressing
-Lava.supports_coopmat_perelement(b::LavaDevice) = b.coopmat2.per_element_operations
-Lava.supports_coopmat_reduce(b::LavaDevice) = b.coopmat2.reductions
-Lava.supports_flexible_coopmat_shapes(b::LavaDevice) = b.coopmat2.flexible_dimensions
+Shaders.supports_tensor_addressing(b::LavaDevice) = b.coopmat2.tensor_addressing
+Shaders.supports_coopmat_perelement(b::LavaDevice) = b.coopmat2.per_element_operations
+Shaders.supports_coopmat_reduce(b::LavaDevice) = b.coopmat2.reductions
+Shaders.supports_coopmat_convert(b::LavaDevice) = b.coopmat2.conversions
+Shaders.supports_flexible_coopmat_shapes(b::LavaDevice) = b.coopmat2.flexible_dimensions
 
 """
     KI.sub_group_size(backend) -> Int

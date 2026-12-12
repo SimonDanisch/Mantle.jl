@@ -17,6 +17,8 @@
 # is one cached value a copy cannot reach.
 
 using Test, Mantle
+
+import Shaders
 import KernelAbstractions as KA
 using KernelAbstractions: @kernel, @index
 include(joinpath(@__DIR__, "testbackend.jl"))
@@ -126,5 +128,30 @@ end
         @test Mantle.bestshape(c, Float64, Float64) === nothing
         @test !Mantle.supports(c, Mantle.MatrixShape(Float64, Float64, c.tile, c.tile,
                                                      c.tile, Mantle.SubgroupScope()))
+    end
+
+    @testset "kernel-language facts are stated, not asked of the device type" begin
+        # What a kernel library reads to derive a kernel (MantleBLAS's plans): mapped
+        # fragment access only for a device with matrix shapes, and an address type
+        # the kernel language has.
+        @test c.mapped_matrix isa Bool && c.scheduling_barrier isa Bool && c.buffer_loads isa Bool
+        @test !c.mapped_matrix || !isempty(Mantle.Shaders.matrix_shapes(c))
+        @test c.address_index in (Int32, Int64)
+        @test Mantle.DeviceCaps(c; mapped_matrix = !c.mapped_matrix).mapped_matrix != c.mapped_matrix
+        @test Mantle.DeviceCaps(c; mapped_matrix = !c.mapped_matrix).shapes === c.shapes
+    end
+
+    @testset "flexible shapes retain types, granularity and limits" begin
+        shape(m,n,k; T=Float16) = Mantle.MatrixShape(T, Float32, m,n,k, Mantle.SubgroupScope())
+        range = Mantle.Shaders.MatrixShapeRange(shape(16,16,16), 128)
+        flexible = Mantle.DeviceCaps(c; coopmat=true, shape_ranges=[range])
+        @test Mantle.supports(flexible, shape(64,64,32))
+        @test Mantle.supports(flexible, shape(128,16,128))
+        @test !Mantle.supports(flexible, shape(65,64,32))
+        @test !Mantle.supports(flexible, shape(144,64,32))
+        @test !Mantle.supports(flexible, shape(0,64,32))
+        @test !Mantle.supports(flexible, shape(64,64,32; T=Float32))
+        @test !Mantle.supports(Mantle.DeviceCaps(flexible; coopmat=false), shape(64,64,32))
+        @test Mantle.DeviceCaps(flexible).shape_ranges === flexible.shape_ranges
     end
 end
