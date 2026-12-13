@@ -310,7 +310,15 @@ function decodemore!(dec::CodecDecoder, maxframes::Integer; holdback::Integer = 
         w = dec.ctx; CB = dec.cbh.vks
         # COINCIDE copies each DPB slot in the decode submission. DISTINCT keeps one
         # target per AU until the main-queue copies finish, so it submits in sub-chunks.
-        step = dec.mkoutimg === nothing ? length(batch) : min(length(batch), MAX_DECODE_TARGETS)
+        step = if dec.mkoutimg === nothing
+            length(batch)
+        elseif w.raphael
+            # Inter frames can decode to black when Raphael batches DISTINCT decodes.
+            # Submit each access unit separately so its references are ready.
+            1
+        else
+            min(length(batch), MAX_DECODE_TARGETS)
+        end
         for sub in Iterators.partition(batch, max(step, 1))
             ensurebitbuf!(dec, sum(ausize(dec.aus[i]) for i in sub))
             bi = Ref(C.VkCommandBufferBeginInfo(C.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, C_NULL,
