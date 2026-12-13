@@ -5,6 +5,7 @@
 # limit runs.
 
 using Test, Mantle, KernelAbstractions
+import KernelInterface as KI
 include(joinpath(@__DIR__, "testbackend.jl"))
 const KA = KernelAbstractions
 
@@ -29,6 +30,39 @@ end
 
 # Integer sums far below 2^24, so exact in any order.
 wgmem_expected(N) = Float32[sum(Float32, i:64:N; init = 0f0) for i in 1:64]
+
+function wgmem_exchange!(out, rounds::Int32, ::Val{WG}) where {WG}
+    lane = (KI.get_local_id().x - 1) % Int32
+    group = (KI.get_group_id().x - 1) % Int32
+    width = Int32(WG)
+    value = group * width + lane
+    shared = KI.localmemory(Int32, Val((WG,)))
+    step = Int32(0)
+    while step < rounds
+        @inbounds shared[lane + Int32(1)] = value
+        KI.barrier(KI.LOCAL_MEM_FENCE)
+        @inbounds value = shared[((lane + Int32(1)) & (width - Int32(1))) + Int32(1)]
+        KI.barrier(KI.LOCAL_MEM_FENCE)
+        step += Int32(1)
+    end
+    @inbounds out[group * width + lane + Int32(1)] = value
+    return nothing
+end
+
+@testset "independent workgroups can repeatedly exchange their shared data" begin
+    dev = Mantle.Device(TESTBACKEND)
+    groups, rounds = 31, 13
+    for width in (64, 128, 256)
+        width <= Mantle.caps(dev).workgrouplimit || continue
+        out = KI.allocate(dev, Int32, (width * groups,))
+        expected = Int32[width * group + mod(lane + rounds, width)
+                         for group in 0:(groups - 1) for lane in 0:(width - 1)]
+        for _ in 1:40
+            KI.@launch dev numgroups=groups workgroupsize=width wgmem_exchange!(out, Int32(rounds), Val(width))
+            @test Array(out) == expected
+        end
+    end
+end
 
 @testset "workgroup memory past the device's limit" begin
     dev = Mantle.Device(TESTBACKEND)
