@@ -765,6 +765,7 @@ const BACKEND_VOCABULARY = (
     # the ray query core's traversal loops (`query_record`, `query_transparent`) drive: device code
     :query_begin, :query_begin_transparent, :query_next!, :candidate_is_box,
     :candidate_primitive_index, :candidate_object_ray, :candidate_ids, :candidate_triangle,
+    :candidate_t_min, :candidate_t_max,
     :commit_triangle!, :commit_intersection!, :committed_kind, :committed_ids,
     :committed_barycentrics, :query_end!,
 )
