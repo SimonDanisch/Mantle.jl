@@ -51,15 +51,6 @@ function Raycore.world_bound(t::SoftwareTLAS)
     return t.procedural === nothing ? triangles : union(triangles, t.procedural.bounds)
 end
 
-@kernel inbounds=true function write_software_leaves!(nodes, @Const(boxes), @Const(order))
-    i = @index(Global)
-    index = length(boxes) - 1 + i
-    primitive = order[i]
-    box = boxes[primitive]
-    nodes[index] = Raycore.BVHNode2(box.p_min, box.p_max, Point3f(0), Point3f(0),
-        Raycore.INVALID_NODE, UInt32(primitive - 1), nodes[index].parent)
-end
-
 """Build a software LBVH over boxes, keeping each original primitive index."""
 function software_box_tree(boxes)
     bounds = reduce(union, boxes)
@@ -71,11 +62,13 @@ function software_box_tree(boxes)
     cpu = KernelAbstractions.CPU()
     order = sortperm(codes)
     n = length(boxes)
-    sorted = devicearray(cpu, codes[order])
-    nodes = Raycore.lbvh_topology(cpu, sorted, n)
-    device_boxes = devicearray(cpu, boxes)
-    device_order = devicearray(cpu, Int32.(order))
-    write_software_leaves!(cpu)(nodes, device_boxes, device_order; ndrange=n)
+    nodes = Raycore.lbvh_topology(cpu, codes[order], n)
+    for (i, primitive) in enumerate(order)
+        index = n - 1 + i
+        box = boxes[primitive]
+        nodes[index] = Raycore.BVHNode2(box.p_min, box.p_max, Point3f(0), Point3f(0),
+            Raycore.INVALID_NODE, UInt32(primitive - 1), nodes[index].parent)
+    end
     Raycore.refit_lbvh!(nodes, n, Raycore.BoxLeaves(), cpu)
     return Array(nodes), bounds
 end
