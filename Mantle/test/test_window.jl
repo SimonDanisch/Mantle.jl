@@ -61,7 +61,8 @@ include(joinpath(@__DIR__, "testbackend.jl"))
 # flip or the wrong drawable extent, and a person found both by looking.
 using GLFW, GeometryBasics, LinearAlgebra, ColorTypes
 using ColorTypes.FixedPointNumbers: N0f8
-if !(Sys.isapple() || !isempty(get(ENV, "DISPLAY", "")))
+if !(Sys.isapple() || !isempty(get(ENV, "DISPLAY", "")) ||
+     !isempty(get(ENV, "WAYLAND_DISPLAY", "")))
     @info "no display; skipping window tests"
 else
     GLFW.Init() || error("GLFW.Init failed")
