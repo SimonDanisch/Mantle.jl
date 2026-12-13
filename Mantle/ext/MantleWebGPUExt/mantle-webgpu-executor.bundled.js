@@ -52,6 +52,7 @@ class MantleDevice {
         this.heaps = [];
         this.computeLayout = null;
         this.pipelineLayout = null;
+        this.computeLibrary = null;
         this.bindGroups = new Map();
         this.gatePipeline = null;
         this.countGatePipeline = null;
@@ -60,6 +61,8 @@ class MantleDevice {
         this.status = null;
         this.recordings = new Map();
         this.pendingPipelines = 0;
+        this.submitted = 0;
+        this.completed = 0;
     }
     check() {
         if (this.browserDevice.lost !== null) throw new Error("WebGPU device lost: " + this.browserDevice.lost);
@@ -233,7 +236,72 @@ async function probeMatrixSubgroup(device, info) {
         workgroupLimit
     };
 }
-async function open(powerPreference, wanted, maxCanvasScale) {
+function unsupportedCapabilities(device, required) {
+    const missing = (required.features ?? []).filter((feature)=>!device.features.has(feature));
+    const limits = Object.entries(required.limits ?? {}).flatMap(([name, value])=>{
+        const available = device.limits[name];
+        return available >= value ? [] : [
+            `${name} needs ${value}, adapter provides ${available ?? "no value"}`
+        ];
+    });
+    if (missing.length) limits.unshift(`missing ${missing.join(", ")}`);
+    return limits;
+}
+async function openAdapter(key, powerPreference, wanted, portableCompute, required) {
+    const failures = new Set();
+    const preferences = new Set([
+        powerPreference,
+        undefined,
+        "high-performance",
+        "low-power"
+    ]);
+    for (const preference of preferences){
+        let adapter;
+        try {
+            adapter = await navigator.gpu.requestAdapter(preference ? {
+                powerPreference: preference
+            } : {});
+        } catch (error) {
+            failures.add(error.message);
+            continue;
+        }
+        if (!adapter) continue;
+        const unsupported = unsupportedCapabilities(adapter, required);
+        const info = adapter.info;
+        if (required.subgroup && info?.subgroupMinSize && info?.subgroupMaxSize && (required.subgroup < info.subgroupMinSize || required.subgroup > info.subgroupMaxSize)) {
+            unsupported.push(`needs ${required.subgroup}-lane subgroups, adapter reports ${info.subgroupMinSize}–${info.subgroupMaxSize}`);
+        }
+        if (unsupported.length) {
+            failures.add(unsupported.join("; "));
+            continue;
+        }
+        const requiredFeatures = [
+            ...new Set([
+                ...required.features ?? [],
+                ...wanted.filter((f)=>adapter.features.has(f))
+            ])
+        ];
+        const requiredLimits = {};
+        for (const name of LIMITS){
+            if (portableCompute && name.startsWith("maxCompute") && !(name in (required.limits ?? {}))) continue;
+            if (adapter.limits[name] !== undefined) requiredLimits[name] = adapter.limits[name];
+        }
+        try {
+            const device = await adapter.requestDevice({
+                requiredFeatures,
+                requiredLimits
+            });
+            return new BrowserDevice(key, adapter, device);
+        } catch (error) {
+            failures.add(`could not create a device (${error.message})`);
+        }
+    }
+    if (failures.size) throw new Error(`No WebGPU adapter could run this workload. ${[
+        ...failures
+    ].join(". ")}.`);
+    throw new Error("This browser could not open a WebGPU adapter. Check that graphics acceleration is enabled.");
+}
+async function open(powerPreference, wanted, maxCanvasScale, portableCompute = false, required = {}) {
     if (!navigator.gpu) {
         if (!globalThis.isSecureContext) {
             throw new Error("WebGPU requires a secure page context. Open the result over HTTPS.");
@@ -242,24 +310,14 @@ async function open(powerPreference, wanted, maxCanvasScale) {
     }
     const key = JSON.stringify([
         powerPreference,
-        wanted
+        wanted,
+        portableCompute
     ]);
     let browserDevice = idleDevice;
     idleDevice = null;
-    if (browserDevice?.key !== key || browserDevice.lost !== null) {
+    if (browserDevice?.key !== key || browserDevice.lost !== null || unsupportedCapabilities(browserDevice.device, required).length || required.subgroup && browserDevice.subgroupSize !== required.subgroup) {
         browserDevice?.device.destroy();
-        const adapter = await navigator.gpu.requestAdapter({
-            powerPreference
-        });
-        if (!adapter) throw new Error("no WebGPU adapter for powerPreference " + powerPreference);
-        const requiredFeatures = wanted.filter((f)=>adapter.features.has(f));
-        const requiredLimits = {};
-        for (const k of LIMITS)requiredLimits[k] = adapter.limits[k];
-        const device = await adapter.requestDevice({
-            requiredFeatures,
-            requiredLimits
-        });
-        browserDevice = new BrowserDevice(key, adapter, device);
+        browserDevice = await openAdapter(key, powerPreference, wanted, portableCompute, required);
     }
     const { adapter , device  } = browserDevice;
     const features = Array.from(device.features);
@@ -267,9 +325,9 @@ async function open(powerPreference, wanted, maxCanvasScale) {
     const d = new MantleDevice(browserDevice);
     d.maxCanvasScale = maxCanvasScale ?? Infinity;
     if (browserDevice.subgroupSize === undefined) {
-        browserDevice.subgroupSize = info.subgroupMaxSize || 0;
+        browserDevice.subgroupSize = features.includes("subgroups") ? info.subgroupMaxSize || 0 : 0;
     }
-    if (info.vendor === "apple" && features.includes("subgroups") && !browserDevice.probedSubgroups) {
+    if (features.includes("subgroups") && !browserDevice.probedSubgroups && (info.vendor === "apple" || !browserDevice.subgroupSize)) {
         try {
             browserDevice.subgroupSize = await probeSubgroupSize(device);
             d.check();
@@ -279,7 +337,18 @@ async function open(powerPreference, wanted, maxCanvasScale) {
             throw error;
         }
     }
-    browserDevice.matrixSubgroup ??= await probeMatrixSubgroup(device, info);
+    try {
+        await Promise.race([
+            device.lost,
+            Promise.resolve()
+        ]);
+        d.check();
+        browserDevice.matrixSubgroup ??= await probeMatrixSubgroup(device, info);
+    } catch (error) {
+        device.removeEventListener("uncapturederror", d.onError);
+        device.destroy();
+        throw error;
+    }
     const id = ++nextDeviceId;
     devices.set(id, d);
     const limits = {};
@@ -313,6 +382,12 @@ function dev(id) {
     if (d === undefined) throw new Error("no Mantle WebGPU device " + id);
     return d;
 }
+function watchDeviceLoss(id, listener) {
+    dev(id).device.lost.then((info)=>listener?.(info));
+    return ()=>{
+        listener = null;
+    };
+}
 function guarded(id, f) {
     try {
         f(dev(id));
@@ -322,18 +397,19 @@ function guarded(id, f) {
         d.errors.push(e.message);
     }
 }
-function close(id) {
+function close(id, reuse = true) {
     const d = devices.get(id);
     if (d === undefined) return;
     for (const b of d.buffers.values())b.destroy();
     for (const t of d.textures.values())t.destroy();
     d.gateGrid?.destroy();
+    d.status?.destroy();
     for (const gate of d.gates.values())gate.params.destroy();
     for (const surface of d.canvases.values())closeCanvas(surface);
     d.device.removeEventListener("uncapturederror", d.onError);
     devices.delete(id);
     const browserDevice = d.browserDevice;
-    if (d.pendingPipelines === 0 && browserDevice.lost === null && browserDevice.pipelines.size > 0) {
+    if (reuse && d.pendingPipelines === 0 && browserDevice.lost === null && (d.computeLibrary !== null || browserDevice.pipelines.size > 0)) {
         idleDevice?.device.destroy();
         idleDevice = browserDevice;
     } else {
@@ -364,8 +440,60 @@ async function readMapped(id, bufid, offset, size) {
     d.check();
     return bytes;
 }
-function createHeaps(id, ids, size) {
+function heapLayouts(browserDevice, count) {
+    const { device , layouts  } = browserDevice;
+    let layout = layouts.get(count);
+    if (!layout) {
+        const entries = [
+            {
+                binding: 0,
+                visibility: GPUShaderStage.COMPUTE,
+                buffer: {
+                    type: "read-only-storage",
+                    hasDynamicOffset: true
+                }
+            }
+        ];
+        for(let k = 1; k <= count; k++){
+            entries.push({
+                binding: k,
+                visibility: GPUShaderStage.COMPUTE,
+                buffer: {
+                    type: "storage"
+                }
+            });
+        }
+        const bindGroup = device.createBindGroupLayout({
+            entries
+        });
+        const pipeline = device.createPipelineLayout({
+            bindGroupLayouts: [
+                bindGroup
+            ]
+        });
+        layout = {
+            bindGroup,
+            pipeline
+        };
+        layouts.set(count, layout);
+    }
+    return layout;
+}
+function libraryPipeline(d, key) {
+    const pipeline = d.computeLibrary?.pipelines.get(key);
+    if (!pipeline) throw new Error("Missing pipeline in the prepared compute library: " + key);
+    return pipeline;
+}
+function createHeaps(id, ids, size, gateShaders, gates) {
     guarded(id, (d)=>{
+        const unsupported = unsupportedCapabilities(d.device, {
+            limits: {
+                maxBufferSize: size,
+                maxStorageBufferBindingSize: size
+            }
+        });
+        if (unsupported.length) throw new RangeError(unsupported.join(", "));
+        d.gateShaders = gateShaders;
         const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST | GPUBufferUsage.INDEX | GPUBufferUsage.INDIRECT;
         d.heaps = ids.map((b)=>{
             const buf = d.device.createBuffer({
@@ -375,42 +503,11 @@ function createHeaps(id, ids, size) {
             d.buffers.set(b, buf);
             return buf;
         });
-        const layouts = d.browserDevice.layouts;
-        let layout = layouts.get(ids.length);
-        if (!layout) {
-            const entries = [
-                {
-                    binding: 0,
-                    visibility: GPUShaderStage.COMPUTE,
-                    buffer: {
-                        type: "read-only-storage",
-                        hasDynamicOffset: true
-                    }
-                }
-            ];
-            d.heaps.forEach((_, k)=>entries.push({
-                    binding: 1 + k,
-                    visibility: GPUShaderStage.COMPUTE,
-                    buffer: {
-                        type: "storage"
-                    }
-                }));
-            const bindGroup = d.device.createBindGroupLayout({
-                entries
-            });
-            const pipeline = d.device.createPipelineLayout({
-                bindGroupLayouts: [
-                    bindGroup
-                ]
-            });
-            layout = {
-                bindGroup,
-                pipeline
-            };
-            layouts.set(ids.length, layout);
-        }
+        const layout = heapLayouts(d.browserDevice, ids.length);
         d.computeLayout = layout.bindGroup;
         d.pipelineLayout = layout.pipeline;
+        if (gates?.predicate !== undefined) d.gatePipeline = libraryPipeline(d, gates.predicate);
+        if (gates?.counted !== undefined) d.countGatePipeline = libraryPipeline(d, gates.counted);
     });
 }
 function destroyBuffer(id, bufid) {
@@ -529,17 +626,31 @@ async function buildComputePipeline(d, pid, source, entry, digest, inlineDigest 
         }
         fetchMs = performance.now() - started;
     }
+    const { pipeline , reply  } = await compileComputePipeline(d.device, d.pipelineLayout, wgsl, entry);
+    if (!pipeline) return reply;
+    d.pipelines.set(pid, pipeline);
+    if (!cache.has(key)) d.browserDevice.remember(key, {
+        pipeline,
+        bytes: wgsl.length
+    });
+    return {
+        ...reply,
+        cached: false,
+        fetchMs
+    };
+}
+async function compileComputePipeline(device, layout, wgsl, entry) {
     const started = performance.now();
-    d.device.pushErrorScope("validation");
+    device.pushErrorScope("validation");
     let module, pending, pipeline, failure;
     let moduleMs;
     try {
-        module = d.device.createShaderModule({
+        module = device.createShaderModule({
             code: wgsl
         });
         moduleMs = performance.now() - started;
-        pending = d.device.createComputePipelineAsync({
-            layout: d.pipelineLayout,
+        pending = device.createComputePipelineAsync({
+            layout,
             compute: {
                 module,
                 entryPoint: entry
@@ -548,7 +659,7 @@ async function buildComputePipeline(d, pid, source, entry, digest, inlineDigest 
     } catch (e) {
         failure = e;
     }
-    const validation = d.device.popErrorScope();
+    const validation = device.popErrorScope();
     try {
         pipeline = await pending;
     } catch (e) {
@@ -556,13 +667,27 @@ async function buildComputePipeline(d, pid, source, entry, digest, inlineDigest 
     }
     const scope = await validation;
     if (!pipeline || scope) {
-        const info = module && await module.getCompilationInfo();
-        const messages = info ? info.messages.map((m)=>({
-                type: m.type,
-                line: m.lineNum,
-                column: m.linePos,
-                message: m.message
-            })) : [];
+        const messages = [];
+        if (module) {
+            try {
+                const info = await module.getCompilationInfo();
+                for (const m of info.messages){
+                    messages.push({
+                        type: m.type,
+                        line: m.lineNum,
+                        column: m.linePos,
+                        message: m.message
+                    });
+                }
+            } catch (e) {
+                messages.push({
+                    type: "error",
+                    line: 0,
+                    column: 0,
+                    message: String(e.message || e)
+                });
+            }
+        }
         for (const error of [
             failure,
             scope
@@ -575,23 +700,68 @@ async function buildComputePipeline(d, pid, source, entry, digest, inlineDigest 
             });
         }
         return {
-            ok: false,
-            messages
+            reply: {
+                ok: false,
+                messages
+            }
         };
     }
-    d.pipelines.set(pid, pipeline);
-    if (!cache.has(key)) d.browserDevice.remember(key, {
-        pipeline,
-        bytes: wgsl.length
-    });
     return {
-        ok: true,
-        messages: [],
-        cached: false,
-        fetchMs,
-        moduleMs,
-        pipelineMs: performance.now() - started - moduleMs
+        pipeline,
+        reply: {
+            ok: true,
+            messages: [],
+            moduleMs,
+            pipelineMs: performance.now() - started - moduleMs
+        }
     };
+}
+function prepareComputeLibrary(id, descriptors, loadShader, onCompiled) {
+    const d = dev(id);
+    return withPendingPipeline(d, async ()=>{
+        const pipelines = new Map();
+        const pending = new Map();
+        let next = 0;
+        for (const [index, { key , heaps , entry , gate  }] of descriptors.entries()){
+            while(next < Math.min(index + 6, descriptors.length)){
+                const shader = descriptors[next].shader;
+                pending.set(next++, Promise.resolve().then(()=>loadShader(shader)).then((source)=>({
+                        source
+                    }), (error)=>({
+                        error
+                    })));
+            }
+            const { source: wgsl , error  } = await pending.get(index);
+            pending.delete(index);
+            if (error) throw error;
+            const source = wgsl ?? gateShaderSource(heaps, gate === "counted");
+            const layout = gate ? "auto" : heapLayouts(d.browserDevice, heaps).pipeline;
+            const { pipeline , reply  } = await compileComputePipeline(d.device, layout, source, entry);
+            if (!pipeline) return {
+                failure: reply
+            };
+            pipelines.set(key, pipeline);
+            onCompiled?.(pipelines.size);
+        }
+        const library = {
+            owner: d.browserDevice,
+            pipelines
+        };
+        d.computeLibrary = library;
+        return {
+            library
+        };
+    });
+}
+function reuseComputeLibrary(id, library) {
+    const d = dev(id);
+    if (library?.owner !== d.browserDevice) return false;
+    d.computeLibrary = library;
+    return true;
+}
+function bindComputePipelines(id, bindings) {
+    const d = dev(id);
+    for (const [slot, key] of bindings)d.pipelines.set(slot, libraryPipeline(d, key));
 }
 function createRenderPipeline(id, ...args) {
     const d = dev(id);
@@ -989,9 +1159,7 @@ function buildMipmaps(d, texture) {
         pass.draw(3);
         pass.end();
     }
-    d.device.queue.submit([
-        enc.finish()
-    ]);
+    submitCommandBuffer(d, enc);
 }
 function getSampler(d, descriptor) {
     const key = JSON.stringify(descriptor);
@@ -1173,29 +1341,24 @@ function encodeRender(d, enc, command, staging) {
     pass.end();
 }
 function submit(id, commands, argbuffer, argdata) {
-    guarded(id, (d)=>{
-        const enc = begin(d, argbuffer, argdata);
-        const staging = [];
-        encode(d, enc, commands, staging);
-        end(d, enc, staging);
-    });
+    runGraph(id, submissionGraph("submit", [
+        commands,
+        argbuffer,
+        argdata
+    ]), Infinity);
 }
 function begin(d, argbuffer, argdata) {
     if (argdata.length > 0) d.device.queue.writeBuffer(d.buffers.get(argbuffer), 0, argdata);
     return d.device.createCommandEncoder();
 }
-function encodeGate(d, enc, c, staging) {
-    const counted = c.counter !== undefined;
-    if (d.gateGrid === null) {
-        d.gateGrid = d.device.createBuffer({
-            size: 12,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT
+function gateShaderSource(heapCount, counted) {
+    if (counted) {
+        const heaps = Array.from({
+            length: heapCount
         });
-    }
-    if (counted && d.countGatePipeline === null) {
-        const bindings = d.heaps.map((_, heap)=>`@group(0) @binding(${heap + 3}) var<storage, read> heap${heap}: array<u32>;`).join("\n");
-        const cases = d.heaps.map((_, heap)=>`case ${heap}u: { return heap${heap}[word]; }`).join("\n");
-        const code = `
+        const bindings = heaps.map((_, heap)=>`@group(0) @binding(${heap + 3}) var<storage, read> heap${heap}: array<u32>;`).join("\n");
+        const cases = heaps.map((_, heap)=>`case ${heap}u: { return heap${heap}[word]; }`).join("\n");
+        return `
             @group(0) @binding(0) var<storage, read> args: array<u32>;
             @group(0) @binding(1) var<uniform> config: array<vec4u, 2>;
             @group(0) @binding(2) var<storage, read_write> grid: array<u32>;
@@ -1214,30 +1377,33 @@ function encodeGate(d, enc, c, staging) {
                 grid[1] = 1u;
                 grid[2] = 1u;
             }`;
+    }
+    return `
+        @group(0) @binding(0) var<storage, read> flags: array<u32>;
+        @group(0) @binding(1) var<uniform> config: vec4u;
+        @group(0) @binding(2) var<storage, read_write> grid: array<u32>;
+        @compute @workgroup_size(1) fn main() {
+            grid[0] = select(0u, config.y, flags[config.x] != 0u);
+            grid[1] = config.z;
+            grid[2] = config.w;
+        }`;
+}
+function encodeGate(d, pass, c, staging) {
+    const counted = c.counter !== undefined;
+    if (d.gateGrid === null) {
+        d.gateGrid = d.device.createBuffer({
+            size: 12,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT
+        });
+    }
+    const keyForPipeline = counted ? "countGatePipeline" : "gatePipeline";
+    if (d[keyForPipeline] === null) {
+        if (d.computeLibrary !== null) throw new Error("Missing indirect dispatch pipeline in the prepared compute library");
+        const code = d.gateShaders?.[counted ? "counted" : "predicate"] ?? gateShaderSource(d.heaps.length, counted);
         const module = d.device.createShaderModule({
             code
         });
-        d.countGatePipeline = d.device.createComputePipeline({
-            layout: "auto",
-            compute: {
-                module,
-                entryPoint: "main"
-            }
-        });
-    } else if (!counted && d.gatePipeline === null) {
-        const code = `
-            @group(0) @binding(0) var<storage, read> flags: array<u32>;
-            @group(0) @binding(1) var<uniform> config: vec4u;
-            @group(0) @binding(2) var<storage, read_write> grid: array<u32>;
-            @compute @workgroup_size(1) fn main() {
-                grid[0] = select(0u, config.y, flags[config.x] != 0u);
-                grid[1] = config.z;
-                grid[2] = config.w;
-            }`;
-        const module = d.device.createShaderModule({
-            code
-        });
-        d.gatePipeline = d.device.createComputePipeline({
+        d[keyForPipeline] = d.device.createComputePipeline({
             layout: "auto",
             compute: {
                 module,
@@ -1316,24 +1482,21 @@ function encodeGate(d, enc, c, staging) {
         }
         d.gates.set(key, gate);
     }
-    const pass = enc.beginComputePass();
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, gate.bind);
     pass.dispatchWorkgroups(1);
-    pass.end();
 }
 function encode(d, enc, commands, staging, profile = null) {
     let pass = null;
     for (const c of commands){
         if (c.op === "dispatch") {
-            if (c.gate !== undefined) {
-                if (pass !== null) {
-                    pass.end();
-                    pass = null;
-                }
-                encodeGate(d, enc, c, staging);
+            if (profile !== null && c.gate !== undefined) {
+                const gatePass = enc.beginComputePass();
+                encodeGate(d, gatePass, c, staging);
+                gatePass.end();
             }
             if (pass === null) pass = enc.beginComputePass(profile?.descriptor(c));
+            if (profile === null && c.gate !== undefined) encodeGate(d, pass, c, staging);
             pass.setPipeline(d.pipelines.get(c.pipeline));
             pass.setBindGroup(0, d.bindGroup(c.args), [
                 c.argoffset
@@ -1408,12 +1571,21 @@ function end(d, enc, staging, captureStatus = true) {
         usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
     }) : null;
     if (status !== null) enc.copyBufferToBuffer(d.heaps[0], 0, status, 0, 4);
-    d.device.queue.submit([
-        enc.finish()
-    ]);
+    submitCommandBuffer(d, enc);
     for (const s of staging)s.destroy();
     if (d.status !== null) d.status.destroy();
     d.status = status;
+}
+function submitCommandBuffer(d, enc) {
+    d.device.queue.submit([
+        enc.finish()
+    ]);
+    d.submitted++;
+}
+async function waitForSubmissions(d) {
+    const submitted = d.submitted;
+    await d.device.queue.onSubmittedWorkDone();
+    d.completed = Math.max(d.completed, submitted);
 }
 function record(id, recid, commands) {
     guarded(id, (d)=>d.recordings.set(recid, commands));
@@ -1425,11 +1597,7 @@ function forget(id, recid) {
 function replayCommands(d, recids, commands) {
     return [
         commands,
-        ...recids.map((r)=>{
-            const recording = d.recordings.get(r);
-            if (recording === undefined) throw new Error("no recording " + r);
-            return recording;
-        })
+        ...recordedCommands(d, recids)
     ];
 }
 function submitReplay(d, recordings, argbuffer, argdata, profile = null) {
@@ -1471,8 +1639,187 @@ function submitReplay(d, recordings, argbuffer, argdata, profile = null) {
         for (const buffer of staging)buffer.destroy();
     }
 }
+function recordedCommands(d, recids) {
+    return recids.map((r)=>{
+        const c = d.recordings.get(r);
+        if (c === undefined) throw new Error("no recording " + r);
+        return c;
+    });
+}
+function submissionGraph(name, args) {
+    const [recids, commands, argbuffer, argdata] = name === "submit" ? [
+        [],
+        ...args
+    ] : args;
+    return {
+        batches: [
+            recids
+        ],
+        prefix: {
+            commands,
+            argbuffer,
+            argdata
+        }
+    };
+}
+function prepareGraph(id, { batches , inputs =[] , prefix  }) {
+    const d = dev(id);
+    const recordings = batches.map((recids)=>recordedCommands(d, recids));
+    const slots = inputs.map(({ buffer , offset , size  })=>{
+        const target = d.buffers.get(buffer);
+        if (!target || !Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset < 0 || size <= 0 || offset % 4 || size % 4 || size > target.size - offset) {
+            throw new RangeError("Invalid graph input slot");
+        }
+        return {
+            buffer,
+            offset,
+            size,
+            target
+        };
+    });
+    const sources = [
+        ...new Set(batches.flat())
+    ].map((r)=>[
+            r,
+            d.recordings.get(r)
+        ]);
+    return {
+        id,
+        d,
+        recordings,
+        slots,
+        sources,
+        prefix,
+        schedules: new Map()
+    };
+}
+function graphSchedule(graph, maxCommands) {
+    const cached = graph.schedules.get(maxCommands);
+    if (cached) return cached;
+    const schedule = [];
+    const maxWorkgroups = maxCommands === Infinity ? Infinity : graph.d.device.limits.maxComputeWorkgroupsPerDimension;
+    for (const [i, batch] of graph.recordings.entries()){
+        const lists = i === 0 && graph.prefix ? [
+            graph.prefix.commands,
+            ...batch
+        ] : batch;
+        let chunk = [];
+        let workgroups = 0;
+        for (const list of lists){
+            for (const command of list){
+                const grid = command.groups?.reduce((product, extent)=>product * extent, 1) ?? 0;
+                if (chunk.length && (chunk.length === maxCommands || workgroups + grid > maxWorkgroups)) {
+                    schedule.push(chunk);
+                    chunk = [];
+                    workgroups = 0;
+                }
+                chunk.push(command);
+                workgroups += grid;
+            }
+        }
+        schedule.push(chunk);
+    }
+    graph.schedules.set(maxCommands, schedule);
+    return schedule;
+}
+function checkGraph(graph) {
+    const { id , d , slots , sources  } = graph;
+    if (devices.get(id) !== d) throw new Error("Graph device is closed");
+    if (sources.some(([key, commands])=>d.recordings.get(key) !== commands)) {
+        throw new Error("Graph recording was released");
+    }
+    for (const { buffer , target  } of slots){
+        if (d.buffers.get(buffer) !== target) throw new Error("Graph input buffer was released");
+    }
+}
+function callGraph(graph, inputs = [], { batchesPerFence =Infinity , shouldContinue =()=>true , maxCommands =16  } = {}) {
+    const { d , slots , prefix  } = graph;
+    checkGraph(graph);
+    if (maxCommands !== Infinity && (!Number.isSafeInteger(maxCommands) || maxCommands < 1)) {
+        throw new RangeError("Invalid graph command-buffer size");
+    }
+    if (batchesPerFence !== Infinity && (!Number.isSafeInteger(batchesPerFence) || batchesPerFence < 1)) {
+        throw new RangeError("Invalid graph queue window");
+    }
+    if (inputs.length !== slots.length) throw new RangeError("Wrong number of graph inputs");
+    for(let i = 0; i < slots.length; i++){
+        if (!ArrayBuffer.isView(inputs[i]) || inputs[i].byteLength !== slots[i].size) {
+            throw new RangeError("Wrong size for graph input " + i);
+        }
+    }
+    const schedule = graphSchedule(graph, maxCommands);
+    function* submitBatches() {
+        slots.forEach(({ target , offset  }, i)=>d.device.queue.writeBuffer(target, offset, inputs[i]));
+        if (prefix?.argdata?.length) d.device.queue.writeBuffer(d.buffers.get(prefix.argbuffer), 0, prefix.argdata);
+        for (const [i, commands] of schedule.entries()){
+            const enc = d.device.createCommandEncoder();
+            const staging = [];
+            try {
+                encode(d, enc, commands, staging);
+                end(d, enc, staging, i === schedule.length - 1);
+                staging.length = 0;
+            } finally{
+                for (const buffer of staging)buffer.destroy();
+            }
+            yield;
+        }
+    }
+    if (batchesPerFence === Infinity) {
+        for (const _ of submitBatches()){}
+        return;
+    }
+    return (async ()=>{
+        const full = ()=>d.submitted - d.completed >= batchesPerFence;
+        const wait = async ()=>{
+            await waitForSubmissions(d);
+            checkGraph(graph);
+            d.check();
+        };
+        if (full()) await wait();
+        if (!shouldContinue()) return;
+        for (const _ of submitBatches()){
+            if (full()) await wait();
+            if (!shouldContinue()) return;
+        }
+    })();
+}
+function runGraph(id, description, maxCommands = 16) {
+    guarded(id, ()=>callGraph(prepareGraph(id, description), [], {
+            maxCommands
+        }));
+}
+function graphImports(memory, graphs) {
+    return {
+        call_graph (handle, bindings) {
+            const graph = graphs.get(handle);
+            if (!graph) throw new RangeError("Unknown graph handle");
+            const bytes = memory.buffer;
+            const table = new DataView(bytes, Number(bindings), graph.slots.length * 16);
+            const inputs = graph.slots.map((_, i)=>new Uint8Array(bytes, Number(table.getBigUint64(i * 16, true)), Number(table.getBigUint64(i * 16 + 8, true))));
+            callGraph(graph, inputs);
+        }
+    };
+}
 function replay(id, recids, commands, argbuffer, argdata) {
-    guarded(id, (d)=>submitReplay(d, replayCommands(d, recids, commands), argbuffer, argdata));
+    runGraph(id, submissionGraph("replay", [
+        recids,
+        commands,
+        argbuffer,
+        argdata
+    ]));
+}
+async function replayPaced(id, recids, commands, argbuffer, argdata, batchesPerFence, shouldContinue = ()=>true, maxCommands = 16) {
+    const graph = prepareGraph(id, submissionGraph("replay", [
+        recids,
+        commands,
+        argbuffer,
+        argdata
+    ]));
+    return callGraph(graph, [], {
+        batchesPerFence,
+        shouldContinue,
+        maxCommands
+    });
 }
 async function profileReplay(id, recids, commands, argbuffer, argdata) {
     const d = dev(id);
@@ -1537,7 +1884,7 @@ async function profileReplay(id, recids, commands, argbuffer, argdata) {
 }
 async function finish(id) {
     const d = dev(id);
-    await d.device.queue.onSubmittedWorkDone();
+    await waitForSubmissions(d);
     d.check();
     const status = d.status;
     if (status === null) return 0;
@@ -1553,6 +1900,7 @@ async function finish(id) {
 }
 export { ARGS_WINDOW as ARGS_WINDOW };
 export { open as open };
+export { watchDeviceLoss as watchDeviceLoss };
 export { close as close };
 export { createBuffer as createBuffer };
 export { createReadback as createReadback };
@@ -1563,6 +1911,9 @@ export { writeBuffer as writeBuffer };
 export { readBuffer as readBuffer };
 export { createPipeline as createPipeline };
 export { createComputePipelines as createComputePipelines };
+export { prepareComputeLibrary as prepareComputeLibrary };
+export { reuseComputeLibrary as reuseComputeLibrary };
+export { bindComputePipelines as bindComputePipelines };
 export { createRenderPipeline as createRenderPipeline };
 export { createAttachment as createAttachment };
 export { canvasScale as canvasScale };
@@ -1574,9 +1925,16 @@ export { createTexture as createTexture };
 export { uploadTexture as uploadTexture };
 export { readAttachment as readAttachment };
 export { submit as submit };
+export { gateShaderSource as gateShaderSource };
 export { retireTextures as retireTextures };
 export { record as record };
 export { forget as forget };
+export { submissionGraph as submissionGraph };
+export { prepareGraph as prepareGraph };
+export { callGraph as callGraph };
+export { runGraph as runGraph };
+export { graphImports as graphImports };
 export { replay as replay };
+export { replayPaced as replayPaced };
 export { profileReplay as profileReplay };
 export { finish as finish };
