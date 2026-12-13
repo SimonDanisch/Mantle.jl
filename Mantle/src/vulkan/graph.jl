@@ -914,10 +914,7 @@ timestamps(dev::LavaDevice) =
 # off: the Ryzen 7900X's integrated Radeon does, and RADV segfaulted in
 # `vkCreateComputePipelines` on a kernel that used `OpAtomicFAddEXT` there.
 # Device creation enables the bit wherever it is reported, so reported is enabled.
-atomicfloatadd(dev::LavaDevice) =
-    has_extension(dev.physical_device, "VK_EXT_shader_atomic_float") &&
-    supportedfeatures(dev.physical_device,
-                      VK.PhysicalDeviceShaderAtomicFloatFeaturesEXT).shader_buffer_float_32_atomic_add
+atomicfloatadd(dev::LavaDevice) = dev.features.buffer_float32_atomic_add
 
 # RADV splits a submission's command buffers into chunks of 192, its own preamble
 # buffers included. The Radeon 8060S hung on every replay of a 411-buffer submission

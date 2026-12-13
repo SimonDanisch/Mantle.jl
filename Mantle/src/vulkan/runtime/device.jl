@@ -375,7 +375,6 @@ mutable struct LavaDevice <: Device
         end
         ctx.channels = eltype(fieldtype(LavaDevice, :channels))[]
         ctx.free_queue_indices = Int[]
-        ctx.features = TargetFeatures(; ray_query = ctx.ray_query_available)
         ctx.caches = DeviceCaches()
         ctx.pool = Pool()
         ctx.diag = Diagnostics()
@@ -736,9 +735,15 @@ function LavaDevice(; select = nothing, debug::DebugConfig = DebugConfig())
         feature!(VK.PhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR)
     exec_props && feature!(VK.PhysicalDevicePipelineExecutablePropertiesFeaturesKHR)
     # Lava's reductions use OpAtomicFAdd, on storage buffers and workgroup memory.
-    has("VK_EXT_shader_atomic_float") && feature!(VK.PhysicalDeviceShaderAtomicFloatFeaturesEXT,
-        (:shader_buffer_float_32_atomics, :shader_buffer_float_32_atomic_add,
-         :shader_shared_float_32_atomics, :shader_shared_float_32_atomic_add))
+    float_atomics = has("VK_EXT_shader_atomic_float") ?
+        feature!(VK.PhysicalDeviceShaderAtomicFloatFeaturesEXT,
+            (:shader_buffer_float_32_atomics, :shader_buffer_float_32_atomic_add,
+             :shader_shared_float_32_atomics, :shader_shared_float_32_atomic_add)) : nothing
+    features = TargetFeatures(; ray_query = has_rt,
+        buffer_float32_atomic_add = float_atomics !== nothing &&
+                                    float_atomics.shader_buffer_float_32_atomic_add,
+        shared_float32_atomic_add = float_atomics !== nothing &&
+                                    float_atomics.shader_shared_float_32_atomic_add)
     if has_rt
         feature!(VK.PhysicalDeviceAccelerationStructureFeaturesKHR, (); required = (:acceleration_structure,))
         feature!(VK.PhysicalDeviceRayQueryFeaturesKHR, (); required = (:ray_query,))
@@ -845,7 +850,7 @@ function LavaDevice(; select = nothing, debug::DebugConfig = DebugConfig())
         debug_messenger, validation,
         next_queue_index = 2, max_queue_count = n_queues, device_lost = false,
         memory_properties = mem_props, max_wg_dims = max_wg, as_scratch_align,
-        ray_query_available = has_rt,
+        ray_query_available = has_rt, features,
         conditional_rendering_available = has_cond_render, coopmat_available = has_coopmat,
         coopmat_shapes, coopmat2 = coopmat2_caps, coopvec_available = has_coopvec,
         maximal_reconvergence_available = has_max_reconv,
