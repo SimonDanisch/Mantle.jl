@@ -5,8 +5,33 @@ using Atomix
 function AcceleratedKernels.scan_tuning(ctx::LavaDevice, ::Type)
     if ctx.device_type == VK.PHYSICAL_DEVICE_TYPE_CPU
         return AcceleratedKernels.cpu_scan_tuning()
+    elseif ctx.raphael
+        # Split scans can corrupt carries on Raphael. Give each slice one GPU thread.
+        return AcceleratedKernels.ScanTuning(slice_serial_len=typemax(Int),
+                                             slice_columns_len=typemax(Int))
     end
     return AcceleratedKernels.ScanTuning()
+end
+
+function AcceleratedKernels.accumulate_1d_gpu!(
+    op, dst::AbstractArray, ctx::LavaDevice, alg::AcceleratedKernels.ScanPrefixes;
+    src=dst, load=identity, init, seed, inclusive::Bool, prefixes,
+)
+    if !ctx.raphael
+        return invoke(AcceleratedKernels.accumulate_1d_gpu!,
+                      Tuple{Any,AbstractArray,Any,AcceleratedKernels.ScanPrefixes},
+                      op, dst, ctx, alg; src, load, init, seed, inclusive, prefixes)
+    end
+
+    # Linear scans are one contiguous slice, irrespective of the array's rank.
+    # Reuse the GPU slice kernel so linear scans also avoid split carries here.
+    ak = AcceleratedKernels
+    tuning = ak.scan_tuning(ctx, eltype(dst))
+    slice = ak.SliceScan(; alg.block_size, alg.items_per_thread)
+    ak.slice_scan!(op, dst, ctx, slice, tuning; src, load,
+                   start=ak.scan_start(dst, init, seed), seed, inclusive,
+                   n_inner=1, len=length(dst), n_outer=1, totals=nothing)
+    return dst
 end
 
 # GPUArrays handles the general reductions through AcceleratedKernels. The

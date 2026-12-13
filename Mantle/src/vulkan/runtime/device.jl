@@ -346,6 +346,7 @@ mutable struct LavaDevice <: Device
     exception_flag::VkManagedBuffer
     # Keys the on-disk VkPipelineCache file.
     driver_version::String
+    raphael::Bool
     workgroup_memory_floor::Int
     # Seeded from disk at init, passed to every vkCreate*Pipelines call, saved
     # on `reset_device!` and at exit.
@@ -653,6 +654,7 @@ function LavaDevice(; select = nothing, debug::DebugConfig = DebugConfig())
     phys_dev = phys_devs[selectdevice(select, deviceinfos(phys_devs))]
     props = VK.get_physical_device_properties(phys_dev)
     dev_name = String(filter(!=('\0'), collect(props.device_name)))
+    raphael = props.vendor_id == 0x1002 && props.device_id == 0x164e
 
     # Prefers a graphics+compute family.
     qf_idx = find_graphics_compute_queue_family(phys_dev)
@@ -679,6 +681,12 @@ function LavaDevice(; select = nothing, debug::DebugConfig = DebugConfig())
     rtexts = ("VK_KHR_acceleration_structure", "VK_KHR_ray_query",
               "VK_KHR_deferred_host_operations")
     has_rt = all(has, rtexts)
+    if has_rt && raphael
+        driver = VK.get_physical_device_properties_2(phys_dev, VK.PhysicalDeviceDriverProperties).next
+        # RADV on Raphael faults during hardware acceleration structure rebuilds.
+        # Callers use the compute TLAS on the same GPU when ray queries are unavailable.
+        has_rt = driver.driver_id != VK.DRIVER_ID_MESA_RADV
+    end
     # Pipeline executable properties (registers, scratch, ISA) for profiling: opt-in
     # via `enable_pipeline_executable_properties!()` before device creation, because
     # enabling it changes pipeline creation on some drivers.
@@ -858,11 +866,10 @@ function LavaDevice(; select = nothing, debug::DebugConfig = DebugConfig())
         subgroup_rotate_available = has_subgroup_rotate, mesh_shader_available = has_mesh_shader,
         memory_budget_available = has_memory_budget, external_memory_available = has_external_memory,
         host_import_alignment, gpu_assisted, debug, validating = has_validation,
-        driver_version = string(phys_props.driver_version),
+        driver_version = string(phys_props.driver_version), raphael,
         # Raphael can corrupt LDS when too many workgroups share a compute unit.
         # The same fault reproduces with both RADV and AMDVLK.
-        workgroup_memory_floor = phys_props.vendor_id == 0x1002 &&
-                                 phys_props.device_id == 0x164e ? 32 * 1024 : 0,
+        workgroup_memory_floor = raphael ? 32 * 1024 : 0,
         video_decode_available = has_video_decode, video_decode_queue,
         video_decode_queue_family_index = video_qf_idx,
         pipeline_exec_props_available = exec_props, cmd_pipeline_barrier_fptr = cmd_barrier_fptr)

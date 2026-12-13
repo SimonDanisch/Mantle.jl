@@ -28,6 +28,14 @@ compose((a1, b1), (a2, b2)) = (a2 * a1, a2 * b1 + b2)
         @test f(Mantle.devicearray(TESTBACKEND, A)) == f(A)
     end
 
+    @testset "a vector scan across workgroups" begin
+        v = [Int32(i % 23 - 11) for i in 1:10_003]
+        expected = cumsum(v)
+        device_v = Mantle.devicearray(TESTBACKEND, v)
+        # A single run often succeeds even when the carry is unreliable.
+        @test all(_ -> Array(cumsum(device_v)) == expected, 1:128)
+    end
+
     # Long rows, so that each is scanned in chunks.
     @testset "a scan along rows with $name" for (name, op, A) in
             (("the first operand", (a, b) -> a, rand(1:10, 7, 10_000)),
