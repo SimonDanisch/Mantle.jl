@@ -64,6 +64,21 @@ end
     end
 end
 
+if TESTBACKEND isa Mantle.LavaDevice
+    @testset "workgroup reservation preserves a valid SPIR-V block" begin
+        tt = Tuple{Mantle.devicebuffertype(TESTBACKEND, Int32, 1),Int32,Val{64}}
+        job = Mantle.lava_kernel_job(wgmem_exchange!, tt;
+                                   workgroup_size = (64, 1, 1), features = TESTBACKEND.features)
+        spirv = Mantle.compile_or_lookup(job).spirv_bytes
+        layout, types = Mantle.spirv_workgroup_layout(spirv)
+        bytes = Mantle.spirv_workgroup_bytes(layout, types)
+        padded = Mantle.reserve_workgroup_memory(spirv, layout, types, bytes, 32 * 1024)
+        @test Mantle.spirv_workgroup_bytes(spirv) == bytes == 64 * sizeof(Int32)
+        @test Mantle.spirv_workgroup_bytes(padded) == 32 * 1024
+        @test Mantle.validate_spirv(padded) === nothing
+    end
+end
+
 @testset "workgroup memory past the device's limit" begin
     dev = Mantle.Device(TESTBACKEND)
     limit = Mantle.caps(dev).sharedbudget

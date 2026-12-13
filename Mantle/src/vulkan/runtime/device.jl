@@ -346,6 +346,7 @@ mutable struct LavaDevice <: Device
     exception_flag::VkManagedBuffer
     # Keys the on-disk VkPipelineCache file.
     driver_version::String
+    workgroup_memory_floor::Int
     # Seeded from disk at init, passed to every vkCreate*Pipelines call, saved
     # on `reset_device!` and at exit.
     pipeline_cache::VK.PipelineCache
@@ -853,6 +854,10 @@ function LavaDevice(; select = nothing, debug::DebugConfig = DebugConfig())
         memory_budget_available = has_memory_budget, external_memory_available = has_external_memory,
         host_import_alignment, gpu_assisted, debug, validating = has_validation,
         driver_version = string(phys_props.driver_version),
+        # Raphael can corrupt LDS when too many workgroups share a compute unit.
+        # The same fault reproduces with both RADV and AMDVLK.
+        workgroup_memory_floor = phys_props.vendor_id == 0x1002 &&
+                                 phys_props.device_id == 0x164e ? 32 * 1024 : 0,
         video_decode_available = has_video_decode, video_decode_queue,
         video_decode_queue_family_index = video_qf_idx,
         pipeline_exec_props_available = exec_props, cmd_pipeline_barrier_fptr = cmd_barrier_fptr)

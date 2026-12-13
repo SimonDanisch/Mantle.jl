@@ -268,20 +268,10 @@ SPIRVLayouts() = SPIRVLayouts(Dict{UInt32,Vector{UInt32}}(), Dict{UInt32,UInt64}
 const SPIRV_TYPE_OPS = (Op.OpTypeBool, Op.OpTypeInt, Op.OpTypeFloat, Op.OpTypeVector,
                         Op.OpTypeMatrix, Op.OpTypeArray, Op.OpTypeStruct, Op.OpTypePointer)
 
-"""
-    spirv_workgroup_bytes(spirv) -> Int
-
-Bytes of workgroup memory the module's `Workgroup` variables take, by the Vulkan
-spec's rule for `maxComputeSharedMemorySize`: explicitly laid-out (`Block`)
-variables alias each other and take the size of the largest, without padding at
-its end; plain variables are placed one after another at the smallest offset the
-std430 rules allow, a `Bool` counting as 32 bits. Lava emits one `Block` struct
-with a member per `@localmem`.
-"""
-function spirv_workgroup_bytes(spirv::AbstractVector{UInt8})
+function spirv_workgroup_layout(spirv::AbstractVector{UInt8})
     l = SPIRVLayouts()
     pointees = Dict{UInt32,UInt32}()   # Workgroup pointer type => pointee
-    variables = UInt32[]               # each Workgroup variable's pointer type
+    variables = UInt32[]               # the pointee type of each Workgroup variable
     for (op, w) in spirvinstructions(spirv)
         # Types, constants and global variables all precede the first function.
         op == Op.OpFunction && break
@@ -298,13 +288,29 @@ function spirv_workgroup_bytes(spirv::AbstractVector{UInt8})
         elseif op == Op.OpConstant && length(w) >= 4
             l.constants[w[3]] = length(w) >= 5 ? UInt64(w[4]) | (UInt64(w[5]) << 32) : UInt64(w[4])
         elseif op == Op.OpVariable && length(w) >= 4 && w[4] == SC.Workgroup
-            push!(variables, w[2])
+            push!(variables, pointees[w[2]])
         end
     end
+    return l, variables
+end
+
+"""
+    spirv_workgroup_bytes(spirv) -> Int
+
+Bytes of workgroup memory the module's `Workgroup` variables take, by the Vulkan
+spec's rule for `maxComputeSharedMemorySize`: explicitly laid-out (`Block`)
+variables alias each other and take the size of the largest, without padding at
+its end; plain variables are placed one after another at the smallest offset the
+std430 rules allow, a `Bool` counting as 32 bits. Lava emits one `Block` struct
+with a member per `@localmem`.
+"""
+spirv_workgroup_bytes(spirv::AbstractVector{UInt8}) =
+    spirv_workgroup_bytes(spirv_workgroup_layout(spirv)...)
+
+function spirv_workgroup_bytes(l::SPIRVLayouts, types::Vector{UInt32})
     block = 0
     plain = 0
-    for ptr in variables
-        T = pointees[ptr]
+    for T in types
         if T in l.blocks
             block = max(block, explicitsize(l, T, nothing))
         else
@@ -314,6 +320,24 @@ function spirv_workgroup_bytes(spirv::AbstractVector{UInt8})
     end
     # A module mixing both is invalid SPIR-V; counting both keeps it an upper bound.
     return block + plain
+end
+
+function reserve_workgroup_memory(spirv, l::SPIRVLayouts, types::Vector{UInt32},
+                                  bytes::Int, minimum::Int)
+    all(in(l.blocks), types) ||
+        throw(ArgumentError("the Raphael workgroup memory workaround requires explicit layout"))
+    alignment = maximum(last(std430(l, T)) for T in types)
+    padding = UInt32(cld(minimum - bytes, alignment) * alignment)
+    padded = copy(spirv)
+    # Shift the entire block. The prefix counts towards the LDS reservation,
+    # and member alignment and aliasing are preserved.
+    for (op, w) in spirvinstructions(padded)
+        op == Op.OpTypeVoid && break
+        if op == Op.OpMemberDecorate && length(w) >= 5 && w[4] == Dec.Offset && w[2] in types
+            w[5] += padding
+        end
+    end
+    return padded
 end
 
 function spirvtype(l::SPIRVLayouts, id::UInt32)
@@ -428,8 +452,13 @@ function get_compute_pipeline(ctx::LavaDevice, spirv_bytes::Vector{UInt8}, entry
     # Before any driver object: drivers do not refuse such a pipeline. NVIDIA ran
     # the kernel on garbage and RADV crashed. Locked: `caps` fills its field on
     # first use.
-    bytes = spirv_workgroup_bytes(spirv_bytes)
+    layout, types = spirv_workgroup_layout(spirv_bytes)
+    bytes = spirv_workgroup_bytes(layout, types)
     @lock ctx.caches.lock checkworkgroupmemory(ctx, name, bytes)
+    if 0 < bytes < ctx.workgroup_memory_floor
+        spirv_bytes = reserve_workgroup_memory(spirv_bytes, layout, types, bytes,
+                                               ctx.workgroup_memory_floor)
+    end
 
     dev = ctx.device
 
