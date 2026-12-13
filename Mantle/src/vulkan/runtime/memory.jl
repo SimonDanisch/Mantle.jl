@@ -672,6 +672,7 @@ function copy_buffer!(direction::Symbol, managed::VkManagedBuffer,
         tok = oneshot!(bq; tag = :download) do e
             cmd_copy_buffer!(e, managed, mb, nbytes;
                              src_off = buf_offset, dst_off = pool_offset(mb) + Mantle.offset(r))
+            readbackbarrier!(e)
         end
         waitfor!(bq, tok)
         unsafe_copyto!(host_ptr, mb.mapped_ptr + Mantle.offset(r), nbytes)

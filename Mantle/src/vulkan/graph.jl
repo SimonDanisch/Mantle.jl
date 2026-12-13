@@ -1232,8 +1232,7 @@ function emitreadback!(e::Emitter, pl::Plan, pp::PassPlan)
     cmd_copy_buffer!(e, srcbuf, dstbuf, sizeof(eltype(r)) * length(r);
                      src_off=pool_offset(srcbuf) + src.offset,
                      dst_off=pool_offset(dstbuf) + offset(dst))
-    memorybarrier!(e.cmd, e.ctx, VK_PIPELINE_STAGE_TRANSFER_BIT, VK.PIPELINE_STAGE_HOST_BIT,
-                   VK_ACCESS_TRANSFER_WRITE_BIT, VK.ACCESS_HOST_READ_BIT)
+    readbackbarrier!(e)
     return nothing
 end
 

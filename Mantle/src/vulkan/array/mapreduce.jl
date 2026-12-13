@@ -1,11 +1,16 @@
-# Full Float32 `sum` for LavaArray in one dispatch: subgroup add, then one
-# float atomic add per subgroup into a host-mapped scalar. Every other reduction
-# is GPUArrays' on AcceleratedKernels; GPUArrays has no hook for a vendor
-# reduction, so this is a narrower `Base.sum` method.
-
 using KernelAbstractions
 using Atomix
 
+# Use the cache-oriented scan and shared-memory exchange on CPU Vulkan devices.
+function AcceleratedKernels.scan_tuning(ctx::LavaDevice, ::Type)
+    if ctx.device_type == VK.PHYSICAL_DEVICE_TYPE_CPU
+        return AcceleratedKernels.cpu_scan_tuning()
+    end
+    return AcceleratedKernels.ScanTuning()
+end
+
+# GPUArrays handles the general reductions through AcceleratedKernels. The
+# full Float32 sum uses one dispatch with one atomic add per subgroup instead.
 function vk_reduce_fadd_kernel!(out, src, total_threads::Int32)
     gi = KI.get_global_id().x
     n = length(src)

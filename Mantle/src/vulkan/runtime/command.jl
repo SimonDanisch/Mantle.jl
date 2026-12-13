@@ -449,6 +449,12 @@ Emitter(c::Closed, am) = Emitter(c.cmd, c, deviceof(queueof(c)), am)
 
 @inline hold!(e::Emitter, obj) = hold!(e.owner, obj)
 
+"""Make writes to a staging buffer visible to the host before readback."""
+@inline function readbackbarrier!(e::Emitter)
+    memorybarrier!(e.cmd, e.ctx, VK_PIPELINE_STAGE_TRANSFER_BIT, VK.PIPELINE_STAGE_HOST_BIT,
+                   VK_ACCESS_TRANSFER_WRITE_BIT, VK.ACCESS_HOST_READ_BIT)
+end
+
 """The queue an emitter's commands will be submitted on."""
 queueof(e::Emitter{O}) where {O<:Closed} = queueof(e.owner)
 

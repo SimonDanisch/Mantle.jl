@@ -249,6 +249,7 @@ mutable struct LavaDevice <: Device
     device::VK.Device
     queue_family_index::UInt32
     device_name::String
+    device_type::VK.PhysicalDeviceType
     # Primary channel; set by the inner constructor once `ctx` exists. Fully
     # concrete so `ctx.default_bq` infers.
     default_bq::SubmitChannel{VulkanQueue{LavaDevice},OneShot,UInt64,Submission{Union{Nothing,OneShot}}}
@@ -838,7 +839,8 @@ function LavaDevice(; select = nothing, debug::DebugConfig = DebugConfig())
     # Queue indices 0 and 1 of the primary family are the primary and compute
     # queues; `allocate_batch_queue!` hands out from 2.
     ctx = LavaDevice(queue; instance, physical_device = phys_dev, device,
-        queue_family_index = qf_idx, device_name = dev_name, compute_queue,
+        queue_family_index = qf_idx, device_name = dev_name, device_type = phys_props.device_type,
+        compute_queue,
         debug_messenger, validation,
         next_queue_index = 2, max_queue_count = n_queues, device_lost = false,
         memory_properties = mem_props, max_wg_dims = max_wg, as_scratch_align,
