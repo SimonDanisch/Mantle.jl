@@ -147,9 +147,19 @@ else
     # rather than of the display: X11 reports a content scale and still sizes
     # windows in pixels. `handle` is the GLFW window on every backend's window.
     function resizewindow!(win, w, h)
+        GLFW.PollEvents()
         fw, fh = GLFW.GetFramebufferSize(win.handle)
         ww, wh = GLFW.GetWindowSize(win.handle)
-        GLFW.SetWindowSize(win.handle, round(Int, w * ww / fw), round(Int, h * wh / fh))
+        points = (round(Int, w * ww / fw), round(Int, h * wh / fh))
+        deadline = time() + 5
+        # A queued Wayland configure can supersede the requested client size.
+        # Process the configure before checking the size, then retry if needed.
+        while time() < deadline
+            GLFW.SetWindowSize(win.handle, points...)
+            GLFW.WaitEvents(0.01)
+            M.framebuffersize(win) == (w, h) && return nothing
+        end
+        error("window framebuffer stayed at $(M.framebuffersize(win)) after resize to $((w, h))")
     end
 
     # A quad at a given depth, and a fragment that writes no attachment, which is
@@ -961,18 +971,9 @@ else
         @test count(>(minimum(green) + 0.02f0), green) > 1000
     end
 
-    # A resize is asynchronous: the compositor applies it when it applies it, and
-    # a frame drawn before that lands in a swapchain that is about to be replaced,
-    # so the next readback finds an image nothing has drawn into. Render until the
-    # swapchain matches what was asked for, then draw the frames the assertion
-    # reads. Without this the tests below fail one time in several, and the size
-    # assertion still passes — it is only the pixels that are missing.
+    # Draw the frames for readback after the compositor reports the new size.
     function resize_and_settle!(dev, plan, win, w, h)
         resizewindow!(win, w, h)
-        for _ in 1:200
-            M.run!(plan)
-            size(win) == (w, h) && break
-        end
         for _ in 1:6; M.run!(plan); end
         KernelAbstractions.synchronize(dev)
         return size(win)
@@ -1081,7 +1082,6 @@ else
         KernelAbstractions.synchronize(dev)
 
         resizewindow!(win, 1000, 600)
-        sleep(0.2)
         @test_throws ErrorException M.run!(plan)  # bigger window, same depth target
         close(win)
     end
@@ -1098,7 +1098,7 @@ else
         # notices is what the frame is refit for.
         #
         # Forced rather than raced: the window is resized between the two steps
-        # `run!` takes, with X asked until it reports the new size. That the
+        # `run!` takes, waiting for the framebuffer to report its new size. That the
         # image is acquired before the refit is checked by `execute!` itself: a
         # frame whose image was not acquired fails there with an error, before
         # anything mismatched reaches the device.
@@ -1126,10 +1126,6 @@ else
 
         M.beforeframe!(dev, plan)                  # poll, sync at 800x600, acquire
         resizewindow!(win, 1000, 600)
-        t0 = time()
-        fbsize() = (fb = GLFW.GetFramebufferSize(win.handle); (Int(fb[1]), Int(fb[2])))
-        while fbsize() != (1000, 600) && time() - t0 < 5; sleep(0.01); end
-        @test fbsize() == (1000, 600)              # The window system has applied it.
         M.refit!(plan)
         M.checkextents(plan)
         @test size(z) == (800, 600)                # sized for the image the frame acquired
