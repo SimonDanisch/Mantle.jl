@@ -38,7 +38,10 @@ Adapt.adapt_structure(to::LavaAdaptor, accel::AdaptedAccel) =
 # when `lava_launch!` gets `tlas=`), which binds the TLAS descriptor at set 0,
 # binding 0. The query object lives in the shader, one per invocation, so the
 # handle carries nothing.
-struct VulkanRayQuery end
+struct VulkanRayQuery
+    t_min::Float32
+    t_max::Float32
+end
 
 # SPIR-V ray-query intersection kinds. Named because `1` means AABB for a
 # candidate and triangle for a committed hit.
@@ -56,7 +59,7 @@ const COMMITTED_GENERATED = UInt32(2)
     lava_ray_query_init(flags, mask % UInt32,
         Float32(o[1]), Float32(o[2]), Float32(o[3]), Float32(ray.t_min),
         Float32(d[1]), Float32(d[2]), Float32(d[3]), Float32(ray.t_max))
-    return VulkanRayQuery()
+    return VulkanRayQuery(Float32(ray.t_min), Float32(ray.t_max))
 end
 
 @inline query_begin(accel::AdaptedAccel{<:Any, <:LavaDeviceArray}, ray::Raycore.AbstractRay,
@@ -69,6 +72,8 @@ end
 @inline query_next!(::VulkanRayQuery) = lava_ray_query_proceed()
 @inline candidate_is_box(::VulkanRayQuery) = lava_ray_query_get_type(false) == CANDIDATE_AABB
 @inline candidate_primitive_index(::VulkanRayQuery) = Int(lava_ray_query_get_primitive_index(false)) + 1
+@inline candidate_t_min(q::VulkanRayQuery) = q.t_min
+@inline candidate_t_max(q::VulkanRayQuery) = q.t_max
 @inline candidate_ids(::VulkanRayQuery) =
     (lava_ray_query_get_instance_id(false), lava_ray_query_get_primitive_index(false),
      lava_ray_query_get_instance_custom_index(false))

@@ -5,6 +5,8 @@
 """Metal's query object, allocated in thread memory for one query."""
 struct MetalRayQuery
     q::MetalIntrinsics.IntersectionQuery
+    t_min::Float32
+    t_max::Float32
 end
 
 # The structure travels as its `gpuResourceID` (`AdaptedAccel.scene`). Forced opaque
@@ -17,7 +19,7 @@ end
                                  (Float32(d[1]), Float32(d[2]), Float32(d[3])),
                                  Float32(ray.t_min), Float32(ray.t_max), accel.scene, mask % UInt32,
                                  forced_opacity, anyhit)
-    return MetalRayQuery(q)
+    return MetalRayQuery(q, Float32(ray.t_min), Float32(ray.t_max))
 end
 
 @inline query_begin(accel::AdaptedAccel{<:Any, <:Metal.MtlDeviceArray}, ray::Raycore.AbstractRay,
@@ -31,6 +33,8 @@ end
 @inline candidate_is_box(m::MetalRayQuery) =
     MetalIntrinsics.candidate_type(m.q) == MetalIntrinsics.INTERSECTION_BOUNDING_BOX
 @inline candidate_primitive_index(m::MetalRayQuery) = Int(MetalIntrinsics.candidate_primitive_id(m.q)) + 1
+@inline candidate_t_min(m::MetalRayQuery) = m.t_min
+@inline candidate_t_max(m::MetalRayQuery) = m.t_max
 # The candidate's ray is in the candidate instance's object space.
 @inline candidate_object_ray(m::MetalRayQuery) =
     (Vec3f(MetalIntrinsics.candidate_ray_origin(m.q)...),

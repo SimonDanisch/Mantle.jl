@@ -236,6 +236,7 @@ function query_end! end
 @inline improve!(q, ::Nothing, ::Nothing) = nothing
 @inline function improve!(q, best, b)
     b.t < best.t || return best
+    candidate_t_min(q) <= b.t <= candidate_t_max(q) || return best
     commit_intersection!(q, b.t)
     return b
 end
