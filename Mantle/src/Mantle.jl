@@ -144,6 +144,7 @@ include("raytracing/geometry.jl")
 include("raytracing/instances.jl")
 include("raytracing/mutation.jl")
 include("raytracing/api.jl")
+include("raytracing/software.jl")
 
 # Needs resources, graphics commands and backend hooks above.
 include("graph/build.jl")
