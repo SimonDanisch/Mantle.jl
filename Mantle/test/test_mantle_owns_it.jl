@@ -110,7 +110,7 @@ const UNIMPLEMENTED_BACKEND_FUNCS = Set{Symbol}([
     :buildnative!, :refitnative!, :refittable, :refitinput, :blastype, :nativerecords,
     :geometryvalue, :instancerecord, :scenevalue, :copytexels!,
     :query_begin, :query_begin_transparent, :query_next!, :candidate_is_box,
-    :candidate_primitive_index, :candidate_object_ray, :candidate_ids, :candidate_triangle,
+    :candidate_ids, :candidate_triangle,
     :commit_triangle!, :commit_intersection!, :committed_kind, :committed_ids,
     :committed_barycentrics, :query_end!,
     :build_accel!, :colorimage, :compile_draw,
