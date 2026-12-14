@@ -254,11 +254,14 @@ end
 # `error in running finalizer: MethodError` from the GC. 125 in one suite run,
 # and not one test failed — a finalizer error is not an exception anyone catches.
 #
-# GPUArrays does not EXPORT `unsafe_free!`, so the collision check above cannot
-# see it: the name never collides, it is simply absent and gets defined. What is
-# checkable is the SET of names in this position, pinned. A new entry means
-# someone wrote a definition that may have been meant to extend a dependency —
-# and if it was meant, it goes in the list with the others.
+# The collision check above cannot see it: the name is defined in Mantle, it is
+# just not the dependency's function. What is checkable is the set of names in
+# this position, pinned: the functions and types Mantle defines under a name a
+# dependency could have meant it to extend. That is a name the dependency exports
+# or declares public, or a function Mantle already adds methods to. A same-named
+# internal of a dependency that Mantle never extends is a coincidence and is not
+# listed. A new entry means someone wrote a definition that may have been meant
+# to extend a dependency.
 @testset "no new name shadows a dependency's" begin
     # `eval`, `include` and `__init__` are in every module by construction.
     universal = (:eval, :include, :__init__)
@@ -304,88 +307,37 @@ end
                     (v = getglobal(m, n); v isa Function || v isa Type)
     ours = [n for n in names(Mantle; all = true)
             if !startswith(String(n), "#") && !(n in universal) && defines(Mantle, n)]
-    shadows = sort([(n, nameof(m)) for n in ours for m in deps if defines(m, n)]; by = first)
+    # A dependency's `n` is one Mantle could have meant to extend when the dependency
+    # exports it or declares it public, or when Mantle already adds methods to it.
+    extends(m, n) = any(meth -> Base.moduleroot(parentmodule(meth)) === Mantle,
+                        methods(getglobal(m, n)))
+    extendable(m, n) = Base.ispublic(m, n) || extends(m, n)
+    shadows = sort([(n, nameof(m)) for n in ours for m in deps
+                    if defines(m, n) && extendable(m, n)]; by = first)
 
-    # Every one of these is Mantle's own vocabulary that happens to spell a name
-    # a dependency also uses — `Backend` and `Window` are the documented ones,
-    # `fence` is the timeline counter and not UnsafeAtomics' barrier. Reviewed
-    # on 2026-09-11; `unsafe_free!` is NOT here, because it is imported now.
+    # Each of these is Mantle's own vocabulary under a name a dependency also uses,
+    # and none is a definition meant to extend the dependency's:
     #
-    # The four Metal entries are not new collisions, they are newly VISIBLE: the
-    # predicate above used to throw on `Metal.Dispatch` and take the whole
-    # testset with it, so nothing Metal defines was ever reached. Reviewed on
-    # 2026-09-17 and all four are this same category. `device` and `gemv!` are
-    # already here against KernelAbstractions and LinearAlgebra, so Metal is
-    # just a third package spelling them; `flush!` is Mantle's submission
-    # vocabulary and `maybe_collect` its `LavaDevice` collector, both defined in
-    # core and Vulkan files that have nothing to do with Metal. Nothing is
-    # shadowed by accident: `src/metal/` says `Metal.flush!` and
-    # `Metal.device()` qualified wherever it wants Metal's, and neither
-    # `maybe_collect` nor `gemv!` is named there at all.
-    #
-    # `kernelinterpreter` against Lava, reviewed 2026-09-26: the same question
-    # on purpose. Core's is the hook "which interpreter compiles this kernel"
-    # (`graph/access.jl`), and the Vulkan backend's answer IS Lava's function,
-    # named qualified at every call in `src/vulkan/access.jl`.
-    #
-    # `declare!` against GPUCompiler, reviewed 2026-10-06: Mantle's is the graph
-    # verb that records what a pass touches (`graph/build.jl`); GPUCompiler's is an
-    # internal of its Metal target (`src/metal.jl`) that Mantle never calls. Not
-    # imported, not extended, and the two never meet.
-    #
-    # Eight more, reviewed 2026-10-08, all names the dependencies ADDED in the move
-    # to the newest stack and none of them a Mantle definition meant to extend one:
-    # LLVM.jl 10's loop analysis and pass-manager names (`Loop`, `access`,
-    # `disjoint`, `invalidate!`) against the graph's own; KernelAbstractions 0.10's
-    # launch configuration against the graph's `Launch` record (`graph/kalaunch.jl`);
-    # AcceleratedKernels 0.5's sort helper `slice` against the graph's sub-range;
-    # and Metal.jl's `claim!`, its
-    # buffer-ownership step, against the lifetime claim in `graph/lifetime.jl`.
-    # `src/metal/` takes ownership through `Metal.take_ownership!`, qualified.
-    #
-    # `stage_output_type` against Metal, reviewed 2026-10-09, the first time this
-    # ran on a Mac: Mantle's (`src/metal/graphics.jl`) asks a PIPELINE what a stage
-    # returns, Metal.jl's (`src/compiler/graphics.jl`) asks a compiler JOB. Neither
-    # is exported, neither calls the other, and `src/metal/` names only its own.
-    #
-    # `link_kernel` against Metal, reviewed 2026-10-15 with the merge of Metal.jl's
-    # main (its `mtlfunction` / `link_kernel` split): Mantle's links a compiled Lava
-    # kernel into a Vulkan pipeline (`src/vulkan/runtime/launch.jl`, on a
-    # `LavaDevice`), Metal.jl's links a method instance in its compiler. Neither is
-    # exported and `src/metal/` calls neither.
-    #
-    # `bind_buffer!`, `dispatch!`, `make_resident!` and `retire!` against Metal, reviewed
-    # 2026-10-19 with the merge of Metal.jl's main: they are the verbs of its new
-    # `CommandBackend` interface (binding an argument, encoding a dispatch, declaring a
-    # buffer to an encoder, recycling what a finished batch used), none exported. Mantle's
-    # are the Vulkan framebuffer's memory binding (`src/vulkan/graphics/framebuffer.jl`),
-    # the graph verb (`graph/build.jl`), the HW-TLAS residency grant on a `MetalDevice`
-    # (`src/metal/hwtlas.jl`) and the lifetime/pool retirement. `src/metal/` calls none of
-    # Metal's.
-    # `query_next!` and `commit_triangle!` against Metal, reviewed 2026-10-28: Metal.jl's
-    # ray-query wrappers (`src/device/intrinsics/raytracing.jl`, added 2026-10-27) spell
-    # two of core's ray-query verbs (`graph/backend.jl`). Mantle's Metal backend answers
-    # its verbs by calling Metal.jl's, qualified (`src/metal/hwtlas.jl`); neither
-    # extends the other.
-    # AcceleratedKernels 0.5.11 adds its own workspace Plan, nbytes and storage.
-    # None is exported; Mantle's graph plan and resource vocabulary remain separate.
-    known = [(:Plan, :AcceleratedKernels), (:nbytes, :AcceleratedKernels),
-             (:storage, :AcceleratedKernels),
-             (:bind_buffer!, :Metal), (:dispatch!, :Metal), (:make_resident!, :Metal),
-             (:retire!, :Metal), (:query_next!, :Metal), (:commit_triangle!, :Metal),
-             (:stage_output_type, :Metal), (:link_kernel, :Metal), (:declare!, :GPUCompiler), (:Attribute, :LLVM), (:Backend, :KernelAbstractions),
-             (:Launch, :KernelAbstractions), (:Loop, :LLVM),
-             (:access, :LLVM), (:claim!, :Metal), (:disjoint, :LLVM),
-             (:invalidate!, :LLVM), (:slice, :AcceleratedKernels),
-             (:Mat4f, :GeometryBasics), (:Pass, :LLVM), (:Window, :GLFW),
-             (:alignment, :LLVM), (:allocate, :KernelAbstractions),
-             (:backend, :KernelAbstractions), (:count, :AcceleratedKernels),
-             (:device, :KernelAbstractions), (:device, :Metal),
-             (:fence, :UnsafeAtomics), (:flush!, :Metal), (:free!, :LLVM),
-             (:gemv!, :LinearAlgebra), (:gemv!, :Metal),
-             (:kernelinterpreter, :Lava),
-             (:maybe_collect, :Metal), (:offset, :LLVM),
-             (:overlaps, :GeometryBasics), (:overlaps, :Metal), (:register!, :LLVM), (:run!, :LLVM),
-             (:storage, :GPUArrays), (:workgroupsize, :KernelAbstractions)]
+    #   * LLVM.jl's `Attribute`, `Loop`, `free!`, `invalidate!`, `register!` and
+    #     `run!` are compiler vocabulary. Mantle's are the graph attribute and loop
+    #     node (`graph/build.jl`, `graph/types.jl`), the release of a plan or a
+    #     resource, a plan's invalidation, the instance-batch registration
+    #     (`raytracing/batches.jl`) and the phase runner (`phases.jl`).
+    #   * `count` is AcceleratedKernels' counting reduction and Mantle's element
+    #     count of a resource (`memory/resources.jl`).
+    #   * `device` is Metal.jl's default device and Mantle's device of a compilation
+    #     (`phases.jl`); `src/metal/` says `Metal.device()` qualified.
+    #   * `fence` is UnsafeAtomics' memory barrier and Mantle's timeline counter
+    #     (`memory/pool.jl`).
+    #   * `overlaps` is GeometryBasics' rectangle test and Mantle's interval test
+    #     (`memory/interval.jl`).
+    #   * `storage` is the one name Mantle both defines and extends: `Mantle.storage`
+    #     resolves a graph resource to its backend storage (`Mantle.jl`), and
+    #     `GPUArrays.storage(::LavaArray)` is added qualified
+    #     (`vulkan/array/lavaarray.jl`).
+    known = [(:Attribute, :LLVM), (:Loop, :LLVM), (:free!, :LLVM), (:invalidate!, :LLVM),
+             (:register!, :LLVM), (:run!, :LLVM), (:count, :AcceleratedKernels),
+             (:device, :Metal), (:fence, :UnsafeAtomics), (:overlaps, :GeometryBasics),
+             (:storage, :GPUArrays)]
     @test setdiff(shadows, known) == Tuple{Symbol,Symbol}[]
 end
