@@ -26,9 +26,9 @@ aliases rather than directly:
 
 `AcceleratedMatrix` is the default because subgroup scope is `VK_KHR_cooperative_matrix`,
 which AMD's RDNA3 WMMA path also has. Workgroup scope comes from
-`VK_NV_cooperative_matrix2` (`vk_context().coopmat2.workgroup_scope`), so a kernel
-using it has to be selected against a device query — which is why it has to be
-written out rather than reached by default.
+`VK_NV_cooperative_matrix2`, so a kernel using it is selected against a device
+query ([`wggranularity`](@ref)), which is why it is written out rather than
+reached by default.
 
 Every operation requires its operands to agree on scope. Mixing them is then a
 method error at the call site instead of a module the driver rejects.
@@ -82,9 +82,8 @@ registers. It is also what lets a kernel drop its shared-memory staging
 entirely: one matrix per operand, no per-subgroup tiling to write.
 
 **The workgroup size is part of the contract.** The legal `(M, N, K)` granularity
-depends on how many invocations the workgroup has — this device wants 256 for
-`M=32, N=32, K=16` and reports the whole table through
-`get_physical_device_cooperative_matrix_flexible_dimensions_properties_nv`. Launch
+depends on how many invocations the workgroup has: an RTX 4000 Ada wants 256 for
+`M=32, N=32, K=16`. [`wggranularity`](@ref) reads the device's table. Launch
 with a different size and the driver rejects the pipeline. Uses must also be
 workgroup-uniform: every invocation reaches every operation, or the result is
 undefined.
@@ -105,11 +104,6 @@ The scope of a cooperative matrix or its type: `SubgroupScope` or `WorkgroupScop
 matrixscope(::Type{<:CoopMatrix{T,M,N,U,S}}) where {T,M,N,U,S} = S
 matrixscope(m::CoopMatrix) = matrixscope(typeof(m))
 
-# `coopmat_shape`, `matrixshapes` and the `VkComponentTypeKHR` mappings are in
-# `runtime/matrixshapes.jl`. They read `ctx.coopmat_shapes` — a driver property
-# table — so they are device queries rather than device code, and this file is
-# the type a kernel is compiled against.
-
 # ── Device operations ─────────────────────────────────────────────────────────
 # Each operation is implemented by a backend in its device method table; this
 # package prescribes no instruction set or register layout. Outside a kernel they
@@ -127,20 +121,16 @@ consecutive columns. Lowers to `OpCooperativeMatrixLoadKHR`.
 """
     AcceleratedMatrix{T,M,N,U}(src, offset, stride, Val(true))   # row-major
 
-The `MemoryLayout` operand, which was hardcoded to column-major.
+Load the tile row-major; the three-argument form is column-major.
 
-A staged GEMM needs both from the *same* block: `mul_mm.comp` stages A and B
-identically and then reads A `RowMajor` and B `ColumnMajor`, because A is
-`(M, K)` and B is `(K, N)` and they share the k axis. With only one layout
-available, one of the two has to be transposed while staging — an extra pass over
-shared memory, or a second copy of the block.
+A staged GEMM reads both layouts from the same block: A is `(M, K)` and B is
+`(K, N)` and they share the k axis, so it stages A and B identically and reads A
+row-major and B column-major. With one layout, one of the two is transposed
+while staging: an extra pass over shared memory, or a second copy of the block.
 """
 @inline CoopMatrix{T,M,N,U,S}(src, offset::Integer, stride::Integer,
                               rowmajor::Val) where {T,M,N,U,S} =
     coopmat_load(CoopMatrix{T,M,N,U,S}, src, offset, stride, rowmajor)
-
-# The `@localmem` forms of these live in `array/ka_backend.jl`, beside
-# `LavaSharedArray` — this file is included before that type exists.
 
 """
     copyto!(dst, offset, stride, m)
@@ -153,9 +143,7 @@ Store the tile back. Lowers to `OpCooperativeMatrixStoreKHR`.
 """
     copyto!(dst, offset, stride, m, Val(true))   # row-major
 
-The store's layout operand, the mirror of the load's. Lava declared it for its
-shared arrays only, so a kernel storing a tile row-major (DNNKernels'
-`attn_flash_rows!`) had no method on any other backend.
+Store the tile row-major: the store's layout operand, the mirror of the load's.
 """
 @inline Base.copyto!(dst, offset::Integer, stride::Integer, m::CoopMatrix, rowmajor::Val) =
     coopmat_store(dst, offset, stride, m, rowmajor)
@@ -165,10 +153,9 @@ shared arrays only, so a kernel storing a tile row-major (DNNKernels'
 
 Change a tile's component type in registers. Lowers to `OpFConvert`.
 
-The point is the GEMM's write-out: accumulation is fp32 and the destination is
-fp16, and without this the only way across is a store to an fp32 scratch and a
-second kernel that reads all of it back — `mm_epilogue_kernel!`, which is 23% of
-matmul time and a whole extra pass over `M x N`.
+The use is a GEMM's write-out: accumulation is fp32 and the destination is fp16,
+and without this the only way across is a store to an fp32 scratch and a second
+kernel that reads all of it back, an extra pass over `M x N`.
 
 Shape, scope and use must match; only the component type changes. (The wider
 conversion that also changes the USE is `coopmat_convert`, which `convert` does

@@ -63,10 +63,35 @@ its limit: `zero(T)` of a number, and of a tuple of `VecElement`s each element's
 @inline zero_value(::Type{T}) where {T<:Number} = zero(T)
 @inline zero_value(::Type{NTuple{N,VecElement{T}}}) where {N,T} = ntuple(_ -> VecElement(zero(T)), Val(N))
 
-# A `T` pointer `offset` bytes past `p`, and its load and store at `T`'s alignment (Julia's
-# `unsafe_load` assumes none, which splits a wide access through an element pointer). The
-# definitions above reach memory only through these three; a backend whose device pointer
-# is neither a `Ptr` nor an `LLVMPtr` adds methods for its own type.
+"""
+    byte_pointer(::Type{T}, p, offset)
+
+A pointer to a `T` at `offset` bytes past the device pointer `p`.
+
+[`bounded_load`](@ref) and [`bounded_store!`](@ref) reach memory only through this
+function, [`aligned_load`](@ref) and [`aligned_store!`](@ref). The three have methods for
+`Ptr` and `Core.LLVMPtr`; a backend whose device pointer is neither adds methods for its
+own type.
+"""
+function byte_pointer end
+
+"""
+    aligned_load(p)::T
+
+The `T` at a pointer [`byte_pointer`](@ref) returned, loaded at `T`'s alignment
+(`Base.datatype_alignment`). Julia's `unsafe_load` assumes none, which splits a wide
+access through an element pointer.
+"""
+function aligned_load end
+
+"""
+    aligned_store!(p, value::T)
+
+Store `value` at a pointer [`byte_pointer`](@ref) returned, at `T`'s alignment. The
+return value is unused.
+"""
+function aligned_store! end
+
 @inline byte_pointer(::Type{T}, p::Ptr, offset) where {T} = Ptr{T}(UInt(p) + offset)
 @inline byte_pointer(::Type{T}, p::Core.LLVMPtr{S,A}, offset) where {T,S,A} =
     reinterpret(Core.LLVMPtr{T,A}, p) + offset

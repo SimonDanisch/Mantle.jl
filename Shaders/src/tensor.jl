@@ -78,7 +78,7 @@ function tensor_setclampvalue end
 The operand [`tensor_setclampvalue`](@ref) takes to fill with `x` for a matrix of
 component type `T`: the bits of `x` in `T`, zero-extended. Measured on the device
 rather than read off a signature — a fill of `1.0f0` arrives as `1.0` under this
-reading and as `1.4e-45` under the numeric one (`mwe_tensor_clampvalue.jl` in Lava).
+reading and as `1.4e-45` under the numeric one.
 """
 tensor_clampbits(x::Real, ::Type{Float16}) = Int32(reinterpret(UInt16, Float16(x)))
 tensor_clampbits(x::Real, ::Type{Float32}) = reinterpret(Int32, reinterpret(UInt32, Float32(x)))

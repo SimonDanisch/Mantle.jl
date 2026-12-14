@@ -3,17 +3,13 @@
 #
 # The names a backend needs to describe what its matrix hardware can do:
 # SPIR-V's `OpTypeCooperativeMatrixKHR`, CUDA's `wmma`, AMD's WMMA and Metal's
-# `simdgroup_matrix` all expose the same three facts — which operand position a
+# `simdgroup_matrix` all expose the same three facts: which operand position a
 # matrix occupies, whose registers hold it, and which `(M, N, K)` extents the
-# device actually implements for a given type pair.
+# device implements for a given type pair.
 #
-# **It is a vocabulary, not yet an interface.** There are deliberately no
-# operations here — no load, no store, no multiply-accumulate. Those need a
-# representation (SPIR-V hands back an opaque handle, CUDA a register tuple,
-# Metal a builtin) and a dispatch story, and neither can be settled honestly
-# against a single backend. The line is: settled semantics go in, open design
-# decisions stay out. Everything here is either three singleton types whose
-# meaning the hardware fixes, or a record of what a driver reported.
+# This file holds those descriptions: singleton types whose meaning the hardware
+# fixes, and a record of what a driver reported. The matrix type and its
+# operations are in `coopmat.jl`.
 ###
 
 """

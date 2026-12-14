@@ -184,11 +184,8 @@ amplification, which is the half of the mesh pipeline a geometry shader never
 had. It is optional on both APIs: a pipeline with no object stage dispatches
 mesh threadgroups directly, which is what the geometry lowering does.
 
-There is no payload field yet, deliberately. A payload is how an object stage
-hands data down to the mesh stage, and its layout rules differ enough between
-the two APIs that guessing them here would cement the wrong shape. Nothing in
-the tree amplifies yet; when something does, the AIR and SPIR-V ground truth
-comes first and the field follows it.
+There is no payload field. A payload is how an object stage hands data down to
+the mesh stage, and its layout rules differ between the two APIs.
 """
 struct ObjectConfig
     threads::Int
@@ -580,10 +577,9 @@ end
 #
 # Not a mock. The emitter's slot arithmetic — the strip's winding alternation,
 # where a run closes a primitive, which slots `finish!` fills — is portable code
-# with no driver in it, and this is what lets it be RUN and diffed without one.
-# When the geometry lowering lands, the same body over `HostMeshOutput` is the
-# reference its GPU result is checked against, which is the whole reason the
-# lowering is worth more than a per-backend rewrite.
+# with no driver in it, and this is what lets it be run and diffed without one.
+# The same body over `HostMeshOutput` is the reference a GPU result of the
+# geometry lowering is checked against.
 
 """
     HostMeshOutput()

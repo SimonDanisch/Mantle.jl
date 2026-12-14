@@ -48,6 +48,8 @@ overrides it.
 end
 
 public dot4x8, invariant_pointerref, bounded_load, bounded_store!, zero_value,
+    # the pointer primitives a backend implements for its own device pointer type
+    byte_pointer, aligned_load, aligned_store!,
     # matrices and capabilities
     MatrixUse, MatrixA, MatrixB, Accumulator, MatrixScope, SubgroupScope, WorkgroupScope,
     MatrixShape, MatrixShapeRange, matrix_shapes, supports, bestshape, DeviceCaps, caps,

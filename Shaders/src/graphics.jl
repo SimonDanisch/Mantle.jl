@@ -4,26 +4,19 @@
 # under everything that compiles or runs a shader. Each backend overrides the
 # function declared here, and a downstream package imports one name from one place.
 #
-# What is NOT here, and deliberately:
+# Values move between stages by name: a pipeline declares `varyings = (albedo =
+# Vec4f, …)`, a vertex stage returns `(position = …, albedo = …)` and a fragment
+# stage receives them by name. There are no intrinsics that read or write a
+# numbered location.
 #
-#   * `set_position!`, `gfx_output`/`gfx_input` and their flat variants,
-#     `geom_input`, `geom_input_position` — the older location-based way of
-#     moving values between stages. A pipeline declares `varyings = (albedo =
-#     Vec4f, …)`, a vertex stage returns `(position = …, albedo = …)` and a
-#     fragment stage receives them by name. That is one declaration instead of
-#     matched pairs of numbered slots, it works on both backends today, and
-#     `bench/showcase.jl` is written in it. Seven names removed rather than
-#     moved.
-#   * A geometry stage's `emit_vertex!`/`end_primitive!` as the vocabulary a
-#     shader body writes. They are still declared below, but as the LEAF a
-#     native geometry lowering reaches, not as something an author calls: a body
-#     emits through `emit!(gs, vertex)`, and the emitter it was handed decides
-#     whether that becomes these or the mesh stage's indexed writes. See
-#     `mesh.jl`, which explains why an argument-free pair cannot be lowered two
-#     ways and why the mesh pipeline is the more general of the two.
+# A geometry stage's `emit_vertex!`/`end_primitive!` are declared below as the
+# leaf a native geometry lowering reaches, not as something an author calls: a
+# body emits through `emit!(gs, vertex)`, and the emitter it was handed decides
+# whether that becomes these or the mesh stage's indexed writes. `mesh.jl`
+# explains why an argument-free pair cannot be lowered two ways and why the mesh
+# pipeline is the more general of the two.
 #
-# Indices are ONE-BASED on every backend. A shader that has to remember which
-# convention a builtin follows will eventually get it wrong.
+# Indices are one-based on every backend.
 
 const GFX_OUTSIDE = " is a shader builtin: it reads a value the rasteriser " *
                      "supplies, and only a compiled stage has one. Calling it " *
@@ -345,12 +338,11 @@ so.
 
 A shader that does the viewport transform BY HAND — a shadow lookup turning
 `sunvp * world` into a texel row — has to apply the same mirror, which is what
-this is exported for. It is its own inverse.
+this is public for. It is its own inverse.
 
 Getting the vertex stage's half right and this half wrong is not a visible
 mistake: a mirrored scene still looks like a scene, its shadow map is mirrored
-with it, and two renders from the same backend agree perfectly. What gave it
-away in September 2026 was a person looking at a window.
+with it, and two renders from the same backend agree.
 """
 clip_y(y::Float32) = y
 
