@@ -26,12 +26,14 @@ import LinearAlgebra
 import Mantle
 import Shaders
 using Mantle: WebGPUAPI
+using Base.ScopedValues: ScopedValue, with
 
 const WEBGPU_EXECUTOR = Bonito.Asset(joinpath(@__DIR__, "executor.js");
                                     name="mantle-webgpu-executor", es6module=true)
 
 # Serve this standalone module by content. A proxy may still retain bytes for
 # an older bundle registered under the same file key.
+Base.include_dependency(joinpath(@__DIR__, "executor.js"))
 webgpu_executor_asset() = Bonito.BinaryAsset(read(joinpath(@__DIR__, "executor.js")), "text/javascript")
 
 executor_import(::Nothing) = js"$(WEBGPU_EXECUTOR)"
@@ -1039,12 +1041,50 @@ page. A shader the page rejects is an error showing its compiler diagnostics.
     return entry
 end
 
+struct WebGPUShaderWorkload
+    kernel::DataType
+    arguments::Type
+    group::Dims{3}
+    heaps::Int
+    linear::Bool
+    width::Int
+end
+
+const WEBGPU_WORKLOAD = ScopedValue{Union{Nothing,Vector{WebGPUShaderWorkload}}}(nothing)
+
+function Mantle.capture_webgpu_workload(f)
+    shaders = WebGPUShaderWorkload[]
+    with(WEBGPU_WORKLOAD => shaders) do
+        f()
+    end
+    return unique(shaders)
+end
+
+function Base.precompile(workload::WebGPUShaderWorkload)
+    ccall(:jl_generating_output, Cint, ()) != 0 || return false
+    (; kernel, arguments, group, heaps, linear, width) = workload
+    compiled = Base.invokelatest(compilewebgpu, kernel.instance, arguments, group)
+    compiled.precompiled_wgsl[(heaps, linear, width)] = compute_wgsl(compiled.spirv_bytes, heaps, linear, width).source
+    return true
+end
+
 @noinline Base.@nospecializeinfer function generate_shader(@nospecialize(f), @nospecialize(tt), items, heaps, linear, width)
+    workload = WEBGPU_WORKLOAD[]
+    if workload !== nothing && Base.issingletontype(typeof(f))
+        lock(COMPUTE_WGSL_LOCK) do
+            push!(workload, WebGPUShaderWorkload(typeof(f), tt, items, heaps, linear, width))
+        end
+    end
     # A recorded plan can launch a kernel defined after its caller's world.
     compiled = Base.invokelatest(compilewebgpu, f, tt, items)::Lava.LavaGPUKernel
     override = Base.invokelatest(Mantle.webgpu_shader_source, f, tt, compiled.push_info, items, heaps, linear)
     if override !== nothing
         return compiled.push_info, ComputeWGSL(override, bytes2hex(Bonito.SHA.sha256(codeunits(override))))
+    end
+    warmed = get(compiled.precompiled_wgsl, (heaps, linear, width), nothing)
+    if warmed !== nothing
+        @debug "Reused precompiled WGSL" kernel=nameof(typeof(f)) workgroup=items
+        return compiled.push_info, ComputeWGSL(warmed, bytes2hex(Bonito.SHA.sha256(codeunits(warmed))))
     end
     return compiled.push_info, compute_wgsl(compiled.spirv_bytes, heaps, linear, width)
 end

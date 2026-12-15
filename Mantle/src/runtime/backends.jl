@@ -103,3 +103,6 @@ window of its own. `power` picks the adapter (`"high-performance"` or
 Implemented by Mantle's WebGPU extension, which loads with Bonito.
 """
 function webgpudevice end
+
+"""Run `f()` and collect its WebGPU shader requests for `precompile`."""
+function capture_webgpu_workload end
