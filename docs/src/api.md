@@ -29,12 +29,11 @@ Existing baseline evidence is indexed by the plan.
 2. Dispatch, not probing: one function name, methods per type. No `isa`
    chains on device or node types, no `hasmethod`/`hasfield`/`applicable`, no
    `try`/`catch` probes, no Symbol kinds.
-3. Core execution/native entries take an explicit target/channel; ordinary eager
-   Julia methods obtain device ownership from their operands. No task-local,
-   thread-id or ambient current graph/group/device selects execution. The device
-   registry is the one process-level state.
-4. One shared operation definition serves eager methods and recorded call! entries.
-   The frontend selects execution; storage lifetime and array identity do not.
+3. Work runs only through a graph. Every entry that adds work names its Graph or Group.
+   No task-local, thread-id or ambient current graph/group/device selects execution. The
+   device registry is the one process-level state.
+4. One shared operation definition serves every call!. Code without a graph uses the
+   arrays of KernelAbstractions backends, not Mantle arrays.
 5. A required verb has a method for every joined device type. A fallback
    that returns `nothing` or a default for a required verb is a forbidden move.
    Required means required by an enabled capability path: graphics/window
@@ -43,11 +42,10 @@ Existing baseline evidence is indexed by the plan.
    documented portable fallback or reports the missing feature before calling
    a device verb. Unsupported families do not acquire dummy methods.
 
-6. Arrays belong to one Device/domain; node uses in multiple graphs/groups retain
-   that same resource. Recording ordinary operations uses call!(Graph/Group,f,args...), never
-   adaptation, a backend wrapper, array membership or ambient current state.
-   Standard eager methods keep Julia signatures. Return contracts belong to the
-   shared operation definition; a ! suffix implies no particular return value.
+6. An array belongs to one graph. Other graphs use it through input(g, a). Its nodes keep
+   it alive, and it is freed when the last one is deleted. call!(Graph/Group,f,args...)
+   puts a function into a graph; a recording device exists only while call! runs f.
+   A function returns what its body returns; a ! suffix implies no particular return value.
 7. Keep stable concrete device/element/argument representations without encoding
    graph topology, resource identity or dynamic extents in public type parameters.
    The architecture's compile/runtime rule and execution-contracts.md §16.11 govern
@@ -60,14 +58,12 @@ Existing baseline evidence is indexed by the plan.
 | Call | Contract |
 |---|---|
 | `Device()`, `devices()` | Stable registered device objects. Platform hardware default is Vulkan on Linux/Windows, Metal on macOS; no silent software default. CUDA/HIP extensions add devices. A physical GPU through different drivers is different device domains. |
-| `adapt(dev::Device, x)` | Device/data adaptation, including callable fields. Same-domain Mantle arrays preserve their device/root without copying. It does not select a graph/group. Passing a Graph/Group as the adaptation target rejects. Foreign allocation import/cross-domain transfers use their explicit contracts. |
-| `KA.get_backend(a)` | The owning Mantle Device, independent of all nodes/graphs using a. Ordinary KA launches are eager; graph recording uses dispatch!(target,...), with one shared compiler/recipe path. |
+| `adapt(g::Graph, x)` | Moves the arrays inside x, such as the weights of a model, into g, including callable fields. Arrays of g stay as they are. Arrays of other graphs become inputs. |
+| `KA.get_backend(a)` | The Mantle device of the array's graph; the recording device inside call!. Launching a kernel on a MantleArray any other way than dispatch!, draw!, trace! or call! throws. |
 
-Operands validate against the explicit target's owning Device/domain, including
-callable captures. The same array can appear in sibling Groups or unrelated graphs
-without adaptation. Each declaration retains holds/uses for its target. Only
-explicit transport permits different device domains; scratch still cannot escape
-its owning run. NoDefaultGPU lists available explicit software devices.
+Operands validate against the target graph, including callable captures. All Groups of a
+graph can use all of its arrays. An array of another graph rejects and names input(g, a);
+scratch cannot become an input. NoDefaultGPU lists available explicit software devices.
 
 ### 2.2 Arrays and storage
 
@@ -85,31 +81,22 @@ prepared backing validation, not spare storage outside their view.
 
 | Call | Contract |
 |---|---|
-| `MantleArray(target, T, dims...; scratch=false, capacity=nothing, unified=false)` | Persistent by default on a Device, Graph or Group; the returned array always belongs to the physical Mantle Device. The construction target never becomes a default destination for later operations. A graph may defer placement; initialized contents survive replay/recompile and graph teardown while held. Omitting capacity leaves fixed geometry until resize; the usable bound is still initialized to at least the initial length. Explicit capacity requests that storage bound and opts into dynamic geometry; placement/restore must back it before GPU use. readonly/streamed retention and copy=false import require persistent ownership and reject scratch=true. |
-| `MantleArray(target, data; scratch=false, ...)` | Persistent data initializes once, preserving contents across replay/recompile. With explicit scratch=true, each execution of its owning region initializes the scratch instance by an ordinary recorded discard-resize/copy before use (each iteration when repeated). Host data is snapshotted at declaration; a GPU source is an explicit dependency of that initialization copy. Eager initialization happens once for that eager lifetime. |
-| `MantleArray(target, T, dims...; scratch=true)` | Explicit temporary: one graph run's arena slice or eager last-token retirement. Undefined entry contents; requires a dominating initialization before read. No immediate host data/arena-metadata read, cross-run use or persistent composite membership. A helper may return its handle/view for further declarations in the same owning graph/run; this does not export live data. Zero-sized/unused scratch is legal and needs no native payload allocation; metadata/count publishers still execute when required. Use an owner-local recorded Array conversion or an explicit persistent copy when data must survive. |
-| `MantleArray(target, T, dims...) do tmp ... end` | Explicit scoped scratch form, equivalent to scratch=true. finally drops the creator hold; it neither runs the graph nor frees storage held by declared nodes. Arena/retirement lifetime still follows owning runs and actual tokens, not the host callback's return. |
-| `KA.allocate(dev,T,dims; scratch=false, unified=false)`, `similar(a,...)` | Return arrays on the owning device; similar(a,...) and ordinary KA.allocate are eager allocations with persistent default. A graph helper explicitly constructs workspace with MantleArray(target,...;scratch=true). A generic allocation is never guessed to be temporary or grouped. |
-| `MantleArray(dev, host; readonly=true)` | Retains immutable host backing for direct restores, with no extra retained copy. Writes/resize reject at declaration or eager call from inferred effects. Caller must not mutate retained backing, including after creator free while graph holds remain. |
-| `MantleArray(dev, host; streamed=true)` | Read-only weights with retained immutable source plus core-planned resident intervals/uploads (§12). Writes/resize reject through the same effect validation as readonly=true; mutable state requires an explicit persistent copy. It is not persistent resident VRAM or an untracked backend loader. Costs include paging/transfers. |
-| `MantleArray(target,T,win; scratch=false)` | Tracks window dimensions/capacity. Native resize invalidates contents unless an explicit preserving operation is specified. Lifetime still comes only from scratch. |
-| `MantleArray(dev, foreign; copy=false, stream)` | Import an existing compatible same-driver allocation with no copy, retained allocation owner and stream readiness. Requires exact device/context/extent/stride facts; aliases join one root. See §2.9. |
-| `free!(a)` | Idempotently drops creator hold; that handle and its aliases reject new operations. Existing graph/composite holds remain usable. Views cannot be freed separately. Last hold retires data, Cell and native objects against all uses. |
+| `MantleArray(g, T, dims...; scratch=false, capacity=nothing, unified=false)` | An array of graph g; g may also be a Group, which only matters for scratch. Contents survive runs, edits and recompiles. Placement may be deferred. Omitting capacity leaves fixed geometry until resize; the usable bound is still initialized to at least the initial length. Explicit capacity requests that storage bound and opts into dynamic geometry; placement/restore must back it before GPU use. Needed for an array whose size a kernel writes, because the GPU cannot allocate. Otherwise only an optimization: a resize! from the CPU up to it needs no new storage. |
+| `MantleArray(g, data; scratch=false, readonly=false, ...)` | Data initializes once. With scratch=true, each execution of the owning region initializes the scratch instance (each iteration when repeated). Host data is copied at construction. |
+| `MantleArray(g, data; readonly=true)` | Keeps data as the source instead of a copy; it may be a memory-mapped file. The caller must not change it while the array lives. Writes and resize reject from inferred effects. Mantle may drop the GPU copy and load it again, also within a run, so a graph's weights may exceed the card (execution-contracts §12). |
+| `MantleArray(g, T, dims...; scratch=true)` | Temporary memory of one run, or of one trip if its Group repeats. Undefined entry contents; requires a dominating initialization before read. No host read, no use as an input of another graph, no persistent composite membership. A helper may return it for further declarations in the same graph. Zero-sized/unused scratch is legal and needs no native allocation; metadata/count publishers still execute when required. call!(g,Array,a) or a copy into a persistent array keeps its contents. |
+| `MantleArray(g,T,win; scratch=false)` | Tracks window dimensions/capacity. Native resize invalidates contents unless an explicit preserving operation is specified. Lifetime still comes only from scratch. |
+| `input(g, a)` | An array of another graph, of another device, of a KernelAbstractions backend, or CPU data, as an array of g. The same device needs no copy. Used in every run unless run! names something else. |
+| `input(g, T, dims...; capacity)` | An input without a default: every run!(g, input => x) must give it. dims is its size until a run brings another one, capacity the largest size a run may bring (default: dims). |
+| `similar(a, ...)` | Inside call!: scratch of the recording, persistent if f returns it. On a graph's array elsewhere: a new persistent array of the same graph. |
 
-Graph/Group nodes retain resource holds; they do not alter the array's device or
-identity. A persistent root survives its creating graph while held and can be
-passed directly to another graph. Same-domain adapt(dev,a) never adds/removes graph
-membership. Adapting host data uploads it; foreign import is explicit (§2.9).
-Persistent construction from ordinary data captures one-time initialization at its
-ordered construction point. Host data is snapshotted unless an explicit immutable
-readonly/streamed source contract applies. A GPU source uses the shared ordered
-copy/snapshot protocol: later source writes cannot change that captured result
-merely because destination placement was deferred. Such deferral requires source
-version/ordering holds, not a first-use read of whatever bytes then exist. In
-contrast, explicit scratch-with-GPU-data initialization reads its declared source
-at every owner-region invocation. copy=false is an explicit alias/import contract,
-not the data-copy constructor. These rules do not select a recording target from
-the resulting array.
+There is no free!(a), no do-block form and no finalizer on arrays. An array is freed when
+the last node that uses it is deleted, judged at the next run!. Nodes of other graphs count
+through their inputs; an array that no node has used yet stays. Using a freed array
+throws ArrayFreed. Full rules: execution-contracts §16.1.
+
+copyto! with a GPU source reads the source at its place in the graph. Building an array
+from another graph's contents is call!(g, copyto!, dst, input(g, src)).
 
 No pointer/Cell/slot may accidentally point into expired scratch.
 
@@ -117,16 +104,16 @@ No pointer/Cell/slot may accidentally point into expired scratch.
 
 | Call | Contract |
 |---|---|
-| `length(a)`, `size(a)` | The only logical-size queries. Kernels read prepared descriptors. Persistent-array host queries of GPU-written size synchronize/read metadata; host-known shapes are ordinary integers. GPU-written scratch metadata cannot be read on the host outside its owner run; inspect an owner-local recorded snapshot instead. A returned host Int is an explicit snapshot, not deferred graph geometry. Core graph recipes use prepared size/shape dependencies and launchrange without hidden scalar readback. |
-| `capacity(a)` | Usable allocation element bound, independent of live size, virtual address reservation and device budget. For deferred/evicted storage it is a retained backing requirement, not resident-byte accounting; core must back it before publishing a device descriptor. Querying it neither allocates nor runs work. A GPU-visible capacity never exceeds the backing held for that use. Sparse trim reduces the bound only when unmapping commits. Used for maximum scratch/eligibility and initialized even without an explicit reserve keyword. |
+| `length(a)`, `size(a)` | The only logical-size queries. In a kernel they read the prepared descriptor and give Ints. On the CPU they return GPUInts, for every MantleArray. |
+| `GPUInt <: Integer` | A number that may live on the GPU: a size, `GPUInt(counts, 3)` for an entry of an integer array, `GPUInt(n)` for an integer fetch result, or the result of +, -, *, div, cld, fld, rem, min, max with one. As launch size or kernel argument it follows its array in every run; the kernel receives an Int. The CPU reads it when it needs the value (Int(n), comparison, isempty, indexing, print), which waits only if a kernel wrote it, and gets the size as of the call of length(a). A GPU-written scratch size cannot be read. Not an Int: ::Int and ::Dims signatures reject it. Rules: execution-contracts §16.1. |
+| `capacity(a)` | Usable allocation element bound, independent of live size, virtual address reservation and device budget. For deferred/evicted storage it is a retained backing requirement, not resident-byte accounting; core must back it before publishing a device descriptor. Querying it neither allocates nor runs work. A GPU-visible capacity never exceeds the backing held for that use. Sparse trim reduces the bound only when unmapping commits. Used for maximum scratch/eligibility and initialized even without an explicit reserve keyword. For arrays without Mantle it is `length(a)`; proposed for KernelAbstractions. |
 | `resize!(a,n)`, `resize!(a,dims)` on host | Schedule size/growth; requested host size updates immediately, storage changes at the next ordered use. Preserve linear contents using the ordered old logical extent (prepared on GPU when necessary), change the last dimension for the n form, never resize a view. A specialization/placement dependence may recompile once; compatible handle moves only rerecord their dependents. |
 | `resize!(a,n)`, `resize!(a,dims)` in a kernel | Publish logical dimensions within allocated capacity, with no allocation/growth. Compiler infers a metadata-write effect; core prepares subsequent descriptors/geometry. One invocation publishes each update unless a specified collective elects it. |
-| `launchrange(a)` | Deferred geometry for dispatch/draw; direct when fixed, dynamic after inferred device resize or host resizing. It is not a length-query alternative. |
 | `a[r]=hostdata`, `copyto!(a,hostdata)` | Snapshot source once into upload storage at the call; schedule actual store. Respect view/index mapping and sequence-relative storage. Inline/copy only when logical bounds are known valid in the ordered state. GPU-written logical bounds use the shared checked-store kernel/prepare path; invalid logical ranges report a deferred bounds error and perform no write. Physical-capacity violations reject at the call. |
 | `copy!(a,hostdata)` | Atomically enqueue discard-resize and store; on a view only equal-size copy. No old-content copy when discarded. |
-| `Array(a)`, `copyto!(host,a)` | Immediate coherent persistent-resource snapshot, including size/payload and pending ordered host changes. Array(a) is the blocking convenience over the same readback protocol. These calls never run a graph or infer a graph position. Wait outside locks; unified CPU copies exclude concurrent submissions. Run-local scratch requires an owner-local recorded Array conversion. |
-| `call!(target,Array,a)`, `Readback(previous::ReadbackFuture)` | The recorded Array conversion declares a new snapshot position and requests its next execution. Readback(previous) requests another execution of that exact existing output without adding a node. There is no public eager Readback(a) or separate Readback(target,a) operation; ordinary eager Array(a) uses the shared copy protocol. Payload/size stay coherent; scratch requires its owning run. |
-| `fetch(future)`, `wait(future)`, `isready(future)` | Submit no GPU work. Submitted futures retain token/storage after Graph teardown. Before staging reuse, preserve any outstanding preceding result. |
+| `Array(a)`, `copyto!(host,a)` | Immediate coherent persistent-resource snapshot, including size/payload and pending ordered host changes. Array(a) is the blocking convenience over the same readback protocol. These calls never run a graph or infer a graph position. They see all submitted runs, and wait for them. Wait outside locks; unified CPU copies exclude concurrent submissions. Run-local scratch requires an owner-local recorded Array conversion. |
+| `call!(target,Array,a)`, `Readback(previous::ReadbackFuture)` | The recorded Array conversion declares a new snapshot position and requests its next execution. Readback(previous) requests another execution of that exact existing output without adding a node. Inside repeat! and when! Groups the future is used through a fetch block (§2.5). There is no Readback(a) or Readback(target,a). Payload/size stay coherent; scratch requires its owning run. |
+| `fetch(future)`, `wait(future)`, `isready(future)` | Submit no GPU work. fetch(values...) do is CPU work inside the graph (§2.5). Submitted futures retain token/storage after Graph teardown. Before staging reuse, preserve any outstanding preceding result. |
 | `show(a)` | Metadata only; no GPU read/submission. GPU-written extents may be shown as device-resident rather than downloaded. |
 
 Kernel resize updates the publishing invocation's local descriptor; other invocations
@@ -157,8 +144,9 @@ is deferred until a concrete consumer justifies its portable contract.
 | `when!(group,flag)` | Evaluate the condition once at region entry and latch it for the complete body, including reset/clear/render work. A false branch preserves outputs and does not advance RNG; changing the source flag inside the body affects later region entries only. |
 | `iteration(group)` | Typed placeholder for that enclosing loop's one-based iteration, available only within its lexical descendant regions. |
 | `delete!(g,group)`, `sort!(group;by,lt,rev)` | Delete/reorder region Groups. Compatible draw pieces update locally; other structural changes rebuild plan. Retire removed holds/recordings after actual uses. |
-| `run!(g)` | Compile/record if needed, then accept work. Return Submitted/Skipped. Every root follows the graph's previous-run tokens. The same stateful graph's runs never overlap. |
-| `free!(g)` | Idempotently retire plan and drop graph holds; persistent arrays with other holds survive. Re-entry from its hostcall! throws before marking freed. |
+| `run!(g)`, `run!(g, input => x, ...)` | Compile/record if needed, then accept work and return Submitted/Skipped at once, also when loops are split or fetch blocks still have to run. The pairs give inputs for this run only, without a new bake; invalid ones reject before submission. Every root follows the graph's previous-run tokens. The same stateful graph's runs never overlap. |
+| `wait(g)` | Wait for all submitted runs of g and their fetch blocks. Throws the first error of a block, a call or the device. |
+| `free!(g)` | Idempotently delete all nodes and retire the plan. Arrays that other graphs use through inputs survive. The finalizer of g does the same. From a fetch block of g it throws before marking freed. |
 | `submissions(g)`, `timings(g)` | Stages/segments including queue lane, predecessors, estimates/host cuts; bounded nonblocking sampled timings under §10. |
 | `naivebytes(g)`, `peakbytes(g)` | Explicit scratch placement bytes without/with aliasing; persistent/imported accounting is separate. |
 
@@ -172,21 +160,23 @@ Plan, compile/record methods and native executables are internal.
 | Call | Contract |
 |---|---|
 | `dispatch!(target,kernel,args::Tuple,ndrange;group=nothing,origin=nothing,split=false)` | One raw launch; callable structs/closures are supported. origin is optional diagnostic provenance, derived from the call/code when available; callers need not construct Origin. Preserve explicit workgroup dimensions. Complete resource/metadata effects include callable fields. |
-| `hostcall!(target,f,args::Tuple;writes::Tuple)` | Host node on staged host-visible arguments, outside record locks. Legal in an ordinary Group, rejected in GPU-controlled regions. Re-entry/arena rules follow §5; failure retains accepted prefixes. |
+| `fetch(values...; writes=()) do ... end` | CPU work in the graph, called in every run. Values are futures from call!, results of other blocks, or iteration(group); the innermost of their Groups is the region. Starts when they are ready, on another thread, and only nodes that use its result or writes wait. An isbits result is a kernel argument, launch size or flag for when!/repeat!; other results go to other blocks. Written arrays are CPU Arrays inside. Blocks without GPU values may run ahead for later trips. Rules: execution-contracts §16.3. |
 | `when!(target,flag,kernel,args,ndrange)` | Convenience single conditional launch; flag is GPURef{Bool} or a validated singleton Bool array. |
 | `repeat!(g,kernel,args,ndrange;max,while_nonzero)` | Convenience one-launch region with the same nested-control semantics. |
-| `fill!`, `copyto!`, `map!`, reductions/scans/sort, `mul!`, FFT, convolution, attention, broadcast | Ordinary eager array/library interfaces retain standard Julia signatures. Supported recorded forms use call!(Graph/Group,f,args...); they share one Mantle definition/recipe and capability selector. No extra public device argument or graph/group overload is added to numerical functions. |
-| `tune!(dev,f,args...;check=referencecheck(f))` | Private alias-preserving data/workspace/RNG state, independent correctness check and completed timing; publish only matching code/config versions. No tuning inside declaration/run!. |
-| `call!(target,f,args...;kwargs...)` | Record a supported ordinary operation in an explicit Graph/Group. Known definitions lower to retained GPU/copy/library recipes. Returns follow each definition: mul! returns C itself; Array returns a typed future; ! alone implies nothing. Unknown calls reject before node/hold publication, never eager-execute or fall back to hostcall!. No arbitrary Julia tracing/capture is promised. |
-| `GPURef(dev,value)`, `ref[]=value` | One stable pool-owned isbits value slot; arrays are passed as arrays, not hidden inside the value. Host assignment schedules a source snapshot/store without patching recordings. Kernel read/write effects participate in ordinary hazards. |
-| `RNG(dev,seed)`, `Random.seed!(rng,seed)`, `rand!(rng,a)`, `call!(target,rand!,rng,a)` | Explicit core counter resource. Ordinary random fill is eager; the recorded call explicitly names Graph/Group. Replay/iterations advance declared effects, skipped work does not; recompile preserves state. Reset is explicit and qualified per algorithm/version/type. |
+| `fill!`, `copyto!`, `map!`, reductions/scans/sort, `mul!`, FFT, convolution, attention, broadcast | Used with call!(Graph/Group,f,args...). No device argument or graph/group overload is added to numerical functions. Called directly on MantleArrays they throw and name call!. |
+| `tune!(dev,f,args...)`, `savetuning(path)` | Measure every legal variant of the operation on private copies, check results with its `matches`, keep the fastest for this device; write the results to a table a package can ship (execution-contracts.md §9). No tuning inside declaration/run!. |
+| `call!(target,f,args...;writes=nothing,kwargs...)` | Puts a Julia function that runs GPU code into the graph. A function with a launcher uses that, and baking picks among its variants; otherwise f runs once on arrays with a recording device and its launches become nodes; if that is impossible, every run calls f between two submits and synchronizes both sides. submissions(g) shows the last case and its reason. Returns what f returns; CPU values such as sum(a) and Array(a) become futures. Rules: execution-contracts §16.1. |
+| `GPUValue(f, xs...)` | f(xs...), calculated on the GPU once and passed to kernels as an ordinary isbits argument, e.g. a struct that holds a length. The xs may be GPUInts. For launchers; plain numbers are GPUInts (§2.3). Name provisional. |
+| `GPURef(g,value)`, `ref[]=value` | One stable pool-owned isbits value slot of graph g; arrays are passed as arrays, not hidden inside the value. Host assignment schedules a source snapshot/store without patching recordings. Kernel read/write effects participate in ordinary hazards. |
+| `RNG(g,seed)`, `Random.seed!(rng,seed)`, `call!(target,rand!,rng,a)` | Explicit counter state of graph g. Replay/iterations advance declared effects, skipped work does not; recompile preserves state. Reset is explicit and qualified per algorithm/version/type. |
 
 Core selects operation candidates at materialization using immutable requirements,
 shape/capacity/layout/alias classes and compiler/ABI keys. Growth can change the
 complete command sequence and workspace while keeping public output identity.
 Kernel bodies, native library subgraphs and foreign candidates share this contract.
 Native-library capture is restricted to a closed eligible recipe with caller-owned
-workspace and explicit resources/control constraints. It is not consumer capture.
+workspace and explicit resources/control constraints. Other library calls run between
+two submits.
 
 A target-aware graph builder, an ordinary array operation and a host controller
 have different contracts; see recording-plan's Composition boundaries. A host
@@ -203,8 +193,8 @@ interfaces; no target is inferred from arrays in either case.
 
 ### Minimum recorded array-operation contracts
 
-The initial required catalog is intentionally concrete. Each uses the same shared
-Mantle operation body/candidate policy as its ordinary eager form. A composed
+These operations have definitions with variants from the start. Every other function goes
+through the recording or between two submits. A composed
 application graph builder calls these entries; it is not itself wrapped in call!.
 
 | Recorded call | Declaration-time return | Device effect |
@@ -215,21 +205,18 @@ application graph builder calls these entries; it is not itself wrapped in call!
 | call!(g,fill!,dst,value) | The identical dst | Write destination, with the declared conversion semantics. |
 | call!(g,sum!,f,r,A;init=true) | The identical r | Read A and mapped captures; write the reduced-shape device array r. init=false also reads its prior contents. |
 | call!(g,rand!,rng,a) | The identical a | Write a and advance the explicit RNG resource according to its qualified stream contract. |
-| call!(g,Array,a) | A one-shot ReadbackFuture | Snapshot read plus independent staging/host visibility; forbidden inside GPU control. Windows use their presenting-graph/frame contract. |
+| call!(g,Array,a) | A one-shot ReadbackFuture | Snapshot read plus independent staging/host visibility. Inside repeat! and when! it is used by a fetch block. Windows use their presenting-graph/frame contract. |
 
 For a recorded copyto! from host data, capture an owned source snapshot when the
 operation is declared; replay copies those captured bytes. Mutating the original
-host array later does not patch baked work. Changing per-run inputs uses explicit
-ordered stores to the existing device input before run!, or replaces that declared
-copy; no implicit host-array watcher or per-replay host callback is introduced.
+host array later does not patch baked work. Data that changes per run is an input given
+to run!, or comes from a fetch block.
 A device source is instead read at the copy node's declared execution position,
 with ordinary resource dependencies. This source distinction is in the shared
 copy definition, not a backend-specific policy.
 
-These are minimum supported signatures, not arbitrary-call capture. Other variants
-and operations require their own qualified definitions. In particular, naming
-reductions in a family list does not automatically define call!(g,sum,A)'s scalar
-return or any other new recorded allocating/CPU-result contract.
+call!(g,sum,A) returns a future. Use it when the CPU needs the number; use sum! when a
+later kernel needs it, because that keeps the value on the GPU.
 
 GPU-resident scalar reductions need no new result type. Inside a solver builder,
 a one-element reduction destination is an ordinary MantleArray:
@@ -245,10 +232,11 @@ dispatch!(krylov, app_update_convergence!, (active, r2, tolerance), 1)
 The reduction overwrites r2 by default, including writing zero for an empty sum;
 init=false folds into initialized prior contents instead. Preserve Julia's supported
 mapping/type/promotion/reduced-shape semantics. Consume GPU-written input lengths
-from prepared descriptors; do not run a host isempty/length check while recording.
+from prepared descriptors; launchers do not ask isempty or compare a length on the CPU.
 Plan scratch from capacity and publish the result even when live input is empty.
-Reuse GPUArrays/AcceleratedKernels algorithms where their interfaces permit explicit
-emission; their current eager host branching is not a recording implementation.
+GPUArrays/AcceleratedKernels algorithms are recorded by call! as they are when the CPU
+knows the sizes. For sizes only the GPU knows they take scratch sizes from capacity, or get a
+launcher that reuses their kernels (execution-contracts §9, "Library functions").
 PrintSim's existing target-aware world_dot! device-output kernel chain remains a
 valid domain-specific path; this catalog does not require replacing it with extra
 passes or inventing a public dot! operation. The Library builders and custom operators section defines the extension boundary;
@@ -261,16 +249,14 @@ PrintSim.step! and DNN emitgraph! need Group-aware emission, not whole-library
 call! adapters. The same rule applies to an LLM decoder or renderer's builder;
 host controllers that run/cycle cached plans remain host code.
 
-A library that supplies a supported ordinary operation extends call! by Julia
-dispatch on that function and its argument types. Its eager and recording
-frontends delegate to one private shared definition, as _mul! does in internals.jl.
-The definition validates domains/shapes/effects, explicitly states returns and
-retains a typed recipe with stable outputs. Recipe/candidate lookup may dispatch
-on operand types, including custom operator/preconditioner types, not only the
-function name. There is no mutable registration service, backend overload matrix
-or generic invocation/tracing of the eager function. Candidate policy remains in
-the shared Mantle layer; definitions supply eligible emission bodies/requirements.
-Changing shape may rematerialize that recipe; replay invokes neither frontend.
+A library that supplies an operation defines a struct for it, `operation(f, args...)`,
+`variants(op, facts)` and `launches(variant, op, scratch)`
+(execution-contracts.md §9, "Kernel variants"). `call!` uses them.
+`operation` validates shapes, aliasing and effects and states what the call returns.
+It may dispatch on operand types, including custom operator and preconditioner types,
+not only on the function. There is no registration service or backend overload matrix. A
+function without a definition still works through the recording. Mantle picks the variant; a changed shape may pick
+again at the next bake, and replay calls none of this.
 
 The ordinary operator boundaries can therefore be:
 
@@ -279,22 +265,22 @@ call!(physics, mul!, q, operator, p)
 call!(physics, ldiv!, z, preconditioner, r)
 ```
 
-These forms require the operator library's qualified definition; arbitrary existing
-mul!/ldiv! methods are not automatically recordable. The returned destination,
+An operator library gives these a definition when it has several variants; otherwise the
+method's kernels are recorded. In a definition the returned destination,
 alias/shape rules and all captured array/derived-workspace effects must be explicit.
 A target-aware matrix-free or preconditioner builder emitting kernels directly is
 also valid. Mantle does not require a new Solver, sparse-array family or materialized
 matrix for these algorithms. A library owns its domain representation/strategy;
 the shared operation layer owns portable execution and capability selection.
 
-The minimum catalog uses caller-supplied device destinations, plus the explicit
-Array snapshot future. No generic recorded allocating/view/scalar-return family is
-implied. An additional allocating definition must specify element type/rank,
+The minimum catalog uses caller-supplied device destinations, plus the futures of sum and
+Array. An allocating definition must specify element type/rank,
 initial logical dimensions, bounded output capacity, metadata-readiness/lifetime
 and stable output identity before admission; device code cannot allocate beyond
-backed capacity. Unknown variants reject. Host-known views are ordinary aliases;
+backed capacity. Host-known views are ordinary aliases;
 GPU-produced offsets/lengths form views inside device code from explicit bound
-resources, as in examples.jl. Neither a host Int nor a static view secretly becomes
+resources, as in examples.jl. A view made on the CPU needs its bounds there and reads them.
+Neither a host Int nor a static view secretly becomes
 a deferred GPU-bound expression. DNN exports with known view geometry need only
 ordinary views of their classified root.
 
@@ -308,13 +294,13 @@ This is distinct from promising rollback of arbitrary Julia effects.
 
 | Call | Contract |
 |---|---|
-| `BLAS(target,vertices,faces;scratch=false)`, `BLAS(target,bounds;scratch=false)` | One core structure over triangle or procedural geometry. Member holds, capacities, topology/position dirtiness and retirement are shared policy. |
-| `TLAS(target;hardware=nothing,scratch=false)` | The default selects hardware by enabled capabilities/eligibility, otherwise shared software traversal with equivalent logical conventions. Explicit hardware=true requires the hardware path; false selects the software reference path. Neither requires backend-specific consumer code. Host totals build exactly; GPU totals use capacity with valid mask-zero records. |
+| `BLAS(g,vertices,faces;scratch=false)`, `BLAS(g,bounds;scratch=false)` | Belongs to graph g like an array. One core structure over triangle or procedural geometry. Member holds, capacities, topology/position dirtiness and retirement are shared policy. |
+| `TLAS(g;hardware=nothing,scratch=false)` | Belongs to graph g like an array; input(other,tlas) uses it in another graph. The default selects hardware by enabled capabilities/eligibility, otherwise shared software traversal with equivalent logical conventions. Explicit hardware=true requires the hardware path; false selects the software reference path. Neither requires backend-specific consumer code. Host totals build exactly; GPU totals use capacity with valid mask-zero records. |
 | `push!(tlas,blas,transform_or_array;hitgroup=1,...)` | Add retained range, return stable range handle. Exact native representational/count limits are checked; no workstation constants. |
 | `delete!(tlas,range)`, `tlas[range]=transform`, `visible!(tlas,range,bool)`, `hitgroup!(tlas,range,index)` | Scheduled core range/member changes; delete changes activity (Build), hide changes mask (eligible Update), transforms/refits obey native legality. |
 | `build!(tlas)` | Schedule explicit full build. |
 | `compact!(as)` | Explicit scheduled AS storage compaction/rebuild maintenance; preserve logical scene/handles, native readiness and old in-flight generations. Charge peak memory and any size checkpoint; no automatic compaction under pressure. Does not promise cheap refit afterward. |
-| `free!(as)` | Drop creator hold; existing graph/member/native-generation holds remain valid. Last-hold retirement includes child objects, descriptors and residency after all uses. |
+| Lifetime | A BLAS lives while a TLAS or node uses it, a TLAS while a node uses it (execution-contracts §16.1). Retirement includes child objects, descriptors and residency after all uses. There is no free!(as). |
 | `build!(target,tlas)`, `refit!(target,tlas)` | Declare derived work in a Graph/Group. Region eligibility selects legal native or software construction; no backend-specific consumer branch. Automatic geometry-write -> AS-read updates require no manual refit. |
 | `RayTracingPipeline(;raygen,closest_hit,miss,any_hit=nothing,payload=Nothing,maxdepth=1)` | Immutable typed callable program; one-ray-type convenience form; it normalizes to the explicit hit-function table and callback ABI in §7. |
 | `trace!(target,pipeline,accel,args,ndrange)` | Recorded ray launch, including eligible conditional/repeated regions. |
@@ -326,7 +312,7 @@ Hikari query/wavefront path stays supported; a programmable table is optional.
 
 | Call/value | Contract |
 |---|---|
-| `TriangleGeometry(vertices,faces)`, `ProceduralGeometry(bounds)`, `BLAS(target,geometries::AbstractVector;scratch=false)` | Logical ordered geometry list; core handles native grouping/splitting and preserves logical IDs. Single-geometry forms normalize to it. |
+| `TriangleGeometry(vertices,faces)`, `ProceduralGeometry(bounds)`, `BLAS(g,geometries::AbstractVector;scratch=false)` | Logical ordered geometry list; core handles native grouping/splitting and preserves logical IDs. Single-geometry forms normalize to it. |
 | `TriangleHitGroup(closest_hit=nothing;any_hit=nothing)` | Typed triangle handlers. Query-only tables may omit shading. |
 | `ProceduralHitGroup(intersection,closest_hit=nothing;any_hit=nothing,attributes=Nothing)` | Declared concrete isbits attribute schema and streaming intersection callback. |
 | `HitFunctionTable(groups)` | Flat group tuple for one ray type, or rectangular tuple of group rows × ray-type columns. Native layouts/handles stay internal. |
@@ -355,8 +341,8 @@ them. Builds elsewhere in a plan and future failed stages cannot clear dirtiness
 
 | Call | Contract |
 |---|---|
-| `Image(target,T,dims...;scratch=false,mips=1,layers=1,samples=1,cube=false)` | Persistent by default, explicit scratch otherwise; native format/extent/usage facts validated before allocation. Cube layers are six-face groups. Attachments require compatible extents/samples. |
-| `Image(target,T,win;scratch=false,mips=1,layers=1,samples=1,cube=false)` | Window-size-tracked image with the same explicit lifetime and format rules. Resize refreshes its generation/capacity; persistence does not promise preserved pixels across window resizing. |
+| `Image(g,T,dims...;scratch=false,mips=1,layers=1,samples=1,cube=false)` | Persistent by default, explicit scratch otherwise; native format/extent/usage facts validated before allocation. Cube layers are six-face groups. Attachments require compatible extents/samples. |
+| `Image(g,T,win;scratch=false,mips=1,layers=1,samples=1,cube=false)` | Window-size-tracked image with the same explicit lifetime and format rules. Resize refreshes its generation/capacity; persistence does not promise preserved pixels across window resizing. |
 | `view(image,ranges...;mip=1,layers=:,aspect=nothing)` | Julia one-based mip/layer/range indices. Infer a single unambiguous format aspect; combined depth/stencil requires an explicit typed aspect when selecting one component. Core produces a typed subresource view with shared root ownership; native index conversion is internal. |
 | `sample(image,sampler,coords;lod=0f0,gradients=nothing)` | Typed KI sampling for eligible 1-D/2-D/3-D/array/cube views. Normalized coordinates, no implicit vertical flip; required dimensions/format/filter facts select eligible construction. |
 | `KI.imageload`, `KI.imagestore!`, `KI.imageatomic!` | Target KI intrinsic families for typed storage-image views; enabled format/type/order/scope facts required. These additions are implementation gates, not claims of current KI support. |
@@ -365,11 +351,11 @@ them. Builds elsewhere in a plan and future failed stages cannot clear dirtiness
 | `draw!(target,attachments,pipeline,args,count;instances=1,indices=nothing)` | One draw; count/instances may be deferred geometry. Indices use zero-based UInt32 wire indices; vertex/instance builtins are one-based. |
 | `clear!(target,attachment,value)` | Clear operation; normally a pass load, or a predicate-controlled clear draw in a conditional region. Disabled regions preserve attachments. |
 | `when!(target,attachments,flag,pipeline,args,count;...)` | Convenience one conditional draw. Use when!(group,flag) for a complete clear-and-draw region. |
-| `draw!(target,attachments,pipeline,args,commands::MantleArray{DrawCommand};count=launchrange(commands),indices=nothing)` | Bounded indirect command stream. DrawCommand carries vertex/index count, instance count, first index/vertex, signed base vertex and base instance. Core validates layout/count/limits and derives resources. |
-| `dispatch!(target,execution_set::ExecutionSet,commands::MantleArray{DispatchCommand};count=launchrange(commands))` | Bounded generated compute command region. Execution set declares all eligible programs/resource layouts; no dynamically hidden resources. Native generated-command and core predication candidates share one semantic representation. |
+| `draw!(target,attachments,pipeline,args,commands::MantleArray{DrawCommand};count=length(commands),indices=nothing)` | Bounded indirect command stream. DrawCommand carries vertex/index count, instance count, first index/vertex, signed base vertex and base instance. Core validates layout/count/limits and derives resources. |
+| `dispatch!(target,execution_set::ExecutionSet,commands::MantleArray{DispatchCommand};count=length(commands))` | Bounded generated compute command region. Execution set declares all eligible programs/resource layouts; no dynamically hidden resources. Native generated-command and core predication candidates share one semantic representation. |
 | `attribute(a,i)` | Shader attribute access with the existing uniform/per-element convention: a[min(i,length(a))]. Empty attributes cannot be read; zero draws invoke no shader. Prepared extents allow one pipeline for uniform and per-element data; retain the existing numerical/performance gate. |
-| `copyto!(image_or_view,source)`, `call!(target,copyto!,image_or_view,source)` | Ordinary eager copy or explicitly recorded copy/transfer/supported resolve, sharing one definition and returning the identical destination. No target is inferred from the image. Color MSAA -> matching single sample resolves explicitly; depth/stencil needs an explicitly qualified mode (§8), otherwise reject. |
-| `Array(image)`, `call!(target,Array,image)` | Blocking eager conversion or explicitly recorded snapshot/future, using the same copy/hold protocol as arrays. Multisampled storage requires explicit resolve first. |
+| `copyto!(image_or_view,hostdata)`, `call!(target,copyto!,image_or_view,source)` | Upload from the host at any time, or a copy/transfer/supported resolve in the graph, returning the identical destination. Color MSAA -> matching single sample resolves explicitly; depth/stencil needs an explicitly qualified mode (§8), otherwise reject. |
+| `Array(image)`, `call!(target,Array,image)` | Blocking host read, or a snapshot future in the graph, using the same copy/hold protocol as arrays. Multisampled storage requires explicit resolve first. |
 
 Shader sampled arguments are typed SampledImage{T,N}; storage views have typed
 access/format, not an untyped descriptor index. RGBA normalized formats sample
@@ -381,7 +367,7 @@ no implicit host bridge or fabricated derivative.
 DrawCommand is an isbits semantic record of UInt32 vertex/index count,
 instance count, first index/vertex and base instance plus Int32 base vertex.
 Indexedness comes from the draw's explicit indices binding, not a backend enum.
-ExecutionSet(dev,programs;resources) retains the complete allowed program tuple,
+ExecutionSet(g,programs;resources) retains the complete allowed program tuple,
 compatible argument layouts and reachable resource set. DispatchCommand is an isbits record with a bounded UInt32 program/argument-set
 index and three UInt32 workgroup counts; core owns their wire
 layout and validation. These planned value types do not expose native handles.
@@ -398,7 +384,7 @@ satisfy one consumer's fast path. §8 defines fixed raster state and resolves.
 |---|---|
 | `Window(dev,w,h;title="Mantle",vsync=true,capacity=(w,h))` | One presenting Graph; surface-specific format/color/usage negotiation in §4 of execution-contracts. Linear shader output, sRGB presentation path, FIFO/vsync default. |
 | `resize!(win,w,h)` | Event marks requested extent; next presenting run refreshes generation/recordings. Beyond capacity recompiles; never invalidates other persistent roots. |
-| `call!(presenting_graph,Array,win)` | Declare a snapshot of the acquired image after that frame's final writer and before present, returning the common one-shot future. Only the window's presenting Graph or an ordinary Group in it may declare it; GPU-control regions reject. Reuse the output with Readback(previous). Skipped/minimized/closed executions without an accepted copy reject affected requests, never return an earlier frame. A copy already accepted keeps its token/result under the normal partial-run failure rules; capture does not prove presentation completion. |
+| `call!(presenting_graph,Array,win)` | Declare a snapshot of the acquired image after that frame's final writer and before present, returning the common one-shot future. Only the window's presenting Graph or an ordinary Group in it may declare it; repeated and conditional Groups reject, since there is one image per run. Reuse the output with Readback(previous). Skipped/minimized/closed executions without an accepted copy reject affected requests, never return an earlier frame. A copy already accepted keeps its token/result under the normal partial-run failure rules; capture does not prove presentation completion. |
 
 A Window is a presentation target, not an already-readable persistent array.
 Array(win) rejects rather than blocking for unsubmitted future work or running a
@@ -414,13 +400,15 @@ retire acquired/presented images. See execution-contracts §§2–4.
 ### 2.8 Memory and explicit device communication
 
 `reserved(dev)`, `mapped(dev)`, `budget(dev)` and class/heap/opaque/imported
-breakdowns distinguish physical, virtual and external bytes (§12).
+breakdowns distinguish physical, virtual and external bytes (§12). All graphs of a device
+share its memory. If they do not fit, Mantle moves arrays to system memory and back, the
+one needed again last first (§12); priority=... of a Graph decides when nothing is queued.
 Empty-cache reclamation is automatic core policy; applications do not call an
 allocator-maintenance API. The private cache-trimming helper is listed in §3.
 
-`devicecopy!(dst,src)` remains synchronous explicit snapshot/copy convenience.
-`call!(target,copyto!,dst,src)` declares an asynchronous transfer when devices differ;
-only this transport operation admits foreign-device roots. Its effects, snapshot
+`input(g, a)` with an array of another device copies it after each run of its producer.
+`call!(target,copyto!,dst,src)` is the explicit asynchronous transfer;
+only this transport operation admits arrays of two devices. Its effects, snapshot
 and completion are explicit. Native peer/external candidates or the shared host
 bridge preserve them; a host bridge exposes a host cut and costs. Ordinary
 mixed-device arithmetic is still an error.
@@ -436,17 +424,17 @@ No claim of universal recordability follows from the name.
 view through an explicit canonical stream. Core applies pending changes/restores,
 orders prior uses, takes an allocation hold and records completion even if f
 throws. No Mantle lock spans vendor code. Concurrent Mantle use while lent rejects;
-free! only drops the creator hold, preserving lease/graph holds. Untracked view
+deleting nodes or the graph keeps the leased allocation. Untracked view
 escape is invalid. If constructing the vendor header needs GPU-written dimensions,
 use a coherent metadata checkpoint/lease outside locks before building that header;
 zero-copy payload does not imply zero metadata synchronization. The lease preserves
 that exact storage/shape version. Do not fabricate host dimensions from capacity or
-perform this eager boundary during graph recording/device control. Arbitrary vendor
-callbacks conservatively write as well as read; readonly resources need a qualified
+call withview while building a graph; call!(target,f,args...) does the same in every run.
+Arbitrary vendor callbacks conservatively write as well as read; readonly resources need a qualified
 read-only library recipe, not an unchecked callback bypass. The borrowed vendor
 header cannot resize/rebind ownership outside the declared lease contract.
 
-`MantleArray(dev,foreign;copy=false,stream)` performs the reverse import.
+`input(g,foreign;stream)` brings a vendor array into a graph, as a default or per run.
 Native allocation identity (including generation/context) joins payload aliases in
 the device-owned weak root registry; raw pointer equality alone is insufficient.
 The registry canonicalizes allocation ownership/byte hazards, not arbitrary array
@@ -457,7 +445,7 @@ to users of that header, not to unrelated foreign headers. Import/export never
 silently patches a CUDA.jl/other vendor header's shape. A new withview lease obtains
 the current qualified Mantle descriptor. Each new foreign import captures the supplied header
 geometry; reimporting an old vendor header does not discover another Mantle
-wrapper's GPU-written size. Reuse that MantleArray directly across graphs when
+wrapper's GPU-written size. Use input(g,a) of that MantleArray when
 shared logical size is intended. All overlapping data accesses, including
 through different element types, still order against the same physical root; a
 readonly/lease restriction cannot be escaped by importing another alias.
@@ -481,24 +469,25 @@ Internal; listed because the verbs in section 4 receive or return them.
 
 | `Plan` | compiled state: stages, placement, argument block, tables, recordings, `lastrun`; the flags `stale`, `unmapped`, `restore`, `running`; `compiles`, the number of compiles of the graph so far, carried from each plan to the one that replaces it (for debugging and tests) | graph | graph lock; the flags are atomics (section 5) |
 | `CompileState` | the plan under construction; a copy of the nodes | compile | graph lock |
-| `Node` subtypes | `KernelNode`, `TraceNode`, `ClearNode`, `DrawNode`, `Group`, `HostNode`, `HeadNode`, `PrepareNode`, `CopyNode`, `LoopNode` (nested structured control, retained until core chooses native or portable encoding), `RenderNode` (a pass, formed by compile), `BuildNode`, `ForeignNode`, `RegionNode` (retained selectable-operation recipe or fused region, with stable output identities), `VideoDecodeNode`, `PresentNode` | plan (its own copies) | graph lock |
+| `Node` subtypes | `KernelNode`, `TraceNode`, `ClearNode`, `DrawNode`, `Group`, `InputNode`, `HostBlock` (a fetch block), `OutsideSubmit` (a call between two submits), `HeadNode`, `PrepareNode`, `CopyNode`, `LoopNode` (nested structured control, retained until core chooses native or portable encoding), `RenderNode` (a pass, formed by compile), `BuildNode`, `ForeignNode`, `RegionNode` (retained selectable-operation recipe or fused region, with stable output identities), `VideoDecodeNode`, `PresentNode` | plan (its own copies) | graph lock |
 | `CompiledNode` | queue, predecessors, barrier, command, cost, slots | node | graph lock |
 | `Origin` | the Julia call that launched a node | node | immutable |
 | `Kernel`, `DeviceKernel`, `KernelInfo` | one kernel: its function, the access per argument (declaration), its code (compile), and per device the native handle and `KernelInfo` (first use) | attached to the kernel's `CodeInstance` (`GPUCompiler.cached_results`), one per compiler configuration | the kernel's own lock; code/access immutable once filled; idle native entries may be dropped and recreated under §13 of execution-contracts.md |
 | `Bound{R,E}` | a plan's argument slots for a resource/use epoch | plan | node uses |
-| `MantleArray{T,N,D}` | owning concrete Device; shared resource state; optional view offset/dims/strides; no graph/group destination | user | — |
-| `ArrayState` | storage, dims, length source, capacity, cell, explicit lifetime, external allocation owner, sync state, holds, dependents, readers; the freed mark is on the sync state only | shared by an array and its views | its sync state's lock |
+| `MantleArray{T,N,D}` | its graph; shared resource state; optional view offset/dims/strides. An input is one too, with the state of the array it stands for | user | — |
+| `GPUInt` | f(args...) over array sizes, array entries and Ints; a size names its array state and the runs submitted at the query | value | immutable; core keeps the old number while one exists |
+| `ArrayState` | storage, dims, length source, capacity, cell, explicit lifetime, external allocation owner, sync state, holds, dependents, readers, but no reference to a graph; the freed mark is on the sync state only | shared by an array and its views | its sync state's lock |
 | `Cell`, `NoCell` | an array's address and dims in the device's cell arena; `NoCell` for a fixed explicit scratch whose descriptor is compile-time placement | array state | cells written by applied changes, heads/prepares or compiler-inferred device resize! effects |
 | `Region`, `Reserve`, `Committed`, `Evicted`, `Imported`, `Released`, `Unplaced`, `ArenaSlice` | device storage: pool region, sparse reserve, doubling region, host eviction copy, released; explicit scratch: unplaced metadata, then a plan-owned arena slice; Imported retains foreign allocation identity | array state | the array's sync state (host view); graph lock for placement; pool lock for blocks |
 | `Arena` | one arena part: range, mapped bytes, tenants, sync state, holder | pool | its sync state (mapping, tenants); its condition (holder) |
-| `SyncState`, `Access` | per shared resource: the accesses of what is not a run (eager calls, host reads, vendor views, eviction copies, applied change steps: last write and reads since), the last tokens of plans retired while naming it, pending changes, transfer lease, lent and freed marks. Runs are not recorded here (their last-run tokens, found through the plans naming the resource) | every shared resource | its `ReentrantLock` (never held while `acquire!` runs) |
-| `namers` (on `SyncState`), plan inbox, plan sync lock | per resource, the plans naming it with their use from compile (an immutable snapshot, replaced at registration and retirement; composite members reach the plans naming the composite through their readers); per plan, the resources written by other runs, changed or accessed eagerly since its last look (a lock-free list), and the lock that orders its submissions against the plans it shares resources with | the resource; the plan | the resource's sync state lock (`namers`); the plan's sync lock (the inbox is lock-free) |
+| `SyncState`, `Access` | per shared resource: the accesses of what is not a run (host reads and stores, vendor views, eviction copies, applied change steps: last write and reads since), the last tokens of plans retired while naming it, pending changes, transfer lease, lent and freed marks. Runs are not recorded here (their last-run tokens, found through the plans naming the resource) | every shared resource | its `ReentrantLock` (never held while `acquire!` runs) |
+| `namers` (on `SyncState`), plan inbox, plan sync lock | per resource, the plans naming it with their use from compile (an immutable snapshot, replaced at registration and retirement; composite members reach the plans naming the composite through their readers); per plan, the resources written by other runs, or changed or read from the host since its last look (a lock-free list), and the lock that orders its submissions against the plans it shares resources with | the resource; the plan | the resource's sync state lock (`namers`); the plan's sync lock (the inbox is lock-free) |
 | `Token` | `(channel, value)`: a value a channel signals. Core's `passed(t::Token)` and `waitfor(t::Token)` call the device-type verbs `passed(ch, value)` and `waitfor(ch, value, timeout)` (section 4.2) | accesses, `lastrun`, retirements | immutable |
 | `Change` subtypes | Pending requests: `Store`, `Resize`, `BuildAccel`, each with a device-wide sequence number. A Store owns its upload region and destination mapping into the parent (a byte span when contiguous). `CellWrite`, `BindPages`, `MoveStorage`, `MoveAccel` and `Restore` are prepared application steps, never pending requests. | sync state | sync state lock |
 | `SubmitChannel`, `ChannelState` | abstract native endpoint and canonical shared queue state: timeline, lock, next value, failure domain and outstanding submissions. Aliases share the identical ChannelState. | device / endpoint aliases | ChannelState.lock for enqueue; waits outside locks |
 | `Recording{N}` | one recorded part of a segment, written once. A segment is a list of parts: recordings and `BuildRecording`s | plan | — |
 | `Submission{T}` | a token and the command objects to recycle once it passed | channel | channel lock |
-| `Builder` | a device type's recording in progress; a value that never escapes the call that made it (`record!`, an eager call, a submission's change prefix, the re-recording of a `BuildRecording` or a window-sized segment) | stack | — |
+| `Builder` | a device type's recording in progress; a value that never escapes the call that made it (`record!`, a submission's change prefix, the re-recording of a `BuildRecording` or a window-sized segment) | stack | — |
 | `Deps` | explicit predecessor command IDs and the derived barrier, including internal commands of one recipe | compiled node | immutable |
 | `CompiledDispatch`, `CompiledTrace`, `CompiledCopy`, `CompiledBuild`, `CompiledRender`, `CompiledDraw`, `CompiledLibrary`, `CompiledHead` | what compile decided for one command; `CompiledCopy(NoCopy())` is a barrier-only command (including the transition to presentation) | compiled node | immutable |
 | `TLAS{D}`, `BLAS`, `InstanceRange`, `RangeEntry` (`mask`, `active`), `MemberSet` | resizing-and-raytracing.jl (acceleration-structure sketch); per-native-binding `builtcount`, the count of its last Build, which that binding's Update uses | user | the structure's sync state |
@@ -526,10 +515,11 @@ These have one shared implementation and are not consumer APIs or backend hooks.
 
 | Helper | Internal contract |
 |---|---|
-| location(args...) | Resolve/validate the common owning Device for eager operation frontends, including callable/keyword GPU resources. Never infer a Graph/Group. Unwrapped foreign device arrays/pointers require explicit import; known host-copy sources use the staged-copy definition. |
+| checkowner(g, args...) | Validate that all arrays in the arguments belong to g, including callable/keyword GPU resources. Arrays of other graphs, devices or vendors reject and name input(g, x); host sources use the staged-copy definition. |
+| record(target, f, args) | Way 2 of call!: run f once on arrays with the recording device, collect its launches and publish them together, or report why it could not be recorded (execution-contracts.md §16.1). |
 | queuepolicy!(dev,policy) | Test-only DefaultQueues/SpreadQueues placement override with identical numerical/ordering semantics. Applications use Graph priority and resource/control declarations; this is not a public queue-routing API. |
 | trim!(dev) | Private core cache maintenance, neither exported nor declared public. Release eligible empty caches after passed retirements, without waiting for live uses or unmapping live array pages. Core pressure handling and memory-accounting fixtures may invoke it; applications do not. |
-| recipe(f,args), candidates(recipe) | Code-owned Julia methods connect supported signatures to typed recipes and shared candidate emission functions. materialize selects/invokes them with enabled facts and enclosing requirements for eager/recorded execution. These are core/library-definition hooks, not per-backend selection policy or a public registry. |
+| `choose(dev, op)`, `rewrite_operations(nodes, dev)` | Pick one of a package's `variants` from the caller's request, measured or shipped choices, or the first legal one; replace the operation by its `launches` while baking (execution-contracts.md §9). |
 
 ## 4. Device-type verbs
 
@@ -578,7 +568,7 @@ need)` (the address space of one reserve) are core functions computed from
 | `presentnative!(ch, request)` | run after ALL stages are accepted/published, outside record locks | Structured outcome and independent retirement evidence; may block in WSI, serialized on canonical queue lock. See execution-contracts.md §§2,4. |
 | `passed(ch, value)` | core's `passed(::Token)` (release engine, waits) | Whether the GPU signalled `value` on `ch`. Non-blocking. |
 | `waitfor(ch, value, timeout) -> Bool` | core's `waitfor(::Token)` (host reads, host nodes, pressure) | Blocks until `value` passed on `ch` (`true`) or `timeout` seconds elapsed (`false`; `Inf` waits without limit). A GC-safe call (`@ccall gc_safe = true`). Never called with a sync-state, channel, pool or window lock held. |
-| `recycle!(ch, objects)` | the release engine, once a submission's token passed | Returns an eager call's command objects to the device's free list. On Metal the free list holds allocator and command-buffer pairs (plan, Metal, "Channels"). |
+| `recycle!(ch, objects)` | the release engine, once a submission's token passed | Returns the command objects of a submission to the device's free list. On Metal the free list holds allocator and command-buffer pairs (plan, Metal, "Channels"). |
 | `bindpages!(ch, token, binds, waits)` | core's `sparsesubmit!`, under the channel lock, the token claimed | A queue operation binding pages (Vulkan and Metal through the device type's one sparse-binding helper, only APIs that actually support queue-ordered buffer mapping), waiting on `waits`, signalling `token`. Prepared before claim; enqueue errors use the same terminal rule as `submitnative!`. |
 | `unbindpages!(ch, token, unbinds, waits)` | as `bindpages!` (for core-managed idle arena pages) | The same, unbinding. |
 
@@ -609,7 +599,7 @@ ChannelState.next is core data, never a second backend counter.
 
 | verb | called by, when | contract |
 |---|---|---|
-| `compilekernel(dev, kernel, config) -> (native, compiled::Bool)` | `kernel!` at declaration (eager) and at compile, with no lock held other than the graph lock (compile runs under it) and the kernel's own | Fills the kernel's code if it is missing and its entry for `dev`; the `Kernel` is the only store, no device-type cache. `compiled` says whether this call compiled (core's per-device counter adds it up). |
+| `compilekernel(dev, kernel, config) -> (native, compiled::Bool)` | `kernel!` at compile, with no lock held other than the graph lock (compile runs under it) and the kernel's own | Fills the kernel's code if it is missing and its entry for `dev`; the `Kernel` is the only store, no device-type cache. `compiled` says whether this call compiled (core's per-device counter adds it up). |
 | `kernelinfo(dev, native) -> KernelInfo` | `kernel!` | Native register/shared-memory facts, group limits and occupancy where available, plus instruction/memory-operation counts from compiled IR. Unavailable native queries yield explicitly marked estimates or bounds, not invented measurements (execution-contracts.md §6). Stored in the device entry; per-argument access is in the `Kernel`. |
 | `compiledraw(dev, pipeline, argtypes, formats)` | core's pipeline cache on a render-pipeline miss | Creates the native pipeline for the supplied stages, device-side argument types, fixed state and formats. Cache lookup, invalidation and publication are core's, over device-owned storage. |
 | `compiletrace(dev, pipeline, argtypes)` | core's pipeline cache on a trace-pipeline miss | Creates a native ray-tracing pipeline and its shader binding table layout. The same core cache machinery handles its shader/argument key. |
@@ -628,7 +618,7 @@ native pipeline per device. A device verb contains no second cache.
 
 | verb | contract |
 |---|---|
-| `Builder(dev, kind)` | Command objects of the queue kind (Vulkan: its queue family) from the device's free list; any queue of that kind can run them. A value that never escapes the call that made it: `record!`, an eager call, a submission's change prefix, or the re-recording of a `BuildRecording` or a window-sized segment. |
+| `Builder(dev, kind)` | Command objects of the queue kind (Vulkan: its queue family) from the device's free list; any queue of that kind can run them. A value that never escapes the call that made it: `record!`, a submission's change prefix, or the re-recording of a `BuildRecording` or a window-sized segment. |
 | `emitdispatch!(b, node, cmd::CompiledDispatch, deps)` | The barrier in `deps`, then the launch as core decided: direct, indirect, or fixed-capacity with entry predication. A `when!` flag gates its indirect count/range or its entry predicate; no host flag read. |
 | `emittrace!(b, node, cmd::CompiledTrace, deps)` | As `emitdispatch!`. |
 | `emitcopy!(b, node, cmd::CompiledCopy, deps)` | As `emitdispatch!`. Also a change's copy (`node = nothing`, `deps = Deps((), ())`): an upload region to storage, a cell copy, a move, a restore. |
@@ -645,7 +635,7 @@ For all builder verbs: `deps` is complete and core's (predecessors and the
 derived barrier). CUDA/HIP add a node with those edges; Vulkan and Metal
 record the barrier and the command, the barrier through one helper shared by
 the verbs (the only call site of `vkCmdPipelineBarrier2`). `node` is the
-plan's node (CUDA/HIP keep a handle per node) or `nothing` for eager calls and
+plan's node (CUDA/HIP keep a handle per node) or `nothing` for
 changes. Record compiles nothing, allocates no device memory, uploads
 nothing, submits nothing and reads no mutable resource field.
 
@@ -702,25 +692,25 @@ The linearization and lifetime arguments are in [execution-contracts.md §1](exe
 | pool blocks | `rawalloc` via `acquire!` | the release engine via `rawfree` | pool lock (leaf; no GPU wait inside) |
 | a region, an upload region, a plan, a recording | `acquire!` (an upload region at the store's call) / compile / record | `retire!(pool, x, tokens)`, released when the tokens passed | the inbox (lock-free) then the pool lock |
 | an array's storage, dims, pending changes | constructor, `resize!`, stores | the last hold (below) | the array's sync state |
-| an array's holds | the creator, each graph that names the array, each composite that holds it (a TLAS or BLAS range) | `free!`, `free!(g)`, `free!` of the composite; finalizers of `TLAS`, `BLAS` and render objects push their hold drops through the pool's inbox | atomic compare-and-swap; never 0 → 1 |
+| an array's holds | each node that uses it, also in other graphs through an input; each TLAS or BLAS that contains it; its own graph while no node has used it yet | deleting the node (judged at the next `run!`), `free!(g)`, the graph's finalizer through the pool's inbox | atomic compare-and-swap; never 0 → 1 |
 | the last hold | the holder that drops it | under the array's record lock: pending changes dropped (their upload regions retired), storage swapped for `Released()`, the old storage retired with the last tokens, the array taken off the eviction list, the cell released | the array's sync state |
 | a cell | persistent/imported array metadata, or plan-owned metadata for explicit resizable scratch (fixed scratch may use NoCell) | at the last hold; arena backing remains plan-owned | written by applied changes/heads/prepares and inferred device resize! metadata writers |
 | graph nodes, plan | declaration, compile | `free!(g)` / finalizer | graph semaphore; one declaring task |
-| a `GPURef`'s slot | `GPURef(dev, v)` | its last hold | the slot's sync state; written by scheduled host stores or declared kernel writes with inferred effects |
+| a `GPURef`'s slot | `GPURef(g, v)` | like an array | the slot's sync state; written by scheduled host stores or declared kernel writes with inferred effects |
 | tokens, outstanding submissions | `submit!`, `sparsesubmit!` | `recycle!` once passed; failed-domain objects quarantined until teardown | canonical ChannelState.lock shared by aliases |
 | an arena's mapping and tenants | compile, `bindunmapped!`, `unmapidle!` | `free!(g)` (untenant) | the arena's sync state |
 | an arena part's holder | `holdparts!` at the start of a run | `releaseparts!` after its last stage | the arena's condition |
 | a window's size, swapchain generation and acquired images | `resize!(win)` / `applywindows!`; the run's acquire | holds of the window and of runs that acquired; an image not submitted for presentation goes back to the window on Again/throw; an enqueued present retains an independent completion hold | window lock |
-| a TLAS's or BLAS's slots, members, storage, scratch, capacity, `builtcount` | `push!`, `delete!`, `resize!` of a source, geometry changes | `free!(t)` | the structure's sync state (`change!`) |
+| a TLAS's or BLAS's slots, members, storage, scratch, capacity, `builtcount` | `push!`, `delete!`, `resize!` of a source, geometry changes | like an array: the last node or TLAS that uses it | the structure's sync state (`change!`) |
 | a `BuildRecording`'s command buffer and its re-record mark | the run (marked ones); the change that alters what it recorded (the mark) | retired with its last token when replaced | the structure's sync state, held by the run |
 | compiled compute kernels | the `Kernel` at its `CodeInstance`, with one native entry per device | code metadata follows CodeInstance; idle native entries obey the bounded core cache (execution-contracts.md §13); reset creates a new device generation | the kernel's own lock |
 | graphics/ray pipelines | device-owned caches with the keys in section 4.4, including shader code identity and compiler configuration | code invalidation, bounded idle-cache pressure or device teardown; active/token holds retain native objects (execution-contracts.md §13) | cache bookkeeping under a short cache lock, native compilation outside it; publication serialized per key |
 | texture table entries | an Image storage generation on first compiled use (tableentry!) | that generation's final GPU uses; restored images get fresh indices | the table's lock (a leaf) |
 | sampler entries | core weak value cache; compiled users hold SamplerEntry (samplerentry!) | last active/cache/token hold, independently of Image lifetime (execution-contracts.md §§11/13) | table/cache leaf locks |
 | selection table | the device; entries published by tune! after verification | device lifetime or code/configuration invalidation | its own leaf lock; no compile, allocation or GPU wait inside |
-| an array's readers | the composites built from it: TLAS, BLAS, a screen (a redraw mark) | the reader's `delete!` or `free!` | an immutable snapshot, replaced under the array's lock and counted per reader |
-| an evicted resource's host copy | eviction under pressure | `Restore` (after its upload's token), `free!` or the last hold | the resource's sync state |
-| a composite's members (TLAS, BLAS, tables, render objects) | the composite (creator hold) | its `free!` | holds; changes on the composite's record |
+| an array's readers | the composites built from it: TLAS, BLAS, a screen (a redraw mark) | the reader's `delete!`, or its end | an immutable snapshot, replaced under the array's lock and counted per reader |
+| an evicted resource's host copy | eviction under pressure | `Restore` (after its upload's token) or the last hold | the resource's sync state |
+| a composite's members (TLAS, BLAS, tables, render objects) | the composite | its end, or `delete!` of the range | holds; changes on the composite's record |
 
 Flags written without the graph lock are atomics (`@atomic`); each is set by
 the function that makes the change and cleared by the run or compile that
@@ -780,7 +770,11 @@ Old tests pinning changed signatures/limitations migrate as recorded in the ledg
 | Invariant | Required acceptance |
 |---|---|
 | One native boundary/core policy owner | Vocabulary/arity, driver-call, globals/probe, Aqua/JET and source-deletion checks. |
-| Target, ownership and lifetime are independent | Same device-owned array referenced by sibling Groups/multiple graphs; persistent contents survive replay/recompile/free; explicit scratch escape rejection; operation targets forwarded through broadcast/KA/library recipes. |
+| A graph owns its arrays | One array used by sibling Groups and, as an input, by other graphs; contents survive replay, recompile and free!(g) while another graph uses them; memory comes back at the next run! after the last node is deleted, without a GC; scratch as an input rejects. |
+| Inputs need no new bake | Alternate two arrays per run with constant compile/record counters; overlap, size, type and device errors reject before submission; a producer waits for the reader of its last output. |
+| call! gives the same result in all three ways | One function forced through a definition, the recording and between two submits; no recording device in any returned or stored array; a recording that stops leaves no node. |
+| Fetch blocks | Reads run ahead of the GPU within the memory bound, calls of one block keep the order of the trips, a slow block delays only its users, an error ends the loop after a complete trip and reaches wait(g). |
+| Memory pressure follows the next use | Two graphs and one graph larger than the memory limit give the same results as at full residency; bytes moved match the next-use order. |
 | One resource per allocation | Root/view/import alias hazards, readonly checks, allocation-generation ownership and proven-span qualification. |
 | One size query and inferred mutation effects | Base.length/size and device resize! through captures, loops and library kernels; KL-01–16 migrated/extended, checked producer scatter and live scratch blocks. |
 | Atomic declaration | Invalid target/shape/control/generated prepare leaves nodes/holds unchanged. |
@@ -792,33 +786,32 @@ Old tests pinning changed signatures/limitations migrate as recorded in the ledg
 | Native loss differs from deadline | Long legal cross-queue dependency chain yields WaitTimeout without poisoning; actual disposable-context loss quarantines. |
 | Control composes | Nested Newton/Krylov/line-search and model loops, metadata refresh, conditional clear/draw and proper collective tails. |
 | Candidate growth re-emits the operation | Change candidate command count/workspace while keeping output roots; reference matches fresh declaration. |
-| Steady recorded replay stays cheap | No unreported compile/record/device allocation; all temporary prefix/eager encoding is counted; compile/plan-byte scaling is measured separately. |
+| Steady recorded replay stays cheap | No unreported compile/record/device allocation; all temporary prefix encoding is counted; compile/plan-byte scaling is measured separately. |
 | Image/presentation correctness | Actual sampled/storage texels, subresources/resolve, conditional shadow reset, swapchain resize and independent present retirement. |
 | Native acceleration remains qualified | Modern launch/control/indirect/library/peer/collective features each need facts + compiler + native execution + measured consumer benefit. |
 | Named use cases run real programs | DNN/ray/raster/editor/FEM/particles/LLMs and representative training/communication gates; GPUArrays alone is insufficient. |
 
 ## 7. Corner cases
 
-- Views cannot be freed/resized separately; aliases retain root hazards. Deleting
-  a Group removes/retire its nodes/holds, not the identity/device of operand arrays.
-- A persistent array survives Graph teardown while held and can be passed directly
-  to another graph. Explicit scratch cannot escape; reject before node publication.
-- Only the explicit transport operation admits different device domains. Raw
-  foreign arrays/pointers require import before becoming resources.
-- Sibling Groups/unrelated graphs may reference the same device-owned array.
-  Explicit Group work never silently declares into its parent or executes eagerly.
+- Views cannot be resized separately; aliases retain root hazards. Deleting
+  a Group deletes its nodes; arrays that only they used are freed at the next run!.
+- Replacing the only node of an array between two runs keeps the array.
+- Scratch cannot be an input of another graph; reject before node publication.
+- Only inputs and the explicit transport operation admit arrays of another device. Raw
+  foreign arrays/pointers require input before becoming resources.
+- Explicit Group work never silently declares into its parent.
 - A kernel/functor capture is an argument resource; invalid captured device/owner
   fails before node or hold publication. Bool-array flags require exactly one element.
 - Device resize! cannot allocate, grow physical storage or synchronize a grid.
   Checked invalid dimensions reject; producer writes use bounded descriptors.
-- Internal prepare/copy/build nodes participate in repeated regions. hostcall! is
-  rejected only where it is enclosed by device control, not by ordinary Group use.
-- free!(a) drops the creator hold; existing graph/composite/lease holders remain
-  valid. free!(g) from its hostcall! throws before marking freed.
-- hostcall! graph/arena re-entry and out-of-order hold acquisition reject before
+- Internal prepare/copy/build nodes participate in repeated regions, and so do fetch
+  blocks and calls between two submits. These make core split the loop.
+- run!, wait and free! of a graph from its own fetch block throw, and so does Array(a) of
+  an array the running graph writes. Out-of-order hold acquisition rejects before
   waiting. Arbitrary user task cycles are not proved deadlock-free by this rule.
-- A stage may see changes arriving after a preceding hostcall!. Capacity/specialization
-  changes it cannot follow stay deferred; other submitters wait outside all locks.
+- A later part of a split run may see host stores that arrived after its first part.
+  Capacity/specialization changes it cannot follow stay deferred; other submitters wait
+  outside all locks.
 - Minimized windows skip the run and wake screenshot waiters with the documented
   error. Native present OOM retry preserves a completed frame and does not replay it.
 - Imported storage cannot grow past its bound or be relocated/evicted/pool-freed.
@@ -859,7 +852,8 @@ helper.
 | `cuMemUnmap`/`hipMemUnmap` | native destruction of idle committed VMM storage; never queue unbindpages! (execution-contracts.md §3) |
 
 Native conditional-region mechanisms are selected only through enabled facts.
-Portable launch/draw control uses indirect counts or entry predication; conditional
+Portable launch/draw control uses conditional scopes, indirect counts or entry
+predication, chosen by core (execution-contracts.md §3, "Baking loops"); conditional
 clear semantics are a core operation recipe (§16), never a backend policy fork.
 `vkDeviceWaitIdle` belongs only to waitnativeidle!(ch) during teardown/debugging
 (execution-contracts.md §6); ordinary waitidle(dev) waits a token snapshot.
@@ -907,9 +901,9 @@ obligation is identified explicitly below, rather than hidden as an open name.
   enqueue failure, recycling, wrappers and presentation retirement. These need
   native implementations and disposable-context failure tests. Legacy Vulkan
   shutdown has the documented specification limit; idle is not a present fence.
-- **Cross-device optimization**: devicecopy! has an explicit synchronous
-  read/store baseline and qualified peer candidates (execution-contracts.md §12); graphs and implicit
-  mixed-device arithmetic remain within one device domain.
+- **Cross-device optimization**: an input from another device uses a host-staged copy as
+  baseline, with qualified peer candidates (execution-contracts.md §12); a graph and its
+  arithmetic stay on one device.
 - **Selection qualification** (phase 6): implement SelectionKey/Candidate and
   the independent-reference tuning harness in execution-contracts.md §9.
 - **Native ABI implementation**: implement the exact factories, object-byte and
@@ -922,7 +916,7 @@ obligation is identified explicitly below, rather than hidden as an open name.
 - **Compiler/debug qualification**: source-cell origin checks and the live-state
   record guard have concrete THR-04/KL-10 gates (execution-contracts.md §14).
 - **Recording counters**: Diagnostics.records is the canonical native-record
-  count; temporary encoding has separate prefixrecords/eagerrecords counters and
+  count; temporary encoding has a separate prefixrecords counter and
   there is no duplicate Plan rerecord counter (execution-contracts.md §10).
 
 ## Appendix A. Today's backend vocabulary and what replaces it
@@ -948,11 +942,11 @@ of today's names.
 | `argsize` | goes: as argbytes |
 | `argtype` | goes: `devicearg(dev, a)` is the one conversion |
 | `argument_usage` | stays: the access per argument at declaration, stored in the `Kernel` |
-| `awaitwrites` | goes: eager calls wait per sync state, no KA synchronize |
+| `awaitwrites` | goes: host reads wait per sync state, no KA synchronize |
 | `backend` | goes |
 | `basealignment` | core: part of the selection key |
 | `batchqueue` | goes |
-| `begin_pass!` | goes: an eager `draw!(dev, …)` is its own pass |
+| `begin_pass!` | goes: compile forms the passes |
 | `begin_render_pass!` | goes |
 | `beginframe!` | goes: acquire and present are part of run! |
 | `beginrender!` | verb: `beginrender!(b, node, cmd, deps)` |
@@ -981,17 +975,17 @@ of today's names.
 | `destroyrecording!` | goes: recordings retired by token through the release engine |
 | `Device` | user: abstract type, `Device()` |
 | `deviceaddress` | core: an array's address is in its cell; AS: `acceladdress` |
-| `devicearray` | goes: `MantleArray(dev, data)` |
+| `devicearray` | goes: `MantleArray(g, data)` |
 | `devicebuffertype` | goes: `devicearg(dev, a)` |
-| `devicecopy!` | copies: `copyto!` as an operation / `emitcopy!`; explicit synchronous devicecopy! baseline (execution-contracts.md §12) |
+| `devicecopy!` | goes: `input(g, a)` of another device's array, or `call!(g, copyto!, dst, src)` / `emitcopy!` (execution-contracts.md §12) |
 | `devicename` | core: shown by the device object |
 | `deviceof` | core: `device(x)` |
 | `devices` | user: `devices()` |
 | `devicesized` | goes: deferred geometry resolved from the standard size model |
 | `deviceslice` | goes: `devicearg` resolves views in one place |
 | `deviceview` | goes: as deviceslice |
-| `download` | goes: eager Array/copyto! or explicit call!(target,Array,a) nodes |
-| `draw!` | user: `draw!(g or group or dev, target, pipeline, args, n)` |
+| `download` | goes: `Array(a)`/`copyto!` from the host or `call!(target,Array,a)` nodes |
+| `draw!` | user: `draw!(g or group, target, pipeline, args, n)` |
 | `draw_in_pass!` | goes |
 | `draw_indexed_in_pass!` | goes: the draw_in_pass! family |
 | `draw_indirect_in_pass!` | goes: the draw_in_pass! family |
@@ -1032,7 +1026,7 @@ of today's names.
 | `kibackend` | goes |
 | `layout` | internal to the device type's barrier helper (image layout of a use) |
 | `librarygemm` | goes: selection table |
-| `makeimage` | becomes `placeimage` behind `Image(dev, T, dims...)` |
+| `makeimage` | becomes `placeimage` behind `Image(g, T, dims...)` |
 | `makeprofiler` | Graph(profile=true), timings(g), shared diagnostics (execution-contracts.md §10) |
 | `makerecording` | goes: `Builder(dev, kind)` |
 | `materialize!` | goes: explicit scratch placed by place! |
@@ -1056,7 +1050,7 @@ of today's names.
 | `Profiler` | Graph(profile=true), timings(g), shared diagnostics (execution-contracts.md §10) |
 | `rawalloc` | verb |
 | `rawfree` | verb (its separate AS path goes) |
-| `readback_framebuffer` | goes: eager Array(img) or explicit call!(target,Array,img) |
+| `readback_framebuffer` | goes: `Array(img)` or `call!(target,Array,img)` |
 | `readback_window` | goes: call!(presenting_graph,Array,win), then run! and fetch; no implicit future-frame wait |
 | `record_draw!` | goes as a public path |
 | `recorder` | goes: Builder |
@@ -1095,7 +1089,7 @@ of today's names.
 | `supports_procedural_traversal` | capabilities: a field of `caps(dev)` |
 | `supports_rt_pipeline` | capabilities: a field of `caps(dev)` |
 | `supports_tessellation` | capabilities: a field of `caps(dev)` |
-| `supportspredicate` | goes: core selects indirect counts/ranges or capacity entry predication from enabled capabilities; no separate backend policy (section 2.4) |
+| `supportspredicate` | becomes a fact in `caps(dev).execution` (conditional scopes and the command kinds they cover); the loop rewrite reads it (execution-contracts.md §3) |
 | `Surface` | goes: a window is a target itself |
 | `syncbackend` | goes |
 | `target_extent` | goes |
@@ -1118,7 +1112,7 @@ of today's names.
 | `waitfor!` | `waitfor!(::Stamp)` goes |
 | `waitidle` | core token snapshot wait; native teardown idle is specified in execution-contracts.md §6 |
 | `Window` | user: `Window(dev, w, h)` |
-| `withpredicate` | folds into builder verbs: core supplies the indirect count/range or capacity entry predicate for `when!` |
+| `withpredicate` | becomes the backend launch `conditional_launch!(f, b, flag)`; core records one per trip or `when!` region, or rewrites to indirect or gated launches instead |
 | `workgroupsize` | goes: KernelInfo's group size |
 
 ## Graph readback futures
@@ -1134,30 +1128,33 @@ next_result = Readback(result)    # next request for this exact recorded output
 run!(g)
 free!(g)
 next_value = fetch(next_result)   # submitted snapshot retains storage
-latest = Array(a)                 # ordinary blocking eager conversion
 ```
 
-An array has one device and may be used by many graphs. Array(a) converts accepted
-work/pending ordered resource changes eagerly; it does not execute or choose a
-graph. call!(target,Array,a), target Graph/Group, always declares a new snapshot
+Array(a) at any time while g lives reads the state after all submitted runs and pending
+host stores; it does not run a graph. call!(target,Array,a), target Graph/Group, always declares a new snapshot
 position, before or after compilation. Readback(previous_recorded_future) only
 requests another execution of that existing output; it does not declare another
-copy node. Multiple positions for one source stay unambiguous. No public eager
-Readback(a) mode or second graph snapshot entry is needed.
+copy node. Multiple positions for one source stay unambiguous.
 
-Snapshot declarations in device-controlled regions reject; put them after the
-region. An ordinary Group may contain one. Supported CPU-result operations state
-their future result contract explicitly; a ! suffix never supplies that contract.
-The canonical Array recipe is the minimum CPU-result case here, not a promise to
-record arbitrary CPU code. An actual replay-time CPU callback uses hostcall!.
+In repeat! and when! Groups a run may reach the position many times or never, so there the
+future is used by a fetch block, which is called once per trip:
+
+```julia
+fetch(call!(step, Array, positions), iteration(step)) do data, i
+    app_write(file, i, data)
+end
+```
+
+Futures used by a block are requested by every run and need no Readback. fetch(future)
+without a block throws for a future declared inside such a Group.
 
 For requested executions the baseline records capacity-bounded payload and size
 metadata in one ordered snapshot. Unrequested outputs omit/gate payload transfer
 through the shared region/segment path. fetch returns the captured logical extent;
 no host scalar download chooses the transfer size first. Capacity growth refreshes
 output placement via plan replacement, preserving Graph/output identity and old
-submitted snapshots. Eager and recorded forms share the same copy/hold/visibility
-protocol; neither array adaptation nor another readback runtime is involved.
+submitted snapshots. Array(a) and call!(g,Array,a) share the same copy/hold/visibility
+protocol.
 
 A recorded future isready is false before its execution and becomes true on
 completion or failure.

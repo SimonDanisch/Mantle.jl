@@ -3,22 +3,23 @@
 # Not executable. Public signatures: api.md; full protocols: execution-contracts.md.
 # internals.jl owns graph/region compilation, command DAGs, locks and submission.
 
-# A. Public use: explicit operation targets are independent of storage lifetime.
+# A. Public use: a graph owns its arrays.
 dev = Device()
 g = Graph(dev)
 positions = MantleArray(g, zeros(Float32, 3, 1024)) # initialized persistent state
-velocity = MantleArray(dev, zeros(Float32, 3, 1024))
+velocity = MantleArray(g, zeros(Float32, 3, 1024))
 workspace = MantleArray(g, Float32, 1024; scratch=true)
 # Persistent construction initializes once; explicit fill!/copy nodes run per replay.
 # Scratch data construction instead initializes each execution of its owning region.
-dispatch!(g, app_advance!, (positions, velocity), launchrange(positions))
+dispatch!(g, app_advance!, (positions, velocity), size(positions))
 
-# Persistent leaves can be named by another graph with no payload/size copy.
+# Another graph takes an array as an input, with no payload/size copy.
 consumer = Graph(dev)
 checksum = MantleArray(consumer, zeros(Float32, 1))
-dispatch!(consumer, app_checksum_kernel!, (checksum, positions), 1)
-# Consumer's node retains the SAME positions root after free!(g).
-# Using workspace in consumer rejects its scratch lifetime escape before mutation.
+points = input(consumer, positions)
+dispatch!(consumer, app_checksum_kernel!, (checksum, points), 1)
+# Consumer's node keeps the SAME positions memory after free!(g).
+# input(consumer, workspace) rejects: scratch does not outlive a run of g.
 
 # GPU size has one query API, and one standard mutation API.
 function publish_count!(active, count)
@@ -31,7 +32,7 @@ active = MantleArray(g, Int32, 0; capacity=1024)
 # app_compact! is an illustrative application graph builder; its implementation
 # uses flags/scan/checked scatter then publishes resize!(active, selected_count).
 # length(active) inside a following kernel is the prepared live count.
-# launchrange(active) is launch geometry, not a second metadata-query API.
+# On the CPU it is a GPUInt: as a launch size it follows the array, with no readback.
 
 # B. Logical array state plus canonical allocation ownership.
 # Ordinary Mantle views share this logical state; independent imported headers

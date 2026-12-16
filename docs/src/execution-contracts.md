@@ -35,7 +35,7 @@ token and reader-update requests before releasing its resource and plan locks.
 | A next run follows all of the previous run | Every root segment in stage 1 waits on the previous lastrun snapshot, including roots on other queues. Recompile transfers that snapshot before unregistering the old plan. Update lastrun after each accepted segment, including partial runs. | recompile/run areas; partial-prefix model. |
 | Changes are applied exactly once | Prepare from a versioned immutable snapshot; allocate before resource locks; validate versions and capacity after locking. Missing storage returns Again before claim. Remove only the submitted prefix of pending requests after acceptance. Later requests remain pending. | applying/stores areas; host snapshot model. |
 | Consumers cannot miss reader updates | A segment writing geometry publishes pending BLAS/TLAS updates before releasing expanded locks, even if a later segment throws. Conservative updates after a partial run are allowed. | partial-prefix model; phase-3 fault and geometry race tests. |
-| Replacement cannot release live storage | A hold is acquired before publication; zero holds cannot become nonzero. Last-hold release makes the resource Released under its expanded locks and captures eager tokens, all naming plans' tokens and retired-plan tokens. Replacement commits retire old storage against the accepted copy/build token, which already waits for earlier uses. | holds/eviction/mutation areas; lifetime model. |
+| Replacement cannot release live storage | A hold is acquired before publication; zero holds cannot become nonzero. Last-hold release makes the resource Released under its expanded locks and captures the tokens of accesses outside runs, all naming plans' tokens and retired-plan tokens. Replacement commits retire old storage against the accepted copy/build token, which already waits for earlier uses. | holds/eviction/mutation areas; lifetime model. |
 | Plan unregister does not erase uses | Before removing a weak namer, copy its latest tokens to each resource's retired-token set under naming-plan/resource locks. Prune passed tokens, retaining latest per ChannelState. | holds/recompile areas. |
 | A host read sees one version | Direct unified reads wait outside locks, then validate an idle storage/shape/view/version snapshot and protect memcpy from submissions. Staged reads validate staging capacity against the applied state under locks, retain the copy's shape, and retire staging with its token. | READ-07; host capacity model. |
 | Host failure preserves a submitted prefix | Cleanup distinguishes prepared-but-unused objects from accepted objects. Accepted objects and uploads retire against their actual tokens; no rollback or immediate free. The next run follows the retained prefix. | RUN-07/AP-05 recoverable preparation faults, RUN-18 partial acceptance; partial-prefix model. |
@@ -49,10 +49,12 @@ cycles for these locks, assuming callbacks obey the contract; it is not a
 fairness or starvation proof. A changing workload can force retries.
 
 Keep weak graph/plan references in resource namers and reader backreferences.
-Plans strongly own their resources through holds; resources must not root their
-plans. Removing weak references would make unreachable graph/resource cycles
-retain GPU allocations until a different collector owns them. Finalizers enqueue
-idempotent hold drops only; the release engine performs locked bookkeeping.
+Nodes and plans hold the state of an array (ArrayState), never the MantleArray a user
+holds. A user's MantleArray keeps its graph alive, but a node in another graph does not.
+Removing weak references would make unreachable graph/resource cycles
+retain GPU allocations until a different collector owns them. Only graphs have a
+finalizer. It enqueues the idempotent drop of all holds of the graph's nodes; the
+release engine performs the locked bookkeeping (§16.1).
 
 The existing ordered locks remain the target. A per-device bookkeeping lock is
 a useful reference implementation for stress tests, but is not a second
@@ -72,7 +74,7 @@ steady-state allocation gates include this step.
 
 Under ChannelState.lock: check device health, claim the next value, record
 provisional accesses, and call `submitnative!(ch, value, packet)`. Return means
-accepted, not completed. Publish eager notifications, plan last-token updates,
+accepted, not completed. Publish notifications of accesses outside runs, plan last-token updates,
 change commits and transitive reader updates before releasing enclosing record
 locks. Publication storage must have been reserved before claim; no Julia
 allocation, arbitrary callback or additional fallible driver operation is
@@ -181,6 +183,7 @@ core. Optional native acceleration cannot require users to pick a backend.
 | `recordlibrary(dev, recipe, bindings, workspace, stream)` | Qualified closed native library recording; core supplied explicit effects/control bounds, private stream lease and pool workspace. Capture is local to this recipe, never consumer code or the surrounding Mantle plan. |
 | `recordregion(dev, spec, emit)` | Native region builder setup/finish around core's emission callback. Core walks the child command DAG; the backend never walks Mantle nodes or chooses expansion. Returns a held native region recording. |
 | `compileexecutionset(dev, spec)` | Native program/execution-set object from core's frozen compatible programs/layout/resource set; core owns selection, cache publication and retirement. |
+| `conditional_launch!(f, b, flag)`, `launch_loop!(f, b, flag)` | Record what core's `f` emits into one native conditional scope, or a native loop, on a GPU flag. Closed in the same recording. Only with the matching fact (§3). |
 | `emitregion!(b, node, cmd, deps)`, `emitgenerated!(b, node, cmd, deps)` | Execute an already-recorded native region or bounded generated-command stream from frozen handles/buffers/sets and complete edges. No host walk of a Mantle command tree. |
 | `transfercaps(dev, peer, spec)`, `emittransfer!(b, node, cmd, deps)` | Native bridge facts/encoding for an explicitly selected transfer; core owns source snapshot, destination publication, holds and any host-cut bridge. |
 | `communicatorfacts(dev, native)`, `recordcommunication(dev, recipe, bindings)` | Native participant/library facts and one eligible closed communication recording; core validates participation, effects, ownership and failure protocol. |
@@ -236,6 +239,89 @@ Expanded size is maximum iterations times body size; native-loop alternatives
 must be selected before this information is erased. Compile/plan/termination cost
 is a required measurement, not a universal constant-size promise.
 
+### Baking loops: core rewrites the graph, backends only launch
+
+User ruling (2026-12-16): Mantle owns how a graph runs. A backend only implements
+the launches its driver offers. Baking rewrites the graph for the device and decides
+everything; recording walks the result and makes no choice.
+
+Launches a backend implements (names provisional; they replace the launch modes
+inside `emitdispatch!`):
+
+| Launch | Meaning |
+|---|---|
+| `launch!(cmd, kernel, args, groups)` | Fixed size. |
+| `launch_indirect!(cmd, kernel, args, counts)` | Size read from a GPU buffer, zero allowed. |
+| `conditional_launch!(f, cmd, flag)` | Everything `f` records is skipped when the GPU flag is zero. Takes a block: one scope per launch cost 126 ms where one per trip cost 44 ms. |
+| `launch_loop!(f, cmd, flag)` | The driver repeats what `f` records while the flag is nonzero (CUDA `WHILE`). |
+| `launch_in_kernel!` | A kernel starts another kernel. Only where the driver allows the required chains. |
+
+```julia
+function bake(graph, dev)
+    nodes = lower(graph)
+    nodes = rewrite_loops(nodes, caps(dev))   # the ONLY place that decides how loops run
+    place!(nodes)                             # scratch memory
+    barriers!(nodes)
+    return [record(part, dev) for part in submissions(nodes)]
+end
+
+record(part, dev) = record_into_cmd(dev) do cmd
+    foreach(node -> record_launch!(cmd, node), part)
+end
+
+record_launch!(cmd, n::Launch) = launch!(cmd, n.kernel, n.args, n.groups)
+record_launch!(cmd, n::IndirectLaunch) = launch_indirect!(cmd, n.kernel, n.args, n.counts)
+record_launch!(cmd, n::Conditional) =
+    conditional_launch!(() -> foreach(m -> record_launch!(cmd, m), n.nodes), cmd, n.flag)
+record_launch!(cmd, n::NativeLoop) =
+    launch_loop!(() -> foreach(m -> record_launch!(cmd, m), n.nodes), cmd, n.flag)
+```
+
+`rewrite_loops` is the stage `choose_region_encodings!`. It replaces a loop node by one
+of these, all made of ordinary nodes:
+
+| Rewrite | Result in the graph |
+|---|---|
+| native loop | One `NativeLoop` node holding the body once. |
+| skipped trips | The body up to max times, one `Conditional` per trip. |
+| empty trips | The same, with `IndirectLaunch` nodes whose counts the trip's first node sets to zero. |
+| gated trips | The same, with plain launches whose kernels return when the trip is off. Needs no driver support. |
+| split and batch | A few trips as their own part, submitted again until a finished part reports that the loop stopped. Combines with the others. |
+
+1. The choice must be made before memory, barriers and submissions, because it changes
+   all three. `record_launch!` therefore only dispatches on the node type.
+2. A backend implements and reports every launch it has, also when another is faster.
+   It never sees `repeat!`, a trip count or a rewrite.
+3. `rewrite_loops` drops rewrites the facts do not allow and takes the cheapest by the
+   device's measured costs (§6: `skipcost`, `launchcost`, `roundtrip`). Commands a
+   conditional scope does not cover (trace, copy, build on some drivers) become
+   indirect or gated inside the same trip.
+4. Equal facts and costs give equal graphs on every backend. The rewrite never reads
+   `api`, a vendor or a device name. A broken driver path is removed from the facts.
+   One GPU opened through two drivers is two Devices, which differ only in their facts.
+5. The same tests run with each allowed rewrite forced in turn and must give identical
+   results. Diagnostics report the rewrite and the trips per submission.
+
+Measured on 2026-12-16 with today's Vulkan path: 25 of at most 80 trips, 80 launches of
+2M items per trip, plus a recorded fallback loop (30 x 8 trips) that is not needed.
+
+| Rewrite | RTX 4000 Ada | RX 7900 XTX |
+|---|---|---|
+| one conditional scope per launch (Mantle until 2026-12-16) | 126 ms | 36 ms |
+| skipped trips, one scope per trip (Mantle now) | 44 ms | 31 ms |
+| empty trips | 43 ms | 37 ms |
+| skipped trips, split every 8 | 33 ms | 20 ms |
+| exactly 25 trips | 33 ms | 19 ms |
+
+Barriers of skipped trips still execute, about 0.4 us per skipped launch on both, so
+splitting is a candidate on every device and not only where the others are missing.
+
+Decided (2026-12-16): run! returns at once for a split loop too. A core task waits for
+the stop flag of a finished part and submits the next one. It keeps a second part in
+flight where an idle GPU would cost more than a few skipped trips. Later runs that use the
+same arrays are held back until the last part is in; the run's token completes with it,
+so fetch and waits behave as for any graph. An error in the task reaches the next wait.
+
 Multi-command heads, changes, build preparations and library recipes are lowered
 to core command IDs and explicit internal predecessor edges BEFORE recording.
 An empty node-predecessor list plus a memory barrier does not create native DAG
@@ -257,6 +343,45 @@ failure domain terminal and quarantines objects. Diagnostics retain recent
 submissions, estimated costs and their provenance. No arbitrary-kernel watchdog
 guarantee follows. See the native distinction between
 [VK_TIMEOUT and device loss](https://docs.vulkan.org/refpages/latest/refpages/source/vkWaitSemaphores.html).
+
+### Baking without the device, and export to a browser
+
+Decided by the user (2026-12-16): WebGPU is a full device like the others. Mantle bakes a graph
+without the target GPU being present and exports it with named inputs and outputs, so JavaScript
+runs a whole graph by name. The names below are provisional, nothing here has been built.
+
+```julia
+dev = Device(facts)                        # a stored facts record, no GPU behind it
+g = Graph(dev)                             # recorded with the same code as everywhere else
+export!("flux/", (; denoise = g, decode = h);
+        inputs = (; tokens, step), outputs = (; image))
+```
+
+```js
+const flux = await loadGraphs("flux/", gpu)
+flux.denoise.run({tokens, step: 3})        // returns at once, like run!
+const image = await flux.decode.fetch("image")
+```
+
+1. Such a device can record, bake and export. `run!`, `fetch` and reading an array throw.
+   Constructing an array from host data keeps the data for the export.
+2. Arrays shared by several exported graphs are one buffer in the browser. They keep their
+   contents between runs, as in Julia. Only arrays listed as inputs or outputs get a name.
+3. Baking chooses variants and rewrites loops from the facts record (§3, §9), with no special
+   case for the browser. The export stores the facts each bake needs. It may hold bakes for
+   several records; the page takes the first one its GPU satisfies, else reports what is missing.
+4. Without Julia in the page, everything that would need the host during replay fails at export
+   and names the node: `fetch` blocks, calls that run between two submits, growth past the
+   capacity, baking a new size. `repeat!` and `when!` work, because baking already reduced them
+   to launches the device has. A loop split into several submissions (§3) is resubmitted by the
+   JavaScript side.
+5. Weights are separate files. The page can load them piece by piece and show progress.
+6. Julia driving a WebGPU device live and the exported graph use the same baked form, so one
+   test can compare them.
+
+The names are the same inputs that `run!(g, input => x)` fills in Julia (§16.1).
+
+Open: the page could supply a `fetch` block by name as a JavaScript function.
 
 ## 4. Presentation retirement
 
@@ -368,9 +493,10 @@ KernelInterface's capability tables.
 | `sparsepage`, `sparseaddressspace`, `maxalloc` | Positive Int granularities/limits; non-sparse devices still report ordinary allocation granularity. Checked multiplication/rounding; reject overflow before allocation. |
 | `inlinestore`, `inlinealign` | Nonnegative Int byte limit, positive Int alignment. Zero limit selects upload-copy. |
 | `throughput`, `bandwidth`, `crossqueuecost` | Immutable type→operations/second record, positive bytes/second, nonnegative seconds. Add `costsource` = :measured/:driver/:estimate; zero throughput means ineligible, never division by zero. |
+| `skipcost`, `launchcost`, `roundtrip` | Nonnegative seconds for a skipped command with its barrier, an executed empty launch, and submit until the host sees the result. Measured per device, with `costsource`. Core's loop choice uses them (§3). |
 | `transfer`, `displayattached` | Bool: useful transfer queue, watchdog/display risk. display means usable WSI and is independent of displayattached; headless use does not turn off a physical watchdog. queuekinds/openchannels carry family/index and command kinds. |
 | `jobtimeout` | Seconds or Inf when unknown; this is watchdog risk, not a host-wait deadline or proof of unlimited execution. Core budgets conservatively; calibrated estimates do not prove an execution lower bound (§3). |
-| `execution` | Immutable enabled facts for indirect dispatch/trace/count, nested native control, generated-command stages/tokens/execution sets, device graph launch, cooperative/cluster limits and dynamic shared-memory constraints. Core selects constructions; no backend policy table duplicates KI facts. |
+| `execution` | Immutable enabled facts for indirect dispatch/trace/count, conditional scopes with the command kinds they cover, nested native control, generated-command stages/tokens/execution sets, device graph launch, cooperative/cluster limits and dynamic shared-memory constraints. Core selects constructions; no backend policy table duplicates KI facts. |
 | `libraries`, `bridges` | Eligible closed-recording/library workspace/control facts and peer/external/host-bridge transport facts, including visible host-cut requirements. Unsupported paths do not acquire dummy verbs. |
 | `devicekey`, `compilerkey`, `enabledfeatures` | Immutable native identity/architecture, compiler+ABI version key, sorted enabled feature tuple. Compilation requires equality of relevant keys; device type identity alone is insufficient. |
 
@@ -745,13 +871,11 @@ backend. Destination reads are part of the attachment's access contract.
 
 `Image(...; samples=1)` requests an exact supported sample count through
 imagerequirements; unsupported format/count fails before allocation/declaration.
-All attachments in one pass must match extent and sample count. Plain copyto!(dst,src)
-is eager; call!(target,copyto!,dst,src) declares the recorded form. Both use the
-same shared copy/resolve definition and return the identical destination. A
+All attachments in one pass must match extent and sample count.
+call!(target,copyto!,dst,src) copies between images and returns dst. A
 multisampled colour source with matching single-sample destination selects a
 resolve construction (internally CompiledCopy(ResolveImage(...))), never a byte
-memcpy or implicit host transfer. An image's construction target does not choose
-the execution mode or recording destination.
+memcpy or implicit host transfer.
 The resolve consumes the source's GPU uses and produces a normal image use;
 compile/liveness derive barriers and aliasing. Sampling or Array on a
 multisampled image requires an explicit resolve first. Sample count enters the
@@ -774,65 +898,180 @@ they do not create a separate pass or backend policy model.
 ## 9. Selection, tuning and default launch geometry
 
 The shared Mantle operation layer owns the ONLY candidate eligibility/selection
-policy for both ordinary eager methods and recorded call! operations. A backend
+policy for call! operations. Direct calls on KernelAbstractions arrays may use the
+same policy. A backend
 reports enabled native facts and encodes the selected commands/intrinsics; it does
 not choose algorithms/workspace/fallbacks or keep an independent operator policy.
 Intersect hardware facts with actual compiler support, semantic precision/ordering,
 argument shape/layout/alias constraints, workspace and graph/control eligibility.
 Reuse KI tables. Capability presence alone is not a measured performance win.
-Eager calls materialize immediately; graph compile materializes the retained recipe
+Graph compile materializes the retained recipe
 using final region requirements. Replay does not probe, tune or reselect. Only
 invalidation/explicit tuning affects a later compile. Per-function Julia frontends
 are shared across hardware, not a matrix of duplicated per-backend overloads.
-Reuse existing common GPUArrays/KA/Julia algorithms where possible; refactor their
-emission boundary rather than copying eager and recorded numerical bodies.
+Reuse existing common GPUArrays/KA/Julia algorithms where possible. call! records them
+as they are (§16.1); only operations that need variants are written as an Operation.
 
-The hookup is ordinary Julia dispatch, expanded in api-guide.md/internals.jl:
-recipe(::typeof(mul!),argument_tuple) returns a typed MatMulRecipe;
-candidates(::MatMulRecipe) lists shared emission functions and requirement metadata.
-materialize(context,RegionNode) uses this list with enabled facts/final region
-requirements, then calls the selected emit function to create private DAG commands.
-Eager operation! calls it immediately; graph materialize_regions! calls the same
-function at compile. No user Graph mutation or eager mul! call occurs during recipe
-emission. Replay does not call the frontend or select again. Native providers
-supply facts/encoders, not a candidates(dev,f) algorithm-selection table.
+### Kernel variants: packages offer, baking picks
 
-Core stores `Candidate{F,R}` values with the implementation callable, requirement
-predicate, implementation version, cost model, workspace description and optional
-partitioner/region compiler. All candidates describe the same operator semantics,
-including aliasing, numeric accumulation type, epilogues and output ownership.
-An `implements` attribute alone cannot excuse different alpha tests, overflow,
-rounding or memory ordering. Filter by requires and validfor(args) before reading
-a measured score. Optional library candidates additionally require recordability,
-caller-owned workspaces and the enclosing region's actual control/recording
-requirements. A native library subgraph is eligible when its complete node kinds,
-parameter bounds and effects satisfy them. Unsupported candidates decline before
-compilation; vendor origin alone does not exclude a valid recording.
+User ruling (2026-12-16): Mantle has one API for capability-based kernel generation
+and tuning, and every package uses it. A package describes an operation and the ways
+to compute it. Mantle picks one while baking. Names are provisional.
 
-SelectionKey is an immutable value of (operator identity/code, argument element
-types, logical shapes or explicit bounded shape classes, strides/layout,
-base-alignment classes, alias relationships, target execution kind,
-compiler/feature/ABI key, candidate-set version). Addresses and objectid of arrays
-are not keys. Plan capacity/shape dependencies guarantee continued eligibility;
-a move preserving those classes needs no reselection. Growth outside the bound or a changed code/config/candidate version invalidates
-the retained RegionNode recipe and marks its plan for recompile. Materialization
-reselects and rebuilds the complete command sequence/workspace atomically while
-preserving public output roots; recompiling an old kernel list is insufficient. GPU-written live lengths are represented by their capacity
-class; selection never reads them back to the host. Measured exact-shape scores
-cannot win a different class merely because element types match.
+| A package defines | Meaning |
+|---|---|
+| `struct Scatter <: Operation` | What to compute: operands and parameters, no kernel. |
+| `operation(f, args...; kw...)` | The operation that calling `f` means. |
+| `variants(op, facts)` | The legal ways to compute it on a device with these facts, best guess first. Plain structs, generated lazily. |
+| `launches(variant, op, scratch)` | The kernel launches of one variant. `scratch(T, dims...)` gives temporary memory. |
+| `fits(variant, op, facts)` | Whether a stored or requested variant may run. Default: it is among `variants`. |
+| `output`, `withoutput`, `matches` | For tuning: the written array, the operation with another one, and whether a result is right. |
 
-`tune!(dev,f,args...; check=referencecheck(f))` makes private copies preserving
-alias/view relationships, copies recurrent state per trial, acquires all scratch
-through the core pool, verifies against an independent reference candidate/check,
-then measures completed work after warmup. No default reference/check means
-tuning rejects the request before timing; arbitrary user functions cannot be
-certified by a generic tolerance. Numeric tolerances and accumulation policy are
-operation-specific. Failed/incorrect candidates never enter the table. Publish
-only if code/config versions still match under the table lock; compilation,
-measurement and waits are outside that lock. A graph currently using an older
-candidate remains valid; tuning affects future compile/eager selection, never
-mutates an in-flight plan. Tuning stores no user buffers and initially persists
-nothing. Core provides this harness once, not a different tuner per backend.
+```julia
+struct Scatter{G,C,M} <: Operation
+    grid::G; cell::C; mass::M
+end
+operation(::typeof(scatter!), grid, cell, mass) = Scatter(grid, cell, mass)
+
+variants(op::Scatter, facts) =
+    supportsatomic(facts, +, Float32) ? (FloatAtomics(), FixedPoint(20)) : (FixedPoint(20),)
+
+launches(::FloatAtomics, op::Scatter, scratch) =
+    (Launch(clear!, (op.grid,), length(op.grid)),
+     Launch(scatter_float!, (op.grid, op.cell, op.mass), length(op.mass)))
+```
+
+`supportsatomic` asks the `atomicfeatures` table of §6 for one operation and type; there is no
+single flag for float atomics.
+
+Baking has the matching rewrite, before `rewrite_loops` (§3):
+
+```julia
+nodes = rewrite_operations(nodes, dev)    # stage "materialize regions"
+
+function rewrite_operations(nodes, dev)
+    flatmap(nodes) do node
+        node isa Operation || return (node,)
+        launches(choose(dev, node), node, scratch(dev))
+    end
+end
+```
+
+1. `choose` takes, in this order: the caller's `variant = ...`, a choice measured by
+   `tune!` on this device, the package's shipped table, the first of `variants`. A
+   stored variant that does not fit is skipped; a requested one that does not fit throws.
+2. Facts say what is possible, only a measurement says what is fast. Scattering 2M
+   particles with float atomics against Int32 fixed point: 0.49 and 0.36 ms on the
+   RX 7900 XTX, 1.57 and 1.59 ms on the RTX 4000 Ada. Both report float atomics.
+3. `variants` gets facts and not a device, so a choice can be made for a GPU that is
+   not present: a browser, or kernels compiled ahead of time.
+4. A choice is stored under plain data: facts, operation name, sizes, element types,
+   strides, and `functionname(f)` for functions such as gelu. A function without a name
+   runs but cannot be tuned. A vendor library variant recognises functions by the same
+   name. A package may override `tuningkey(op)` to group sizes.
+5. Shipped tables are constants of the package (`shipped(::Type{Op})`), written by
+   `savetuning(path)`. The device owns what this session measured. There is no global
+   table. The driver version is stored with an entry but is not part of its key; a
+   shipped entry would otherwise never match. Compiled-kernel caches keep it.
+6. The operation defines where results are rounded. Variants round there. `matches`
+   sets the tolerance, and `tune!` drops variants that miss it.
+7. A direct call on KernelAbstractions arrays may use the same `choose` and `launches` and
+   start the kernels through KernelAbstractions. It remembers the choice per device. Replay
+   never chooses.
+8. Inside loops and conditions, a variant that needs the host (some vendor libraries) is
+   taken only if nothing else fits, because it splits the loop on every trip.
+9. Growth past a bound, or changed code, makes the next bake choose again. The whole
+   launch list and its scratch are replaced together; output arrays stay the same.
+
+`tune!(dev, f, args...)` runs every variant on private copies, compares with a
+reference, then measures completed work. It needs MantleBLAS's protocol against clock
+drift (lead-in runs, bracketed reference samples), moved here once for all packages.
+It publishes only if the code is unchanged, and never touches a baked graph.
+
+These replace the earlier sketch: `Operation` for `recipe`/`MatMulRecipe`, `variants`
+for `candidates`/`Candidate`, `launches` for the emit functions, the stored key for
+`SelectionKey`. Other sections still use the old words for the same parts.
+
+`call!` puts the operation into a Graph or Group. `gemm!(C, A, B)` without a graph is for
+KernelAbstractions arrays; a package defines it in one line from its `operation`.
+
+`mul!` comes from GPUArrays (user decision 2026-12-16). Mantle has no kernel of its own for
+it: call! records GPUArrays' method, and improvements to its kernels go into GPUArrays.
+MantleBLAS defines an `operation` with faster `variants` when it is loaded, for the operands
+it supports. 2048 x 2048 Float32, recorded on today's Mantle: GPUArrays 1.31 ms (XTX) and
+3.25 ms (Ada), MantleBLAS 0.82 and 1.28 ms. Products with transposes, factors, Symmetric and
+vectors record too and are correct on both.
+
+### Library functions: record, adapt or launch
+
+User decision (2026-12-16). Kernels of GPUArrays, AcceleratedKernels and other
+KernelAbstractions packages are reused. What has to change is at most the code around them.
+In this order:
+
+1. **Record it as it is.** Sizes are GPUInts (§16.1), so a launch size calculated from
+   length(a) or size(a) follows the array, also when the GPU writes its size. Code that
+   decides something by the size records as it is when the CPU knows that size.
+2. **Change the library a little.** Needed when only the GPU knows the size: scratch and
+   block counts come from capacity(a) instead of length(a), and nothing else is decided by
+   the length. KernelAbstractions would define `capacity(a) = length(a)` for other arrays.
+3. **Write a launcher.** Needed when the setup code itself has to differ: buffers laid out
+   by block count, another algorithm per device. It is a method for recorded arrays and
+   launches the library's kernels where possible.
+4. **Run between two submits** (§16.1). The fallback for everything else.
+
+```julia
+AK.sort!(v::Recorded; rev = false) = addnode!(graphof(v), RadixSorting(v, rev))   # an Operation
+
+function launches(alg::AK.RadixSort, s::RadixSorting, scratch)
+    tile   = alg.block_size * alg.items_per_thread
+    hist   = scratch(UInt32, 256 * cld(capacity(s.v), tile))
+    blocks = cld(length(s.v), tile)                         # kernels get an Int
+    layout = GPUValue(AK.FlatLayout, length(s.v))           # kernels get FlatLayout(length)
+    range  = blocks * alg.block_size
+    # per pass: AK's histogram kernel, a scan of hist, AK's scatter kernel
+end
+```
+
+Mantle brings launchers for fill!, broadcast, map! and reverse! of arrays whose size only the
+GPU knows. GPUArrays asks isempty(a) or compares axes first, which would need the number on
+the CPU. isempty must not simply answer false: for length 0, the fill! of GPUArrays then
+divides by zero.
+
+A launcher is found by dispatch on recorded arrays, so also deep inside a recorded
+function. If it has several ways to compute the result, it adds an Operation as above and
+baking picks one; a single way can launch its kernels directly. Inside call! Mantle also
+answers the library's own tuning questions (AcceleratedKernels' scan_tuning, sort_tuning)
+from the device facts instead of a backend type.
+
+Tested on today's Mantle with an RX 7900 XTX and an RTX 4000 Ada
+(VideoEdit/experiments/recording-device):
+
+- Every size a GPUInt, known to the CPU: five mul! cases, matrix-vector product, broadcast,
+  sum!, AcceleratedKernels' sort! and accumulate!, and an own @kernel record and give the
+  right result. GPUArrays needs no change. AcceleratedKernels needs three signatures that
+  accept any Integer: scan_setup, merge_dims, reduced_dims_of.
+- Size written by a kernel of the same graph: an own @kernel unchanged, AcceleratedKernels'
+  scan with changed setup lines, and a launcher for its radix sort, with unchanged kernels.
+  One recording each ran with seven lengths from 0 to 1 000 000, all correct.
+- A number calculated from a size is calculated once by a small kernel. Doing it in every
+  thread made the sort 15 to 20 % slower on the XTX.
+
+| ms per run | XTX | Ada |
+|---|---|---|
+| scan, 2^25 elements, length known on the CPU | 0.69 | 1.31 |
+| scan, same length known only on the GPU | 0.67 | 1.32 |
+| scan, capacity 2^25, length 2^16 | 0.07 | 0.07 |
+| sort, 2^24 Int32, launcher, length known only on the GPU | 4.0 | 12.0 |
+| sort, capacity 2^24, length 2^16 | 0.35 | 0.68 |
+| sort, AcceleratedKernels' radix sort called directly | 4.3 | 13.6 |
+| sort, its default for Mantle's Vulkan device (merge sort), recorded | 15.2 | 15.9 |
+
+Open: whether KernelAbstractions takes capacity; arrays with more than one dimension whose
+size the GPU writes; reductions and minimum/maximum of such arrays; sort with by/lt, with
+values (sort_by_key!), along a dimension, and without shared-memory atomics; skipping sort
+passes whose digit is equal everywhere. AcceleratedKernels' kernels are internal names, so
+its version is pinned until it separates setup and launch officially. CUDA, HIP, Metal and
+WebGPU are not tested.
 
 The initial default workgroup is a bounded core heuristic, not an unresolved
 backend knob: target 256 invocations, capped by the kernel/device product and
@@ -883,8 +1122,8 @@ Native timestamp objects of a replaced plan retire against its tokens; completed
 samples may be copied to the graph's host ring, but profiling does not keep an
 otherwise unreachable graph alive. Any new device memory required by timing is
 pool-owned/countable. Diagnostics.records counts persistent plan recordings, including pieces/build
-replacements and profile variants; prefixrecords and eagerrecords count temporary
-change-prefix/eager encoding separately. Performance reports include all three,
+replacements and profile variants; prefixrecords counts temporary
+change-prefix encoding separately. Performance reports include both,
 so zero plan re-records cannot conceal per-frame prefix work. There is no duplicate
 Plan rerecord counter. Plan.compiles retains its graph-wide compile count as already
 specified. The former Profiler/passbegin!/passend!/gpupasstime!/collect!/timestamps surfaces
@@ -927,7 +1166,7 @@ creates a fresh device/context generation. Every old array, graph, pipeline and
 borrowed view remains invalid and reports DeviceClosed/DeviceLost before native
 use. free! of old handles is idempotent and never calls a destroyed driver twice.
 Finalizer inboxes of a closed pool discard CPU bookkeeping safely. A reset from
-that device's own hostcall! or foreign lease throws before closing admission;
+that device's own fetch block or foreign lease throws before closing admission;
 waiting for itself would deadlock. Registry mutation does not hold the registry
 lock across waits/driver destruction. Borrowed test wrappers cannot reset their
 inner native device. Legacy WSI's final-shutdown limitation remains explicit.
@@ -1037,9 +1276,8 @@ block the copy from completing. This is the extra linearization rule required
 for a bounded staging fallback; a comment saying "memcpy after the token" is not
 a complete pageable-copy protocol.
 
-Read-only arrays retain a source that the caller promises to keep immutable for
-the resource lifetime (including graph holds after creator free!). They need no
-copy out. `readonly=true` cannot make an ordinary Julia Array immutable; mutating
+Read-only arrays retain a source that the caller promises to keep immutable as long as
+the array lives. They need no copy out. The source may be a memory-mapped file. `readonly=true` cannot make an ordinary Julia Array immutable; mutating
 that borrowed source while retained violates the source contract. A writable
 unified allocation copied into pageable HostCopy still occupies system RAM until
 the OS reclaims/compresses/swaps it. Do not promise that two 90%-of-budget graphs
@@ -1057,42 +1295,50 @@ Memory/leak fixtures wait/sweep/trim before comparing physical reservation;
 normal run latency is not forced to pay rawfree/rawalloc for every reusable block.
 Under pressure, empty caches are trimmed before evicting live resources.
 
-`devicecopy!(dst,src)` is the explicit cross-device operation for device arrays,
-including views. The portable baseline takes one coherent source-root snapshot
-through the shared snapshot/copy/hold protocol, then schedules that snapshot into
-dst through the ordinary store path
-and waits for its destination application token. It returns dst after completion,
-without idling unrelated work. It can allocate host memory proportional to the
-copy and fails before modifying dst if the snapshot/allocation fails. This explicit
-transport operation snapshots a persistent root after accepted prior uses; it
-never executes any graph that names the source. Different
-sizes/types follow copyto!'s validation/conversion rules; no silent relocation
-of later operations. Explicit call!(target,copyto!,dst,src) transport recipes may name a foreign source and
-publish a destination in the target domain; ordinary mixed-device arithmetic
-remains an error. A persistent source already named by a graph can be retained by transport;
-scratch cannot escape its run. Qualified peer/external-memory candidates may replace staging
-while preserving source snapshot, destination publication and resource holds;
-no zero-copy or nonblocking claim is made for arbitrary driver pairs. This
-baseline deliberately reuses existing read/store logic rather than inventing a
-cross-driver graph scheduler. Ordinary execution remains device-local; explicit transport/communication regions
-connect per-device graphs with declared readiness/completion (§16).
+### Which array leaves the card first
 
-Streamed weights retain their explicit lifetime/interval contract; ordinary
-Graph construction is persistent, and only scratch=true requests arena lifetime.
-Streamed weights keep `streamed=true` as the keyword. Their retained host source
-is immutable by the same contract. Streamed weights are read-only: inferred
-writes/resize reject through the shared readonly validation before publication.
-Uploading an old host source must never silently reset GPU-mutated state; mutable
-state requires a separate persistent copy. Each graph declares a run-local resident
-interval plus upload-copy nodes before the weight's uses. Core places/aliases
-that interval and derives transfer edges, so several weight windows can overlap
-compute without a consumer-written partition or backend-specific loader. The
-bytes/upload bandwidth are charged to the estimate and performance report.
-A repeated use in an overlapping live interval shares one upload; a later
-nonoverlapping interval may reupload. Source paging and transfer time are real
-costs; the option does not promise faster-than-resident execution. A consumer's
-module/call graph still owns its semantic operator order.
+User decision (2026-12-16), not implemented or tested. All graphs of a device share one
+pool. Available memory is what the driver reports, so other programs count. Before any
+array moves, core drops idle caches, waits for retiring storage, and asks CUDA.jl,
+AMDGPU.jl and Metal.jl to release the memory their pools keep (a KernelAbstractions array
+in the same process may have left it there). Then, in this order:
 
+1. The array that is needed again last. Inside a graph the order of the nodes gives this
+   exactly. Between graphs the queued runs give it.
+2. Without queued runs: arrays of the graph with the lower priority, then the least
+   recently used.
+3. Among equals, arrays whose source is still in system memory or in a file.
+
+The same rule applies inside one run. If the arrays of a graph exceed its share of the
+memory, baking inserts copies out and in, as ordinary copy nodes:
+
+- A copy in starts early enough to finish before its first use, by measured bandwidth. It
+  runs on a transfer queue where the device has one.
+- Read-only arrays with a source need no copy out. Their uses split into intervals, and a
+  later interval loads them again. This covers a model larger than the card.
+- Arrays the GPU wrote are copied out before their memory is reused. A host source never
+  silently replaces contents the GPU changed.
+- The share can shrink while a plan is in use, for example when another graph gets a
+  queued run. The next run! bakes the copies for the new share; a running plan finishes.
+- Two graphs that do not fit together take turns in larger pieces, at submission
+  boundaries. A long run is split into submissions for this. A graph waiting for its turn
+  has nothing pinned except arrays of submitted work.
+
+timings(g) reports the bytes moved and the time spent waiting for them. Only a single
+launch whose own arrays do not fit throws OutOfDeviceMemory. Measure the result against
+the same work at full residency; this rule is not a promise about speed.
+
+### Copies between devices
+
+An input may name an array of a graph on another device (§16.1). Core copies it after each
+run of the producer that writes it. call!(target,copyto!,dst,src) is the explicit form.
+Both take one coherent snapshot of the source through the shared snapshot/copy/hold
+protocol, go through host memory where the devices share none, and publish the
+destination with a token. Neither blocks the caller or idles unrelated work. Qualified
+peer/external-memory candidates may replace the staging while preserving snapshot,
+publication and holds; no zero-copy claim is made for arbitrary driver pairs.
+Arithmetic that mixes devices remains an error, and scratch cannot be the source after
+its run.
 
 Reservation statistics have fixed units: reserved is physical bytes in
 Mantle-owned native blocks (including caches); mapped is the subset currently
@@ -1107,22 +1353,22 @@ A native cache hit must return a live held object, not a raw handle whose last
 owner can retire it concurrently. The same core cache-publication machinery
 serves graphics/ray pipelines and samplers: per-key serialization, no compilation
 or device allocation while the map lock is held, and explicit object holds for
-plans/bindings/accepted eager work. Keys contain code/config/layout/fixed state;
+plans/bindings/submitted work. Keys contain code/config/layout/fixed state;
 GPU resource addresses and captured array objects are never cache-key roots.
 Captured shader data belongs in argument slots and resource holds.
 
 One bounded device-owned idle-object policy may retain native objects for warm
-reuse after the last active plan/eager use. It is shared policy, not one LRU per
+reuse after the last active use by a plan. It is shared policy, not one LRU per
 backend. Initial limits are 64 idle objects, 64 MiB of known native bytes and
 8 idle objects of unknown size, whichever binds first. This is a measurable
 cache bound, not a claim that an unknown-size native pipeline costs zero.
 Pressure first drops idle cache holds and trims empty blocks, before evicting
-live array data. Active plan/eager/token holds keep objects alive independently.
+live array data. Active plan/token holds keep objects alive independently.
 Invalidation removes the cache hold; destruction still waits for last GPU uses.
 CodeInstance owns compute code/metadata and its per-device entry; pressure can
 drop an idle native entry without erasing Julia code or introducing another
 kernel dictionary. A later native rebuild uses the same owner/key and reports
-its cost. Ordinary eager reuse within the bound remains warm.
+its cost.
 
 Weak owner links prevent an idle list from retaining every dead CodeInstance or
 consumer program forever. Native object finalizers enqueue drops through the
@@ -1170,7 +1416,14 @@ Array(array) is the standard blocking conversion of accepted device work/ordered
 pending resource changes; it never chooses or runs a graph. call!(target,Array,array),
 target Graph/Group, declares a recorded position and returns a one-shot future,
 regardless of prior compilation. Both use one shared snapshot/copy/hold/visibility
-recipe. No public eager Readback(array) operation is added; fetch starts no work. Readback(previous_future) requests the next execution of an existing
+recipe. There is no Readback(array); fetch starts no work.
+
+A future that a fetch block uses (§16.3) is requested in every run and every trip. Such a
+future may be declared inside repeat! and when! Groups. Outside a block, fetch(future) is
+only defined for a future declared outside of loops; in a loop it throws and names the
+block form.
+
+For all other futures, Readback(previous_future) requests the next execution of an existing
 output ID; source identity never selects a declaration position. The copy has an
 explicit source-read and
 destination-write dependency, so source liveness reaches the copy and later
@@ -1255,11 +1508,10 @@ compact! overload or a recorded-call registration requirement.
 `length`/`size` inside subsequent kernels observe the logical GPU size. Composed
 operations plan scratch and maximum work from capacity, then consume that live
 size on the GPU. Changing it within the allocation bound does not require shader
-compilation or plan rebuilding. Host Base.length/size read/wait for GPU metadata.
-Those host integers are explicit snapshots, not deferred dependencies. Graph
-recipes consume prepared size metadata; callers use launchrange(a) for changing
-geometry. call!(target,Array,a) captures a graph position; Array(a) captures
-accepted work eagerly. CPU results use ordinary host length/size.
+compilation or plan rebuilding. On the CPU, Base.length/size return a GPUInt (§16.1):
+graph nodes that use it follow the size, and the CPU reads it only when it needs the value.
+Int(length(a)) is a fixed number. call!(target,Array,a) captures a graph position; Array(a) captures
+accepted work without a graph position. CPU results use ordinary host length/size.
 
 A view used in a kernel can be constructed there from its parent and GPU bounds.
 The parent and bound resources remain dependencies. Composed operations over
@@ -1321,97 +1573,167 @@ It replaces the old early-expansion/kernel-only/lifetime-by-location restriction
 it does not create another runtime. Existing atomic, WSI, pressure and direct-restore
 evidence/rulings remain in force. Implementation and native qualification are open.
 
-### 16.1 Explicit targets, ownership and lifetime
+### 16.1 Graph ownership, inputs and calls
 
-An array owns exactly one Mantle Device/domain. Arbitrarily many nodes in sibling
-Groups or unrelated graphs may reference the same root. Each node declares its
-uses and retains holds; group membership is not an array/device property. Neither
-adapt(group,a) nor adapt(graph,a) is a recording API. A recording-device wrapper,
-array retargeting or target-bound output alias is forbidden.
+User decisions of 2026-12-16. They replace device-owned arrays, the creator hold and
+hostcall!. Not implemented yet. The recording device inside call! is tested as a prototype
+(VideoEdit/experiments/recording-device). Limiting it to call! is a proposal; the user has
+not confirmed that it replaces the ban of 2026-10-29.
 
-Ordinary eager methods retain Julia signatures: mul!(C,A,B), broadcast!(f,C,...),
-Array(a). A recorded ordinary operation uses call!(target,f,args...;kwargs...),
-target Graph/Group. It has a thin Julia-dispatch frontend to a known shared Mantle
-operation definition/recipe. There is no public mul!(dev,...)/mul!(group,...) pair.
-Core resolves target ownership internally for validation/materialization; there
-is no public Device(Graph/Group) constructor/query overload. KA.get_backend(a)
-returns the owning Mantle Device. Direct kernel launches still use dispatch!(target,...).
+#### Arrays belong to one graph
 
-Known lowering is not generic capture. A composed library either explicitly emits
-recorded calls/raw dispatches or supplies a qualified closed-library recipe. Dotted
-syntax remains eager; arrays/KA backends do not carry context. An unsupported f
-rejects before declaration publication, never executes eagerly as a fallback and
-never silently becomes a CPU callback. Native capture is a capability-qualified
-candidate construction, not the universal API contract.
+1. MantleArray, GPURef, RNG, Image, BLAS and TLAS are created on a Graph and belong to it.
+   A Group may be given instead; it only matters for scratch=true, where it names the
+   region whose trip the scratch belongs to.
+2. Nodes keep an array alive: nodes of its own graph, nodes of other graphs through an
+   input, and BLAS/TLAS objects that contain it. Submitted runs, unfetched futures and
+   vendor leases keep the memory until they are done.
+3. An array that no node has used yet stays until a node uses it or the graph is freed.
+   Once used, it is freed when its last node is deleted. This is judged at the start of
+   the next run!, so an edit may delete the only node and add another one. Nothing waits
+   for the garbage collector.
+4. A variable that still names a freed array throws ArrayFreed, with the name of the
+   deleted node, on any use.
+5. free!(g) and the finalizer of g delete all nodes of g. There is no free!(array) and no
+   array finalizer. Arrays that another graph uses through an input survive.
+6. The memory of a deleted array retires against the tokens of its last uses. No caller
+   waits for the GPU.
 
-Target-aware library graph builders are called directly with a Graph/Group, e.g.
-PrintSim.step!(group,world,state,dt). They compose declarations during construction
-and require no call! wrapper/registration or replay-time CPU invocation.
-Conversely, a consumer host controller that updates inputs, submits runs or waits
-remains ordinary host orchestration; call! must not capture or defer that controller.
-The function's actual body/contract determines which case applies, not its name.
+Persistent creation data initializes once. Host data is copied at construction unless
+readonly=true, which keeps the caller's array or memory-mapped file as the source.
+scratch=true asks for run-local memory. Scratch with data initializes on every execution
+of its owning region; type/dims construction leaves bytes undefined until written. A raw
+Write effect is not proof of full initialization; high-level recipes declare coverage and
+raw authors retain their ordinary obligations.
 
-Known recorded host-to-device copy definitions own the host source snapshot at
-declaration and replay that captured content. Updating the original host array is
-not an in-flight/baked-argument patch. Per-run host input changes are explicit
-ordered stores or declaration replacement. A device-to-device copy reads its source
-at its graph position instead, with ordinary data dependencies. These are common
-copy semantics; an unknown function still never becomes a CPU callback.
+Scratch lives for one run, or for one trip if its owning Group repeats. Core may keep
+several instances for trips in flight. A scratch handle cannot be an input of another
+graph, be read by Array(a), or be held by a persistent composite.
+call!(target,Array,a) copies it before its lifetime ends. readonly=true and imported
+arrays are persistent; conflicting options reject atomically.
 
-The minimum recorded catalog is in api.md. A reduction with an ordinary device
-array destination, e.g. call!(group,sum!,abs2,r,A), returns that identical array;
-a later device kernel reads r[1]. This is not a CPU-result future. Its recipe
-tracks input/capture reads, destination writes and destination reads for init=false.
-GPU-written live lengths are descriptor inputs, not host-side isempty/size branches.
-Empty sums still publish their identity; init=false preserves initialized prior
-contents on empty input. This contract uses existing sum!/array semantics rather
-than introducing a new public scalar result handle or guessing all reductions'
-return contracts. Existing domain-specific device-output kernels remain valid.
+#### Inputs connect graphs
 
-The shared operation definition states its returns. mul! returns the original C
-because its body does so. A ! suffix says nothing about which argument/value is
-returned; no generic mutation/alias heuristic supplies a return contract. Stable
-device-array outputs/metadata aliases may be returned when that definition can
-declare them. A CPU value available only after execution has an explicit typed
-future contract under the common output protocol; Array is the required snapshot
-case. This is not an every-call-is-a-future rule. Each additional operation family
-must specify and test its result contract. In device control, use device-output
-forms (e.g. in-place reduction to device storage); CPU snapshot nodes reject.
+```julia
+points = input(render, pos)                        # an array of another graph
+frame  = input(render, RGBA{N0f8}, 1920, 1080)     # must be given to every run
+tokens = input(step, Int32, 512; capacity = 4096)  # 512 until a run brings another size
+run!(render, frame => decoded, points => cached_pos)
+```
 
-An actual hostcall! means Julia CPU work executes during replay, on staged host
-arguments with explicit writes and a host cut. call!(g,mul!,...) instead lowers a
-supported GPU operation; it does not replay the original Julia mul! each run.
-Qualified native library/event handoffs retain their disclosed stage/cost protocol.
-A library helper forwards the explicit target at every recorded child call and
-workspace allocation. This is one portable operation implementation, not a second
-operator algorithm per backend.
+1. An input is a node of its graph and a MantleArray to everything else. It may stand for
+   an array of another graph, a KernelAbstractions array, or CPU data. CPU data and arrays
+   of other devices are copied in; the others are used in place.
+2. An input with a default uses it whenever run! names nothing else. A run without a value
+   for an input that has no default throws before submission.
+3. Another value needs no new bake. Another size repeats only the recordings that looked at
+   it (see the next part); diagnostics count them. Kernels read the address, size and strides from
+   argument slots that belong to the run. Vendor libraries and acceleration structures
+   that fix an address are rerecorded or given a copy; diagnostics report it.
+4. A run sees the output of another graph as of the producer's last submitted run. Later
+   runs of the producer that write it wait for the reader. This is the normal hazard
+   order of §1, also for runs that are split into several submissions.
+5. The array given to a run is held until the run's token passes. CPU data is copied before
+   run! returns and may be changed afterwards. Large data that changes per run belongs in a
+   fetch block, which writes it straight into the staging memory (§16.3).
+6. Rejected before submission: more elements than the capacity, another element type, rank
+   or device, and an array that overlaps another argument of the same run when one of the
+   two is written. Overlap is judged by allocation, not by object identity.
+7. length and size of the input, in kernels and as launch sizes, follow the array given to
+   that run.
 
-For GPU-sized operands, explicit graph operation providers retain shape dependencies
+#### Sizes are GPUInts
+
+User decision (2026-12-16). The size of an array lives on the GPU (§15), and kernels may
+change it. length(a) returns a GPUInt and size(a) a tuple of them, for every MantleArray and
+everywhere. GPUInt <: Integer. GPUInt(counts, 3) is the third entry of an integer array,
+GPUInt(n) an integer result of a fetch block.
+
+1. +, -, *, div, cld, fld, rem, min and max give another GPUInt and read nothing.
+2. A node that gets a GPUInt, as a launch size, an argument or inside an argument (a struct,
+   a closure, the axes of a broadcast), depends on the array it comes from. Every run uses
+   the size the array has when the node's turn comes. The launch is indirect if a kernel
+   writes the size. The kernel receives an Int.
+3. Everything that needs the value on the CPU reads it: Int(n) and other conversions,
+   `n::Int = length(a)`, comparisons, isempty, indexing, hash, print. If the CPU set the
+   size, Mantle knows it and nothing waits. If a kernel wrote it, the read waits for the
+   submitted runs that write it.
+4. The value read is the size after the changes and runs that were submitted when length(a)
+   was called. A later run! does not change it; core keeps the number while the GPUInt exists.
+5. The size of scratch that a kernel writes cannot be read on the CPU. It throws.
+6. While call! records, every size the CPU sets can be read. Mantle notes that the recording
+   depends on it and records again when it changes: after a resize!, or when a run brings an
+   input of another size. Only a size that a kernel writes cannot be read while recording;
+   way 3 below is used. capacity makes no difference here.
+7. GPUValue(f, xs...) is f(xs...) for other isbits types, such as a small struct that holds a
+   length. f runs on the GPU once. Only launchers need it.
+
+A GPUInt is not an Int. Methods typed ::Int or ::Dims throw a MethodError, `n === 4` and
+`n isa Int` are false. Mantle's own methods accept Integer. A library that rejects a GPUInt
+is patched to accept Integer (user ruling 2026-12-16: no fallback on errors); own code may
+also pass Int(length(a)).
+
+Recording again, with baking, took 1.5 ms for mul!, 0.5 ms for a broadcast and 6.6 ms for
+AcceleratedKernels' sort on both GPUs of §9 (today's Mantle, a graph with this call only).
+
+Not built yet: the lazy read, keeping old numbers, and recording again after a change.
+
+#### call! puts a Julia function into a graph
+
+call!(target, f, args...; writes, kwargs...) takes the first way that works:
+
+1. **Launcher.** A package defined operation(f, args...) or a method of f for recorded
+   arrays (§9). An operation stays a node, and baking picks a variant.
+2. **Recorded.** f runs once, now, on arrays that carry a recording device. Every
+   KernelInterface or KernelAbstractions launch, copy and fill on them becomes a node of
+   target, with effects from the normal inference. similar gives scratch; an array f
+   returns becomes persistent. Nodes are collected first and published together. If f
+   reads a GPU value, indexes a scalar, or passes an array to code Mantle cannot see, the
+   recording is dropped and way 3 is used. An error in f is thrown to the caller of call!
+   and adds no node. It never leads to way 3.
+3. **Between two submits.** In every run, core ends the submission before the node, waits
+   until the arrays are ready, calls f with the device's own array type (withview), whose
+   sizes are Ints, waits
+   for its stream and continues. All arrays count as read and written unless writes names
+   the written ones. submissions(g) shows each such place with the reason.
+
+Rules for the recording device:
+
+- It exists only while call! runs f. Returned arrays are ordinary arrays of the graph, and
+  an array f stored somewhere else throws on the next use.
+- f runs once. Host branches on values that were known while recording are fixed, as for
+  any code that builds a graph. CPU values that change per run enter as inputs or through
+  a fetch block.
+- Sizes are GPUInts as everywhere else. capacity(a) is an Int the CPU always knows. How
+  library code deals with both: §9, "Library functions".
+- KA.get_backend(a) returns the Mantle device of the graph, or the recording device inside
+  call!. Launching a kernel on a MantleArray outside of call!, dispatch!, draw! or trace!
+  throws and names them. So do mul!, broadcasting and similar methods.
+
+Results: a function returns what its body returns. mul! gives back C itself. A CPU value,
+such as sum(a) or Array(a), becomes a future. A ! in the name says nothing about this.
+In-place reductions with a device destination, e.g. call!(group,sum!,r,A), keep the value
+on the GPU, where a later kernel reads r[1]. Empty input still publishes the identity.
+
+Target-aware graph builders, e.g. PrintSim.step!(group,world,state,dt), are called
+directly with a Graph or Group. They add nodes during construction and need no call!. A
+function that submits runs or waits is host code and belongs in neither.
+
+A host-to-device copy in a graph, call!(target,copyto!,a,data), takes its data at
+declaration and replays it. Data that changes per run is an input or comes from a fetch
+block.
+
+For GPU-sized operands, operation providers keep shape dependencies
 before generic host axis instantiation and prepare/validate descriptors on device.
-Host length/size synchronize for GPU-written metadata. Ordinary returned integers
-are snapshots; arbitrary arithmetic over them does not retain hidden graph
-provenance. Use launchrange(a) for changing launch geometry. Retained recipes track
-their own declared shape/eligibility dependencies; raw integer arguments stay fixed.
+Two sizes that come from the same array are equal without reading them.
 
-Persistent roots have creator/naming/composite/lease holds independent of which
-graph constructed them. Graph release drops graph holds only. Persistent creation
-data initializes once at its ordered construction point; explicit nodes reset it
-on replay. Deferred GPU-source copies must retain/order that source version through
-the shared snapshot/copy protocol before later writes, not read a later first-use
-version. Host data uses an owned snapshot unless readonly/streamed immutable-source
-retention was explicit. scratch=true requests
-run-local storage independently of the owning device. Scratch data construction
-emits initialization for each execution of its explicit owning region; type/dims
-construction leaves bytes undefined until written. Scratch metadata initializes
-per run/path. A raw Write effect is not proof of full initialization; high-level
-recipes declare coverage and raw authors retain their ordinary obligations.
+#### Without a graph
 
-A scratch handle cannot escape its owning run, be immediately host-read, or be
-held by a persistent composite. Other regions in that same graph may use it when
-initialization/control/liveness permit. call!(owner_target,Array,a) copies before
-its lifetime ends and holds independent staging. Eager Array(a) cannot read
-run-local graph scratch. readonly/streamed retention and foreign import require persistent ownership;
-reject conflicting lifetime options atomically.
+Code that wants to run something once, directly, uses the arrays of a KernelAbstractions
+backend (CuArray, ROCArray, ...) and no Mantle arrays. input(g, x) brings such an array
+into a graph, and withview(f, a) lends a graph's array to such code. Reading and setting
+the contents of a graph's persistent arrays from the host stays possible at any time:
+Array(a), copyto!(host,a), a[r] = data, copy!(a,data), resize!, length.
 
 Declaration validates all generated nodes/controls/effects/captures/holds together,
 reserves publication and commits once. Failure leaves nodes/holds unchanged. An
@@ -1481,7 +1803,7 @@ no independent size counter or backend restore algorithm is introduced.
 
 RegionNode retains a semantic operation recipe, arguments, code/eligibility key,
 effects and stable outputs. Compile materializes it with fresh plan-owned scratch;
-eager execution uses the same recipe. An invalid shape domain re-emits the recipe,
+an invalid shape domain re-emits the recipe,
 not just the old kernels. Retained recipe shape dependencies are validated at their origin. Ordinary host
 shape integers are fixed snapshots, never silently assumed to remain dynamic.
 
@@ -1489,8 +1811,8 @@ Nested Group/Loop/condition trees remain structured until core selects an enable
 encoding. Native candidates report supported node families/nesting/update limits;
 portable expansion is one shared core algorithm. Control resets follow lexical
 invocation, not just top-level run. Internal prepare/build/library work participates
-in region predicates and exit frontiers. hostcall! inside GPU control is diagnosed;
-ordinary Group host callbacks retain the staged host protocol. Library eligibility is
+in region predicates and exit frontiers. Fetch blocks and calls between two submits are
+allowed at any depth; they make core choose a split loop (§3). Library eligibility is
 actual recordability, effects, caller workspace and control support, not a blanket
 kernel-only rule. Private-stream closed capture can supply a library subgraph.
 
@@ -1499,6 +1821,29 @@ References: [CUDA conditional/device graph constraints](https://docs.nvidia.com/
 These establish available native mechanisms, not universal eligibility or a HIP
 equivalent. Measure expanded/native compile time, executable/slot bytes, stop cost
 and full workload time; a native region that cannot meet budget semantics declines.
+
+#### CPU work: fetch blocks
+
+result = fetch(values...; writes) do ... end adds one node. Its values are futures, results
+of other blocks, or iteration(group). Its region is the innermost Group among them.
+
+| Part | Rule |
+|---|---|
+| Start | When all its values are ready. Core copies GPU values to the host together with the part that computes them. |
+| Waiting | Only nodes that use the result or a written array wait. Everything else is submitted as usual. |
+| Where a submission ends | Before the first GPU node that needs a result which itself needs GPU work of this run. A device that can wait for a host signal may get the later part early; otherwise a core task submits it. |
+| Order | One block's calls never overlap and follow the trips. Different blocks may run at the same time. |
+| Ahead of time | A block that needs no GPU value may run for later trips. Each trip then has its own instance of trip-local scratch. Core picks the number of instances from memory and measured times; one is always enough. |
+| A trip that does not happen | A block that uses GPU values of a skipped trip is not called. A block without GPU values may have been called for it; its writes are dropped. |
+| writes | The block gets a CPU Array per written array, in staging memory or in the array itself where memory is shared. Its contents are undefined on entry. All of it counts as written. |
+| Result | If its inferred type is isbits, kernels, when! and repeat! can use it; an integer can be a launch size, and GPUInt(result) can be calculated with (§16.1). Any other type can only go to other blocks; a kernel that uses it rejects at declaration. |
+| Errors | No later trip starts. Work already submitted finishes. The next run!(g), wait(g) or fetch throws the error with the name of the block. The arrays hold the last complete trip. |
+| Not allowed inside | run!, free! and wait on the same graph, and Array(a) of an array the running graph writes: they would wait for the block itself. They throw. |
+
+Blocks run without any graph, plan, resource or channel lock. A run is complete, for
+wait(g) and for fetch, when its last submission and its last block are done. run! does not
+wait for blocks. Later runs that need an array of an unfinished run are held back until its
+last part is submitted, as for split loops.
 
 ### 16.4 One command DAG and complete alias frontiers
 
@@ -1578,7 +1923,7 @@ be invalidated/rebound before that generation's hold is dropped.
 
 Build/refit scratch is operation workspace, not permanently reserved per BLAS or
 per native binding. A binding stores requirements; core places scratch from the
-same run arena/eager temporary pool as other workspace. Alias it only after all
+same run arena as other workspace. Alias it only after all
 build/update users finish; simultaneous builds need disjoint live workspace or
 explicit serialization. Use update-scratch requirements for an Update, build
 requirements for Build, and a proven maximum when one prepared slot serves both.
@@ -1615,8 +1960,8 @@ can be discarded only after active uses/leases end and idle plans are invalidate
 retain source/version metadata and rebuild before reuse. Native AS is not an array
 HostCopy blob: eviction/restore uses reconstruction or an explicitly qualified
 native serialization scheme. Report old/new overlap, scratch, pinned children and
-all live cached binding views. free!(as) drops its creator hold; graph/member/native
-generation holds keep it usable for already declared work. Last-hold release
+all live cached binding views. An acceleration structure belongs to its graph like an
+array: it goes when the last node or TLAS that uses it is deleted. That
 retires native objects, tables and residency after all tokens, not at host return.
 
 Qualify the existing MWE-05 lifecycle profile with growth beyond a native bound,
@@ -1647,8 +1992,8 @@ allocation key matches. Ordinary Mantle views retain their logical parent state;
 independent logical headers keep independent size metadata. Resize effects update
 aliases of that logical root, not all headers that overlap the same bytes. External
 vendor header dimensions are not silently patched. A new foreign import captures
-its supplied header geometry, while sharing canonical byte hazards; reuse the
-existing MantleArray to share its GPU-written logical size across graphs. A withview
+its supplied header geometry, while sharing canonical byte hazards; use
+input(g,a) of the existing MantleArray to share its GPU-written logical size across graphs. A withview
 export requiring exact host dimensions takes a coherent metadata/version checkpoint
 outside locks and retains its matching storage lease; zero-copy payload is not a
 zero-synchronization promise. Capacity is not a substitute for those dimensions.
@@ -1725,7 +2070,7 @@ forward; production integration remains a candidate/qualification gate.
 ### 16.9 Explicit stochastic state
 
 RNG owns a core counter/seed resource. call!(target,rand!,rng,a) declares reads/
-writes at that target; ordinary rand!(rng,a) is eager. Destination arrays carry no region. Replay and executed loop invocations
+writes at that target. Replay and executed loop invocations
 advance it; disabled work does not. Recompile preserves it; seed! schedules explicit
 reset. Private tuning copies state without consuming user randomness. Promise exact
 counter stream behavior only for the qualified algorithm/version/type; floating
@@ -1845,10 +2190,9 @@ gates; they do not claim implementation, measured performance or passing consume
 ports. Domain algorithms/data models stay in their libraries and use one common
 Mantle operation/resource/control layer. api.md owns the entry signatures.
 
-**Operator and sparse composition.** Ordinary mul!/ldiv! recording requires a
-qualified code-owned definition for the operator types, or a domain builder emits
-the equivalent kernels explicitly. Never invoke an arbitrary eager Julia method
-and assume its work was captured. The extension follows the same typed recipe,
+**Operator and sparse composition.** mul!/ldiv! of an operator type has a definition
+with variants, or call! records the kernels its method launches, or a domain builder
+emits them. submissions(g) shows a method that could not be recorded. A definition follows the same typed recipe,
 return/effect/shape and shared-candidate protocol as core operations.
 
 A supported sparse composite must state scalar/block shape, one-based logical
@@ -1886,8 +2230,8 @@ need no assembly/conversion merely to fit the graph interface.
 | scratch and activationbuffer prepared representations | Explicit scratch with root/version-aware liveness across all consumers; a returned owner-graph handle/view remains legal. |
 | Bound input/output resources | Reuse the exact supplied root/lifetime; do not promote/demote, copy or adapt to Group. Reject an actual scratch escape. |
 | Declared views/tuple projections | Ordinary metadata aliases retaining the classified parent; a view does not turn scratch into persistence. |
-| residentweights/imported arrays | Persistent existing allocation or explicit device import/copy. Inference may opt into readonly/streamed source retention; mutable training weights must remain writable persistent data. |
-| MemoryBank key/value/history/sensory state | Persistent session resources, with GPU live bounds where applicable; never frame scratch. |
+| residentweights/imported arrays | Persistent existing allocation or explicit device import/copy. Inference may keep the source with readonly=true, also from a memory-mapped file; mutable training weights must remain writable persistent data. |
+| MemoryBank key/value/history/sensory state | Persistent arrays of the model's graph, or inputs given per session, with GPU live bounds where applicable; never frame scratch. |
 | Noise state | Explicit persistent qualified RNG resource, reset only by an explicit seed/reset operation. |
 
 DNNKernels make/scratch/emitgraph!, activationprep activationbuffer and memory
@@ -1908,8 +2252,7 @@ consumers, including derived setup, support that dependency. Current FEM/coarse
 data are timestep-dependent: a dt change requires affected setup recomputation/
 rebuild or explicit rejection, preserving retained physical state as appropriate.
 No generic scalar update can repair a stale factorization. CPU diagnostics use
-explicit phase/controller host boundaries; do not hide them in a GPU-controlled
-region. Native versus expanded nested solvers require realistic compile bytes,
+fetch blocks, which show up as submission boundaries in submissions(g). Native versus expanded nested solvers require realistic compile bytes,
 slot/workspace memory, stop/predicate overhead and completed-work measurements;
 one native launch or one tiny loop does not establish a fast simulation path.
 

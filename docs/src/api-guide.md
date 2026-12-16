@@ -16,66 +16,80 @@ public API. Exact signatures: [api.md](api.md); protocols:
 
 ## 1. Devices, arrays and lifetime
 
-An array owns one Device/domain and may be referenced by many graphs/Groups.
-Groups contain operations, not arrays or devices. Lifetime is an explicit resource
-property, independent of its construction target.
+A graph owns its arrays. Groups order operations; they own no arrays. Lifetime is an
+explicit property: persistent by default, or scratch.
 
 ```julia
 dev = Device()                          # devices() enumerates available devices
 g = Graph(dev)
-a = MantleArray(dev, initial_data)       # persistent, initialized once
-b = MantleArray(g, Float32, 1024)        # also persistent; no recording context
+a = MantleArray(g, initial_data)         # persistent, initialized once
+b = MantleArray(g, Float32, 1024)        # also persistent
 work = MantleArray(g, Float32, 1024; scratch=true)
 v = view(a, 1:16)                        # shares storage; retains view geometry
+
+weights = MantleArray(g, mmapped_weights; readonly=true)   # may exceed the card
+model = adapt(g, cpu_model)              # moves the arrays inside a struct into g
 ```
 
-Persistent contents survive replay, graph release and plan replacement while held.
+Persistent contents survive runs, edits and recompiles. An array is freed when the last
+node that uses it is deleted, without waiting for the garbage collector. There is no
+`free!(a)`. `free!(g)` or losing the last reference to `g` deletes all of its nodes.
+
 Scratch is undefined until initialized on each relevant run/path; scratch-with-data
 initializes at every owning region invocation. A helper may return a scratch
 handle/view for further same-graph declarations, but data cannot escape its run.
-Zero-size scratch is legal. A scoped constructor `do` form requests scratch and
-drops the creator hold in `finally`; graph holds survive the host scope.
+Scratch of a repeated Group belongs to one trip.
 
-`similar`/`KA.allocate` default to persistent device allocations. `adapt(dev,x)`
-adapts data/captures; same-domain Mantle arrays preserve identity. Graph/Group are
-not adaptation targets; there is no public `Device(graph/group)` conversion.
-`KA.get_backend(a)` returns its owning Mantle Device.
-
-Persistent data construction captures its source once, including ordering a GPU
-source snapshot before later writes. `readonly=true` and `streamed=true` explicitly
-retain immutable sources; writes/resize reject. Streaming plans upload/residency
-intervals through core, with transfer costs accounted. `unified=true` requests an
+`readonly=true` keeps the data you pass as the source, so do not change it. Mantle may
+drop the GPU copy and load it again. `unified=true` requests an
 eligible memory class; it does not remove synchronization requirements.
 
-`free!(a)` drops its creator hold and rejects new uses of that handle/aliases;
-already declared graph/composite uses remain valid. Graph release drops graph
-holds. Last-use tokens govern actual reclamation.
+The contents can be read and set from the host at any time: `Array(a)`,
+`copyto!(host, a)`, `a[r] = data`, `copy!(a, data)`, `resize!`, `length(a)`.
 
-## 2. Eager work, declarations and replay
-
-Ordinary Julia array calls remain eager. A graph names where a supported ordinary
-operation is recorded. Raw Mantle node builders name their target directly.
+### Graphs use each other's arrays through inputs
 
 ```julia
-mul!(C, A, B)                            # ordinary eager operation
-cpu_C = Array(C)                         # blocking coherent accepted-state copy
+points = input(render, positions)                 # positions belongs to the graph sim
+frame  = input(render, RGBA{N0f8}, 1920, 1080)    # given to every run
 
-g = Graph(dev; profile=true)
-step = Group(g, "step")
-call!(step, mul!, C, A, B)                # records; returns this definition's C
-call!(step, broadcast!, tanh, C, C)
-dispatch!(step, app_kernel!, (C, params), launchrange(C))
-run!(g)                                 # compile/bake if needed, then submit
-run!(g)                                 # replay; no implicit persistent-state reset
+run!(sim)
+run!(render, frame => decoded)                    # sees the result of this run of sim
+run!(render, frame => cached[17], points => old)  # no new bake
 ```
 
-`call!` lowers a **known** definition; it is not arbitrary Julia capture. Unknown
-functions reject before publication. Each definition specifies returns, effects,
-shape/alias rules and workspace. No return heuristic follows from `!`.
-The initial catalog includes `mul!`, `broadcast!`, `copyto!`, `fill!`, mapped
-`sum!`, explicit-RNG `rand!` and recorded `Array` conversion. Other families
-(FFT, convolution, attention, scans/sort, sparse/operator methods) require qualified
-shared definitions; merely naming a family does not make every overload supported.
+Mantle orders the runs on the GPU and copies only between devices. If `sim` is freed,
+`positions` stays as long as `render` uses it. Two GPUs, a preview and an export of the
+same project, or several sessions of one model are separate graphs connected this way.
+
+All graphs of a device share its memory. If they do not fit together, Mantle moves the
+array that is needed again last to system memory, also within one run.
+
+## 2. Putting work into a graph
+
+`call!` puts a Julia function that runs GPU code into a graph. `dispatch!`, `draw!` and
+`trace!` add single launches.
+
+```julia
+g = Graph(dev; profile=true)
+step = Group(g, "step")
+call!(step, mul!, C, A, B)                # returns what mul! returns: C
+call!(step, broadcast!, tanh, C, C)
+dispatch!(step, app_kernel!, (C, params), size(C))
+run!(g)                                 # compile/bake if needed, then submit
+run!(g)                                 # replay; no implicit persistent-state reset
+cpu_C = Array(C)                         # waits for both runs
+```
+
+| `call!` does | When |
+|---|---|
+| use a launcher, which may offer several variants | a package wrote one (`mul!`, `sum!`, sort, ...), usually around the original kernels |
+| run the function once and keep the kernels it starts | any other KernelAbstractions/GPUArrays code |
+| run the function between two submits in every run | it reads GPU values on the CPU or calls a vendor library |
+
+`submissions(g)` shows the last kind, because it costs a round trip. `mul!(C, A, B)`
+directly on Mantle arrays is an error. Code that does not want a graph uses `CuArray`,
+`ROCArray` or another KernelAbstractions array, and `input(g, x)` brings one in.
 
 A domain builder is a normal construction-time function, called directly:
 
@@ -85,24 +99,41 @@ PrintSim.step!(physics, world, state, dt)  # emits nodes; not call!(..., step!, 
 # Same principle for DNN emitters, renderer and decoder graph builders.
 ```
 
-One known-operation declaration validates/publishes atomically. A multi-call Julia
+One `call!` validates/publishes atomically. A multi-call Julia
 builder is not implicitly a transaction; it prevalidates/cleans up its contribution
 on failure. `delete!(g,group)` and `sort!(group;...)` edit containers. A failed
 compile never permits execution of stale incompatible bindings.
 
-Actual CPU work during replay is a separate, explicit boundary:
+### CPU work inside a graph
 
 ```julia
-hostcall!(g, app_inspect, (diagnostic,); writes=())
+fetch(call!(step, sum, energy), iteration(step)) do e, i
+    push!(log, (i, e))
+end
 ```
 
-Host arguments are staged and declared writes copied back. This runs outside
-record locks, can synchronize, and rejects inside GPU-controlled regions. `call!` never falls back to this CPU callback entry.
+`fetch(values...) do` runs a block on the CPU in every run, once its values are ready.
+Only what uses its result waits. The result can be a number for a kernel, a launch size,
+or the flag of `when!` and `repeat!`. `writes=rows` lets the block fill arrays.
+
+Reading a dataset that does not fit on the card is the same thing:
+
+```julia
+win  = Group(g, "window")
+rows = MantleArray(win, Float32, 96, 8192; scratch=true)
+fetch(iteration(win); writes=rows) do i, rows
+    read_rows!(file, rows, i)               # runs ahead of the GPU by itself
+end
+app_train!(win, weights, rows)
+repeat!(win, nwindows)
+run!(g)                                     # returns at once
+wait(g)                                     # throws if a block failed
+```
 
 ## 3. GPU control, parameters and reductions
 
 ```julia
-active = GPURef(dev, Int32(1))
+active = GPURef(g, Int32(1))
 solve = Group(g, "solve")
 dispatch!(solve, app_reset_active!, (active,), 1)
 iterations = Group(solve, "iterations")
@@ -115,8 +146,9 @@ repeat!(iterations, 100; while_nonzero=active)
 
 `sum!` returns its ordinary device destination; the next kernel reads `r2[1]`.
 Default initialization overwrites it, including the empty sum identity.
-`init=false` reads/accumulates its initialized previous contents. No CPU future
-or scalar download feeds GPU convergence.
+`init=false` reads/accumulates its initialized previous contents. The loop then stops
+without the CPU. If the decision needs the CPU, `while_nonzero` takes the result of a
+`fetch` block instead, at the price of a round trip.
 
 `repeat!` is bounded and nestable, resetting child control at the specified
 parent invocation. `iteration(group)` is a typed GPU-loop-index placeholder within
@@ -131,15 +163,25 @@ cannot refresh a timestep-dependent coarse factorization.
 
 ## 4. GPU lengths, views and growth
 
-`length`/`size` are the sole logical-size queries. Kernels read prepared descriptors;
-host queries of persistent GPU-written dimensions synchronize and return ordinary
-snapshots. They never acquire graph provenance. `launchrange(a)` defers launch
-geometry without downloading a size.
+`length`/`size` are the only size queries. The size lives on the GPU, so on the CPU they
+return a `GPUInt <: Integer`. Use it like any integer:
+
+- As a launch size or kernel argument it follows the array in every run, also after
+  `cld(length(a), 64)` and similar. The kernel receives an `Int`.
+- `if length(a) > 3`, `Int(length(a))` or printing reads it. This waits only if a kernel
+  wrote the size. `Int(length(a))` keeps its value, whatever happens to the array later.
+- `GPUInt(counts, 3)` is the third entry of an integer array.
+- A method typed `::Int` or `::Dims` does not accept it. Use `::Integer`, or pass `Int(n)`.
+
+`capacity(a)` is an `Int` the CPU always knows, and sizes scratch. Give `capacity=` when a
+kernel writes the size of the array (compaction, contact lists, draw commands), because the
+GPU cannot allocate, or when runs bring inputs of different sizes. Otherwise leave it out;
+`resize!` from the CPU grows the storage by itself.
 
 ```julia
 active = MantleArray(g, Float32, 0; capacity=4096)
 app_compact!(g, active, particles, app_predicate) # application graph builder
-dispatch!(g, app_consume!, (active,), launchrange(active))
+dispatch!(g, app_consume!, (active,), length(active))
 
 function app_publish_count!(a, count)
     if KI.get_global_id().x == 1
@@ -171,7 +213,7 @@ deferred/evicted storage must be backed before publishing a GPU descriptor.
 ## 5. Inputs, snapshots and output lifetime
 
 ```julia
-input[:] = next_input_cpu                # explicit ordered per-run input store
+tokens[:] = next_tokens_cpu              # or run!(g, tokens => next) for an input
 request = call!(g, Array, output)          # declare position + arm next run
 run!(g)
 value = fetch(request)                   # submits no work
@@ -182,9 +224,9 @@ next_value = fetch(request)
 
 Recorded host-source `copyto!` captures host bytes at declaration; replay does not
 watch the original host array. Device-source copies read their graph-position
-source. `Array(a)` eagerly snapshots accepted state/pending ordered changes; it
+source. `Array(a)` reads the state after all submitted runs and host stores; it
 never runs a graph. Graph-position snapshots capture matching payload and logical
-size. GPU-controlled snapshot nodes reject; snapshot after the region instead.
+size. Inside `repeat!` and `when!` a `fetch` block receives them, once per trip.
 
 Requests bind to a fixed next-run-attempt set, including warmup. Each wanted later
 run needs a fresh request. Repeated `fetch` returns that request's original CPU
@@ -200,8 +242,8 @@ Geometry/instances are persistent logical resources; hit functions are separate.
 
 ```julia
 geometry = [TriangleGeometry(vertices, faces), ProceduralGeometry(bounds)]
-blas = BLAS(dev, geometry)                # single-geometry convenience forms exist
-tlas = TLAS(dev)
+blas = BLAS(g, geometry)                  # single-geometry convenience forms exist
+tlas = TLAS(g)
 instances = push!(tlas, blas, transforms; hitgroup=(1, 2))
 
 tlas[instances] = new_transforms
@@ -307,8 +349,8 @@ objects, scratch, tables, overlapping generations and bounded caches once. Admit
 replacement/compaction **peak** memory before dropping old storage. Compaction can
 change future refit eligibility. Failures preserve old usable generations before
 acceptance; accepted prefixes retain their tokens. Each native binding tracks its
-own accepted versions/builtcount. `free!(as)` drops the creator hold; graph/member/
-generation holds govern actual retirement and residency release.
+own accepted versions/builtcount. A BLAS or TLAS goes with the last node or TLAS that
+uses it, like an array.
 
 ## 8. Images, raster and GPU-generated work
 
@@ -322,7 +364,7 @@ clear!(frame, color, (0f0, 0f0, 0f0, 1f0))
 clear!(frame, depth, 1f0)
 draw!(frame, (color, depth), pipeline, draw_args, vertex_count)
 
-texture = Image(dev, RGBA{Float32}, 128, 128, 64; mips=4)
+texture = Image(frame, RGBA{Float32}, 128, 128, 64; mips=4)
 mip = view(texture; mip=2)                # Julia indices, native conversion internal
 sampler = Sampler(filter=:linear, address=:clamp)
 # Inside device code: sample(mip, sampler, coordinates).
@@ -337,7 +379,7 @@ UInt32 wire data; ordinary one-based BLAS face indices are converted by core.
 blend/depth/stencil/topology and typed IO. Unsupported raw features diagnose;
 qualified shared candidates must preserve requested semantics.
 
-Plain image `copyto!` is eager; `call!(g,copyto!,dst,src)` records the same operation.
+`copyto!(image, hostdata)` uploads at any time; `call!(g,copyto!,dst,src)` copies in the graph.
 MSAA color resolve is explicit; depth/stencil needs a qualified mode. Snapshotting
 multisampled storage requires resolution first. Conditional shadow updates group
 **clear and redraw** together; a skipped region preserves existing pixels.
@@ -346,10 +388,10 @@ multisampled storage requires resolution first. Conditional shadow updates group
 commands = MantleArray(frame, DrawCommand, 0; capacity=10000)
 app_declare_culling!(frame, commands)       # writes records + publishes logical size
 draw!(frame, attachments, pipeline, args, commands;
-    count=launchrange(commands), indices=indices)
+    count=length(commands), indices=indices)
 
-set = ExecutionSet(dev, programs; resources=allowed_resources)
-dispatch!(frame, set, compute_commands; count=launchrange(compute_commands))
+set = ExecutionSet(frame, programs; resources=allowed_resources)
+dispatch!(frame, set, compute_commands; count=length(compute_commands))
 ```
 
 DrawCommand/DispatchCommand are typed semantic records; core owns wire layouts and
@@ -382,27 +424,27 @@ readback. The Makie adapter performs its documented CPU layout conversion once.
 ## 10. Foreign storage and multiple devices
 
 ```julia
-# In an interop adapter, given a compatible Mantle driver/context and stream:
-a = MantleArray(compatible_dev, foreign_array; copy=false, stream=foreign_stream)
+a = input(g, cuarray)                     # no copy; also possible per run
 # withview(CuArray, a, stream) do native_a ... end  # explicit vendor-library lease
 
-transfer = Graph(destination_dev)
-call!(transfer, copyto!, destination, source)
-collective!(transfer, communicator, +, send, receive)
+front, back = Graph(first_gpu), Graph(second_gpu)
+hidden = app_layers!(front, front_layers)
+app_layers!(back, back_layers, input(back, hidden))   # copied after each run of front
+collective!(back, communicator, +, send, receive)
 ```
 
 Import retains the actual external allocation, generation, readiness and owner;
 never infer identity from pointer equality alone or pool-free foreign memory.
 Canonical byte hazards/readonly/lease restrictions are shared, while independent
-logical headers keep their own shapes/units. Reuse a MantleArray to share its GPU
+logical headers keep their own shapes/units. `input(g, a)` of a Mantle array shares its GPU
 size; reimporting a vendor header captures that header's geometry. Exporting a
 vendor view may require a coherent size checkpoint; zero-copy is not zero-sync.
 An arbitrary callback is conservatively read/write; readonly requires qualified
 effects. No lock spans vendor code; stream completion closes the lease.
 
-Only explicit transport/collectives permit different domains; ordinary mixed-
+Only inputs, explicit transport and collectives permit different devices; ordinary mixed-
 device arithmetic rejects. Peer/native or visible staged-host candidates share
-one snapshot/order/ownership protocol. `devicecopy!` is synchronous convenience.
+one snapshot/order/ownership protocol.
 Collectives require matching participants/sequences and consistent failure handling.
 Video/DPB and GL/external-image adapters use the same declared resources and explicit
 readiness/completion leases; their existing integration gates remain necessary,
@@ -411,7 +453,7 @@ not extra decoder APIs invented by this guide.
 ## 11. RNG, diagnostics and application boundaries
 
 ```julia
-rng = RNG(dev, 1234)
+rng = RNG(g, 1234)
 call!(g, rand!, rng, noise)                # explicit stream advances per execution
 Random.seed!(rng, 1234)                   # explicit reset
 submissions(g); timings(g)                # graph/queue/host-cut/sample information
@@ -440,84 +482,35 @@ Private pseudocode; these are the common implementation boundaries:
 
 ```julia
 struct MantleArray{T,N,D<:Device} <: AbstractGPUArray{T,N}
-    device::D
+    graph::Graph{D}                     # the owner
     state::ArrayState                   # logical header + canonical allocation owner
     view::Union{Nothing,ArrayView{N}}
 end
 
-# Dense same-element-type matrix multiplication is the expanded example.
-# Other shapes/operator types require their own qualified recipe methods.
-struct MatMulRecipe end
-recipe(::typeof(mul!), ::Tuple{<:MantleArray{T,2},
-                              <:MantleArray{T,2},
-                              <:MantleArray{T,2}}) where {T} = MatMulRecipe()
+# What a package can define for a function. Without a definition call! records the function;
+# mul! is then the one of GPUArrays, with its kernels.
+operation(f, args...; kw...) = nothing
 
-LinearAlgebra.mul!(C::MantleArray, A::MantleArray, B::MantleArray) =
-    _mul!(location(C, A, B), C, A, B)
-call!(target::Union{Graph,Group}, ::typeof(mul!), C::MantleArray, A, B) =
-    _mul!(target, C, A, B)
-
-function _mul!(sink, C, A, B)
-    validateuses(sink, (C, A, B))
-    validate_mul!(C, A, B)                 # shapes/alias/type policy; no GPU-size download
-    operation!(sink, mul!, (C, A, B), (C,))
-    C                                    # this definition explicitly returns C
+function call!(target::Union{Graph,Group}, f, args...; writes=nothing, kw...)
+    op = operation(f, args...; kw...)
+    op === nothing || return addnode!(target, op)          # returns the operation's output
+    recorded = record(target, f, args; kw...)              # runs f once on tagged arrays
+    recorded isa NotRecordable || return recorded
+    addnode!(target, OutsideSubmit(f, args, writes, kw))   # runs between two submits
 end
 
-function operation!(target::Union{Graph,Group}, f, args, outputs)
-    node = RegionNode(recipe(f, args), args, outputs, Origin(f, args))
-    declare!(target, node)                 # retain intent; no kernel launch here
+# In MantleBLAS: what to compute, and every way that is legal for these facts.
+struct MatMul{TC,TA,TB} <: Operation
+    C::TC; A::TA; B::TB
 end
-function operation!(dev::Device, f, args, outputs)
-    node = RegionNode(recipe(f, args), args, outputs, Origin(f, args))
-    executeeager!(materialize(eagercontext(dev), node))
-end
+operation(::typeof(mul!), C, A, B) =                       # also checks shapes and aliasing
+    supported(C, A, B) ? MatMul(C, A, B) : nothing         # nothing: GPUArrays' mul! is recorded
+struct Tiled; tile::Int; end
+variants(op::MatMul, facts) = (Tiled(16), Tiled(8))        # best guess first
+launches(v::Tiled, op::MatMul, scratch) =
+    (Launch(tiled_matmul_kernel!, (op.C, op.A, op.B, Val(v.tile)), size(op.C)),)
 
-# Minimal Candidate layout for this illustration; production metadata also
-# carries version, cost and workspace. These are code-owned values, not a registry.
-struct Candidate{F,R}
-    emit::F
-    requires::R
-end
-
-# This method connects MatMulRecipe to its implementations. Candidate metadata
-# also includes version/cost/workspace; only one candidate is expanded here.
-candidates(::MatMulRecipe) = (
-    Candidate(emit_generic_matmul!, generic_matmul_requirements),
-)
-# Tiled/tensor/native-library candidates are additional code-owned entries using
-# the SAME selector; no candidates(dev,f) policy table in each backend.
-
-function materialize(context, node::RegionNode)
-    impl = select(candidates(node.recipe), enabledfacts(context),
-                  node.args, requirements(context))
-    # select filters requirements/precision/layout/alias/workspace/control first,
-    # then uses common cost/tuning evidence. Unknown/illegal recipes reject.
-    impl.emit(context, node.args...)
-    context                              # whole emitted DAG, not last emitter return
-end
-
-function emit_generic_matmul!(context, C, A, B)
-    emit_kernel!(context, generic_matmul_kernel!, (C, A, B), launchrange(C))
-end
-# emit_kernel! writes into the private compiled command DAG; it neither appends
-# declarations to the user's Graph nor immediately submits a kernel.
-
-function generic_matmul_kernel!(C, A, B)
-    id = KI.get_global_id()
-    i, j = id.x, id.y
-    i <= size(C, 1) && j <= size(C, 2) || return
-    value = zero(eltype(C))
-    for k in 1:size(A, 2)
-        value += A[i, k] * B[k, j]
-    end
-    C[i, j] = value                       # empty inner dimension writes zero
-    nothing
-end
-# Arithmetic illustration only: reuse/refactor the existing shared GPUArrays/KA
-# kernel body in production rather than keep another generic GEMM copy.
-# Requirement predicates/shape preparation/dispatch mechanics are omitted helpers;
-# they are shared core code, not per-device numerical implementations.
+# Mantle picks while baking. Full rules: execution-contracts.md §9, "Kernel variants".
 
 function compile(g)
     ir = snapshotspecification(g)
@@ -534,17 +527,11 @@ function compile(g)
 end
 ```
 
-The explicit hookups above are ordinary Julia methods: recipe(mul!,argument_tuple)
-selects MatMulRecipe; candidates(MatMulRecipe()) names emission functions;
-materialize invokes the selected emitter; that emitter names the GPU kernel.
-The dense example is an illustrative subset, not the complete production candidate
-catalog. Additional scalar/shape/operator variants are not captured automatically.
-For a graph, materialize_regions! calls this same materialize with final enclosing
-control requirements. For eager work it is called immediately. Replay runs only
-baked commands; growth/invalidation reruns selection/emission, not the frontend.
+Mantle picks a variant while baking, with the final loop and memory requirements. Replay
+runs only baked commands.
 
-One definition/recipe serves eager and recorded execution. Recipes retain stable
-output roots and may rebuild candidate commands/workspace on invalidation. Reuse
+Operations keep stable output
+roots; growth replaces the launches and scratch of the chosen variant. Reuse
 upstream GPUArrays/KA/other bodies rather than copy them. Code-owned Julia dispatch,
 not a mutable registration service, extends known operations. Types encode device,
 elements/rank and bounded ABI/program distinctions; graph sizes, resource IDs,
@@ -579,8 +566,10 @@ WaitTimeout preserves live work, native terminal failures quarantine unsafe stat
 
 ## Tradeoffs and acceptance
 
-- **Explicit recording:** no generic capture or implicit Group adaptation. More
-  visible declarations buy predictable execution, replay and resource discovery.
+- **Everything in a graph:** Mantle can schedule, place and free only what it knows. A
+  one-off computation needs a graph too, or KernelAbstractions arrays without Mantle.
+- **Recording by running once:** `call!` takes existing code as it is, but fixes host
+  branches at that moment. Code that decides on GPU values costs a round trip per run.
 - **Persistent default:** avoids accidental data loss; libraries must classify
   scratch to gain arena reuse. Sharing scratch can serialize graphs; independent
   arenas spend more memory for overlap.

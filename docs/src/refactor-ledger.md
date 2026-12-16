@@ -161,7 +161,7 @@ Every comment and docstring checked against the code and the plan (plan,
 
 | id | item | baseline at 5c2d4c6 | status | evidence |
 |---|---|---|---|---|
-| P1.A23 | foundational Device/Graph/Group/MantleArray slice, shared operation definitions, ordinary eager methods and explicit call! lowering; raw dispatch!/run!, real holds/snapshots, no recording-device wrappers or legacy adapters | prerequisite moved forward from phases 2/3/6/8 | open | plan, Order of work fixes the dependency order; enumerate and run the phase-1 case gate |
+| P1.A23 | foundational Device/Graph/Group/MantleArray slice, shared operation definitions, ordinary eager methods and explicit call! lowering; raw dispatch!/run!, real holds/snapshots, no recording-device wrappers or legacy adapters | prerequisite moved forward from phases 2/3/6/8 | open | **Changed by F132/F134 (2026-12-16):** no direct calls on MantleArray; call! may use the recording device. plan, Order of work fixes the dependency order; enumerate and run the phase-1 case gate |
 | P1.A1 | `Kernel`/`DeviceKernel`/`KernelInfo`: one `Mantle.Kernel` per kernel at its `CodeInstance` (`GPUCompiler.cached_results`), filled in stages under its own lock: access at declaration, code at compile, per device the native handle and `KernelInfo` | - | open | |
 | P1.A2 | `compilekernel(dev, kernel, config)`/`kernelinfo` on every joined device type, filling the `Kernel`; no device-type kernel cache | - | open | |
 | P1.A3 | the per-device compile counter | - | open | |
@@ -210,8 +210,8 @@ Every comment and docstring checked against the code and the plan (plan,
 | P1.A14 | `caps(dev)` facts for `costs!` and `schedule!`: throughput per element type, memory bandwidth, transfer queue presence, cross-queue cost; the kernel compile configuration `config(dev, f)` (api.md 4.1, G3) | - | open | |
 | P1.A15 | the submission budget as core's function of `caps(dev)` facts (job timeout, whether the device drives a display); `submissionbudget` is no longer a device-type hook | 8 hits of `submissionbudget`, 5 files | open | |
 | P1.A16 | `submissions(g)`: segments and cuts, including those host nodes cause (plan, "The graph and its plan") | n/a (no definition at 5c2d4c6; the word occurs 49 times in prose) | open | |
-| P1.D21 | delete `supportspredicate` (no conditional execution) | 13 hits, 8 files | open | |
-| P1.D22 | delete conditional rendering (`vkCmdBeginConditionalRenderingEXT`, today for `repeat!`'s per-iteration flags, `vulkan/graph.jl:158, 1327`; the plan: "Mantle uses it for nothing") | 2 hits of `vkCmdBeginConditionalRenderingEXT`, 2 files; 1 of `cmd_begin_conditional_rendering_ext` | open | |
+| P1.D21 | delete `supportspredicate` as a hook; it becomes the conditional-scope fact in `caps(dev).execution` (changed 2026-12-16, F128) | 13 hits, 8 files | open | |
+| P1.D22 | replace the one-scope-per-pass use of `vkCmdBeginConditionalRenderingEXT` by the backend launch `conditional_launch!(f, b, flag)`, recorded by core once per trip. Was "delete conditional rendering"; it is the fastest single-recording method on the 7900 XTX (changed 2026-12-16, F128) | 2 hits of `vkCmdBeginConditionalRenderingEXT`, 2 files; 1 of `cmd_begin_conditional_rendering_ext` | open | |
 | P1.D23 | delete `callgroup` (launch geometry is one core calculation from `KernelInfo`; api.md Appendix A) | 21 hits, 10 files | open | |
 | P1.D24 | delete `materialize!` (explicit scratch placed by `place!`; api.md Appendix A) | 16 hits, 9 files | open | |
 | P1.D25 | delete `passbarriers` (`barriers!` is core's; api.md Appendix A) | 11 hits, 8 files | open | |
@@ -352,7 +352,7 @@ Every comment and docstring checked against the code and the plan (plan,
 | P3.D39 | delete `emitinline!` | 9 hits, 4 files | open | |
 | P3.D40 | delete `emitbarriers!` | 13 hits, 8 files | open | |
 | P3.D41 | delete `emitupdate!` | 11 hits, 4 files | open | |
-| P3.D42 | delete `withpredicate` | 11 hits, 6 files | open | |
+| P3.D42 | delete `withpredicate` (core records `conditional_launch!`, F128) | 11 hits, 6 files | open | |
 | P3.D43 | delete `openrun` (Metal's uses stay until phase 9) | 24 hits, 8 files | open | |
 | P3.D44 | delete `closerun!` (Metal's uses stay until phase 9) | 23 hits, 8 files | open | |
 | P3.D45 | delete `submitrun!` (Metal's uses stay until phase 9) | 8 hits, 3 files | open | |
@@ -416,7 +416,7 @@ Every comment and docstring checked against the code and the plan (plan,
 | P4.A7 | array state with storage kinds (`Region`, `Reserve`, `Committed`, `Evicted`, `Released`, `Unplaced`, `ArenaSlice`) and the first `resize!` (P4.A14) | - | open | |
 | P4.A8 | pending changes on sync states with a device-wide sequence (`change!`, `pendone!`, `submitwith!`, `lockexpanded`) | - | open | |
 | P4.A9 | dependents with registration after compile and marking at the change | - | open | |
-| P4.A10 | launchrange deferred geometry and internal SizedBy scratch expressions resolve from host requested shape or GPU capacity class; Base.length/size are the only logical queries | - | open | |
+| P4.A10 | length/size return GPUInt on the CPU for every array; launches and arguments that use it follow the size; internal SizedBy scratch expressions resolve from host requested shape or GPU capacity class (F139) | - | open | |
 | P4.A11 | dynamic launch extents for resizable arrays, plus explicit loop/when control; indirect where supported, capacity predication otherwise | - | open | |
 | P4.A12 | compiler-inferred device Base.resize! metadata-write effect; Base.length/size query prepared descriptors; no public size-cell handle | - | open | |
 
@@ -432,7 +432,7 @@ Every comment and docstring checked against the code and the plan (plan,
 | P4.D8 | delete `unlisten_moves!` | 3 hits, 2 files | open | |
 | P4.D9 | delete the pointer-to-inline-copy argument layout (Lava's entry wrapper and Mantle's packer) | - | open | |
 | P4.D10 | delete `graph/packing.jl`'s patch half and Vulkan's `Recording.patches` | - | open | |
-| P4.D11 | delete `DeviceRange(count; max)`; the one-argument `DeviceRange(a)` is dropped too, `launchrange(a)` is the one name | 64 hits of `DeviceRange` (both forms), 18 files | open | |
+| P4.D11 | delete `DeviceRange(count; max)`; the one-argument `DeviceRange(a)` is dropped too; a launch size is `length(a)`, `size(a)` or a number calculated from them, `GPUInt(counts, i)` for an entry (F139) | 64 hits of `DeviceRange` (both forms), 18 files | open | |
 
 | id | item | baseline at 5c2d4c6 | status | evidence |
 |---|---|---|---|---|
@@ -466,7 +466,7 @@ Every comment and docstring checked against the code and the plan (plan,
 | P4.A31 | the applying submission allocates before its locks (`prepare!`: storage or pages for a Resize, a structure's capacity, restore storage) and applies in sequence order (`submitwith!` with `stepsof`); Again if what it prepared no longer fits; every submitter on this path (`submitapplying`, run stages) | - | open | |
 | P4.A32 | host resize or inferred device resize selects dynamic geometry; size-writer ABI capabilities and descriptor epochs are internal; compatible handle moves rerecord dependent parts | - | open | |
 | P4.A33 | a `GPURef` is one slot in device memory whose address plans and groups of draws bake; `r[] = v` a scheduled store | - | open | |
-| P4.A34 | Base.length/size query logical size; host GPU-size queries synchronize and return snapshots; graph geometry/recipes use prepared size dependencies; device resize! stays within capacity and allocates nothing; checked invalid dimensions reject | - | open | |
+| P4.A34 | Base.length/size query logical size; on the CPU a GPUInt that is read when its value is needed, with the size as of the query (F139); graph geometry/recipes use prepared size dependencies; device resize! stays within capacity and allocates nothing; checked invalid dimensions reject | - | open | |
 | P4.A35 | the last hold's phase-4 half: pending changes dropped (their upload regions retired), the array off the eviction list, the cell released | - | open | |
 | P4.G4 | qualify canonical size effects through AScanner chains, repeated metadata writes, checked producer descriptors and prepared consumer extents; migrate KL-01–10 and implement KL-11–16 | - | open | execution-contracts.md §15; KL-11–16 specified, not implemented; existing P4.A3/A10/A11/A12 and P6.A24 |
 | P4.T1 | benchmarks before P4.A32: re-record cost at 100, 1 000 and 5 000 draws, and pulled indices against indexed draws, on NVIDIA, AMD and the M5 (`experiments/draw_bench/`) | - | open | |
@@ -544,7 +544,7 @@ Every comment and docstring checked against the code and the plan (plan,
 |---|---|---|---|---|
 | P6.A1 | complete the MantleArray AbstractGPUArray interface with its one owning Mantle Device; graph recording explicitly names Graph/Group at operation calls; minimal types/entries are P1.A23 | - | open | |
 | P6.A2 | core's KA backend and GPUArrays interface (`storage`, `copy`, `derive`, `mapreducedim!`) | - | open | |
-| P6.A3 | one shared operation definition/recipe with ordinary eager frontend and thin call!(Graph/Group,f,args...) frontend; capability selection/materialization is shared, graph choices retained for replay | - | open | |
+| P6.A3 | one shared operation definition/recipe with ordinary eager frontend and thin call!(Graph/Group,f,args...) frontend; capability selection/materialization is shared, graph choices retained for replay | - | open | **Changed by F134:** no direct frontend on MantleArray. |
 | P6.A4 | the selection table (the Vulkan GEMM/GEMV selection out of `vulkan/array/gemm.jl`, `basealignment` in the key) | - | open | |
 | P6.A5 | optional rewriters | - | open | |
 | P6.A6 | `devicearg` | - | open | |
@@ -605,8 +605,8 @@ Every comment and docstring checked against the code and the plan (plan,
 | P6.A11 | images as resources (`Image`, stores, copies, `Array(img)`), one format table per device type (`imageformat`), the sampler table (`samplerentry!`) | - | open | |
 | P6.A12 | `clear!`/`draw!`/`when!` on a graph or group as nodes into a target (window, image, or tuple); compile forms the render passes (`formpasses!`: clears and draws into the same targets with no reader between them; load operations from clears, store operations from liveness); index arrays through `bindindices!`; `when!` draws, one per call with a `Bool` flag (indirect, the count multiplied by the flag); eager `draw!(dev, …)` as its own pass; the scene rectangle as one array per scene applied in the vertex stage | - | open | |
 | P6.A16 | groups of draws as pieces: a group whose nodes are draws into one pass is compiled and recorded on its own; a new one at a place inside a pass with its targets, draws declared into one, its `delete!` and a `sort!` of such groups are applied by the next run (`applychanges!`/`updatepieces!`: compile and record the piece, its argument region and cell-copy entries, its registration; the list part re-recorded), any other change recompiles; the head's cell-copy table a resizable array launched indirectly; a fixed barrier at every pass start; device-type verbs `recordpiece`, `emitpieces!` (Vulkan secondaries with dynamic rendering, Metal ICB per piece); gate: insert/delete latency at 100, 1 000, 5 000 plots satisfies RM-06 (2x the 100-plot median + 1 ms); the flat pass-list rewrite is linear and batched once per run, a visibility change records nothing, a large mesh's draw time equal to a pass with only that mesh | - | open | |
-| P6.A17 | KA backend is the owning Mantle Device; ordinary KA/broadcast calls remain eager. Supported recorded functions lower via call! and shared recipes; raw kernels explicitly dispatch! to target; graph workspace names its constructor target | - | open | Explicit-routing user ruling: experiments/review-2026-10-29/explicit-routing-ruling.json; original historical reports/archives preserved; implementation remains open. |
-| P6.A18 | adapt(dev,x) handles device/data conversion only; Graph/Group adaptation rejects. Nodes directly share device-owned arrays; no returned routing aliases | - | open | Explicit-routing user ruling: experiments/review-2026-10-29/explicit-routing-ruling.json; original historical reports/archives preserved; implementation remains open. |
+| P6.A17 | KA backend is the owning Mantle Device; ordinary KA/broadcast calls remain eager. Supported recorded functions lower via call! and shared recipes; raw kernels explicitly dispatch! to target; graph workspace names its constructor target | - | n/a | **Replaced by F134:** launching on a MantleArray outside call!/dispatch! throws; direct KA calls use vendor arrays. Explicit-routing user ruling: experiments/review-2026-10-29/explicit-routing-ruling.json; original historical reports/archives preserved; implementation remains open. |
+| P6.A18 | adapt(dev,x) handles device/data conversion only; Graph/Group adaptation rejects. Nodes directly share device-owned arrays; no returned routing aliases | - | n/a | **Replaced by F132/F133:** adapt(g,x) moves arrays into a graph; other graphs use input(g,a). Explicit-routing user ruling: experiments/review-2026-10-29/explicit-routing-ruling.json; original historical reports/archives preserved; implementation remains open. |
 | P6.A19 | one MantleArray{T,N,D}, D the owning Device; views share root. Lifetime, readonly, unified, resizing and imported ownership are runtime resource facts; construction target never selects later operation routing | - | open | |
 | P6.A20 | `readonly = true`: a reference to the host array for restores; writes throw at the call from the access `dispatch!` derives at declaration | - | open | |
 | P6.A21 | checked producer writes and device resize! validate allocation bounds without raw unchecked stores; retain bounds-error/unsafe-escape semantics and native error qualification | - | open | |
@@ -616,7 +616,7 @@ Every comment and docstring checked against the code and the plan (plan,
 | P6.D40 | delete `pass!` (the hand-recorded path) | 22 hits, 9 files | open | |
 | P6.D41 | delete `PassRecorder` | 10 hits, 2 files | open | |
 | P6.D42 | delete `viewport!` | 10 hits, 3 files | open | |
-| P6.D43 | delete `blit!` as an eager call (becomes an eager `draw!(dev, …)`) | 14 hits, 9 files | open | |
+| P6.D43 | delete `blit!` as an eager call (becomes an eager `draw!(dev, …)`) | 14 hits, 9 files | open | **Changed by F132:** blit! goes; there is no draw!(dev, …). |
 | P6.D44 | delete `SampledTexture` | 16 hits, 7 files | open | |
 | P6.D51 | delete `readback_framebuffer` | 35 hits, 8 files | open | |
 | P6.D52 | delete `readback_target` | 21 hits, 4 files | open | |
@@ -627,11 +627,11 @@ Every comment and docstring checked against the code and the plan (plan,
 |---|---|---|---|---|
 | P6.R1 | `compile_draw` becomes `compiledraw(dev, pipeline, argtypes, formats)` (api.md Appendix A) | 35 hits, 13 files | open | |
 | P6.R2 | `makeimage` becomes `placeimage` behind `Image(dev, T, dims...)` (api.md Appendix A) | 7 hits, 5 files | open | |
-| P6.D54 | delete the eager `mul!`/`norm` code in `vulkan/array/` (their kernels become candidates; plan, Eager work, "Goes") | - | open | |
+| P6.D54 | delete the eager `mul!`/`norm` code in `vulkan/array/`: GPUArrays supplies `mul!`, recorded by call!, and MantleBLAS the faster variants (user decision 2026-12-16) | - | open | |
 | P6.D55 | delete `use` (plan, Operations, "Deleted"): at 5c2d4c6 only the export at `Mantle.jl:452` and comments remain | - (the word `use` is prose) | open | |
 | P6.D56 | delete `argtype`, `devicebuffertype` (`devicearg(dev, a)` is the one conversion; api.md Appendix A) | 10 + 11 hits, 6 + 5 files | open | |
 | P6.D57 | delete `deviceslice`, `deviceview` (`devicearg` resolves views in one place) | 7 + 28 hits, 5 + 13 files | open | |
-| P6.D58 | delete `devicearray` (`MantleArray(dev, data)`) and `isdevicearray` (dispatch on `MantleArray`) | 41 + 11 hits, 11 + 6 files | open | |
+| P6.D58 | delete `devicearray` (`MantleArray(dev, data)`) and `isdevicearray` (dispatch on `MantleArray`) | 41 + 11 hits, 11 + 6 files | open | **Changed by F132:** the replacement is MantleArray(g, data). |
 | P6.D59 | delete `download` (eager host reads use Array/copyto!; graph results use Readback) | 58 hits (the word in prose included), 22 files | open | |
 | P6.D60 | delete `indexbuffer` (indices are a `MantleArray` bound by `bindindices!`; zero-based wire indices, execution-contracts.md §7) | 20 hits, 9 files | open | |
 | P6.D61 | delete `Framebuffer`, `colorimage`, `depthimage` (render targets are `Image`s and windows) | 50 + 9 + 9 hits, 16 + 6 + 6 files | open | |
@@ -905,7 +905,7 @@ Every comment and docstring checked against the code and the plan (plan,
 | P11.A16 | RayMakie: render objects' finalizers push their hold drops through the pool's inbox | - | open | |
 | P11.A17 | MantleToolbox: load is a call: load-time transposes, `hoistconstants` and quantization become one load graph per model (plan, "What removes every split", item 10) | 37 hits of `hoistconstants`, 11 files (MantleToolbox 2f0c3ed) | open | |
 | P11.D17 | GPUFiltering: its internal `synchronize` and readbacks go (plan, "What removes every split", item 2) | 22 hits of `synchronize`, 12 files (MantleToolbox 2f0c3ed, `GPUFiltering/`) | doing | the `synchronize` calls are gone (MantleToolbox c2f859b; 3 hits left at 1018c51, all comments); readbacks remain in `goodfeatures` (`features.jl:86`) and `fitaffine`/`fithomography` (`flow.jl:117`, `:333`, fits on the CPU over the flow field), which need device reductions |
-| P11.D18 | GPUFiltering replaces launch! with shared dispatch!(target,...), retaining explicit Device/Graph/Group forwarding; no-target KA calls remain eager. Workspace uses MantleArray(target,...;scratch=true), never a graph inferred from output arrays | 31 hits of `launch!(`, 12 files (MantleToolbox 1018c51, `GPUFiltering/src`) | open | GPUFiltering depends on Mantle directly since 1018c51 |
+| P11.D18 | GPUFiltering replaces launch! with shared dispatch!(target,...), retaining explicit Device/Graph/Group forwarding; no-target KA calls remain eager. Workspace uses MantleArray(target,...;scratch=true), never a graph inferred from output arrays | 31 hits of `launch!(`, 12 files (MantleToolbox 1018c51, `GPUFiltering/src`) | open | **Changed by F134:** target is a Graph or Group; no direct KA calls on MantleArray. GPUFiltering depends on Mantle directly since 1018c51 |
 | P11.D19 | Paperhawk (github.com/SimonDanisch/Paperhawk.jl): `DeviceArrays` (`src/gpu.jl`) goes | not checked out here: count at its port | open | |
 | P11.D20 | `Mantle.storage(...)` calls go in Paperhawk, PPOCRRunner and UVDocRunner (`MantleArray` is the array; P6.D58 for `devicearray`) | 10 hits, 2 files in PPOCRRunner/UVDocRunner (MantleToolbox 1018c51); Paperhawk: count at its port | open | |
 | P11.A18 | Paperhawk one graph per semantic call with nested reusable regions; persistent outputs/explicit scratch and coherent dynamic snapshots replace manual step-plan partitioning | - | open | |
@@ -938,7 +938,7 @@ phase that needs it resolved.
 | F4 | bounded nonblocking profiling and canonical recording counters | before phase 1 (the split may not use it) | doing | execution-contracts.md §10 fixes dual variants, one pending sample, ring64, timestamps and counters; native timer qualification remains |
 | F5 | core token-snapshot waitidle and admission-closed native teardown | before phase 3 | doing | execution-contracts.md §6: waitnativeidle!(ch); no present-completion inference; implement teardown |
 | F6 | recycle native command/graph/packet objects only after last-use tokens | before phase 3 | doing | execution-contracts.md §3 fixes endpoint ownership and finish/prepare/enqueue separation; native qualification remains |
-| F7 | explicit copies between devices with synchronous snapshot/read-store baseline | before phase 6 | doing | execution-contracts.md §12 fixes devicecopy!; graphs stay in one device domain; qualified peer paths optional |
+| F7 | explicit copies between devices with synchronous snapshot/read-store baseline | before phase 6 | n/a | **Replaced by F133:** devicecopy! goes; inputs or call!(g,copyto!,dst,src) copy between devices. execution-contracts.md §12 fixes devicecopy!; graphs stay in one device domain; qualified peer paths optional |
 | F8 | SelectionKey/Candidate and independent-reference tuning harness | before phase 6 | doing | execution-contracts.md §9 fixes representation, validity, aliasing, private state and timing/publication; implement shared harness |
 | F9 | window API: GLFW hints, the default colour space and format, the `vsync` default | before phase 7 | doing | execution-contracts.md §§3/4/6 fixes core schema, colour/vsync and native open/surface contracts; native implementation/GLFW platform hints still require qualification |
 | F10 | driver-object byte counts, unknown accounting and destruction signatures | before phase 2 | doing | execution-contracts.md §3: objectbytes/destroy!; §13 bounded idle caches; native implementations remain |
@@ -957,12 +957,12 @@ phase that needs it resolved.
 | F21 | complete placeimage/recycle! contracts | before phases 2 and 3 | doing | execution-contracts.md §3: imagerequirements/placeimage spec, dedicated constraints and endpoint recycling; implement native paths |
 | F22 | record-state guard and compiler-origin source-cell isolation | before phase 4 | doing | execution-contracts.md §14; THR-04 negative guard control and KL-10 real origin audit gates; qualify compiler output |
 | F28 | the baseline column counts names at 5c2d4c6, 133 commits before the frozen head f6e359a; recount (rows added already count at f6e359a) | phase 0 | open | |
-| F29 | Lava's eager launch costs about 24 µs per dispatch (SAM 2 encoder on the RTX 4000 Ada, `experiments/eager-vs-graph/`); eager stays a first-class path, so find where it goes | phase 1 | open | |
+| F29 | Lava's eager launch costs about 24 µs per dispatch (SAM 2 encoder on the RTX 4000 Ada, `experiments/eager-vs-graph/`); eager stays a first-class path, so find where it goes | phase 1 | open | **Changed by F134:** Mantle has no direct launch path any more; this cost matters only for Lava's own KernelAbstractions backend. |
 | F31 | Lava d688952's RADV/ACO workaround (`foldedoffset.jl`, negative address constants kept off split loads) runs on every device: it costs ~9% of Qwen-Image's VAE decode on the RTX 4000 Ada (1.138 s without, 1.246-1.254 s with) and ~1% on the 7900; decide whether it becomes a per-device compile setting through `config(dev, f)` (F3) | phase 1 | open | A/B, `experiments/bugfix/env-newest/BASELINE.md` |
 | F32 | bounded default workgroups preserve caller geometry and kernel legality | phase 1 | doing | execution-contracts.md §9 fixes target256/2-D16x16/3-D8x8x4 bounded heuristic; image/collective performance qualification remains |
 | F33 | preserve atomic load/store/fence semantics; lower sequential consistency to the strongest Vulkan ordering | phase 1 | done | Lava demotion removed; atomic load/store/fence emission and independent CAS orderings verified; order-dropping Atomix overrides removed, Device scope preserved and its native feature queried/enabled. experiments/atomic-ordering-2026-10-21 contains permanent compiler regressions, complete Lava suite results and four-device native visibility qualification. Sequential consistency, which plain Atomix requests, lowers to acquire/release for RMW, CAS success and fences, acquire for loads and CAS failure, release for stores; execution-contracts.md records the lost total order. Scope/type/feature eligibility remains F42; this is not universal hardware qualification |
 | F34 | NVIDIA kernels in PTX inside Vulkan command buffers (`VK_NV_cuda_kernel_launch`, provisional): `cp.async` ran correctly on Vulkan device addresses on the RTX 4000 Ada (`experiments/interop/`); a separate CUDA context costs 80-175 µs per hand-off, HIP imports Vulkan memory but no semaphores (ROCm 7.2.1). Whether a PTX kernel node goes into the plan is open | phase 10 | open | |
-| F35 | composed model/library emission explicitly uses call!/raw node primitives with its Graph/Group target; unsupported Julia functions reject rather than capture/eager-execute or become CPU callbacks | phases 0/6/11 | doing | Explicit-routing user ruling: experiments/review-2026-10-29/explicit-routing-ruling.json; original historical reports/archives preserved; implementation remains open. |
+| F35 | composed model/library emission explicitly uses call!/raw node primitives with its Graph/Group target; unsupported Julia functions reject rather than capture/eager-execute or become CPU callbacks | phases 0/6/11 | doing | **Changed by F134:** a function without a definition is recorded, or runs between two submits. Explicit-routing user ruling: experiments/review-2026-10-29/explicit-routing-ruling.json; original historical reports/archives preserved; implementation remains open. |
 
 
 ## Document review follow-up (2026-10-20)
@@ -1032,7 +1032,7 @@ experiments/review-2026-10-29/plan-reconciliation.json.
 | F81 | persistent default and explicit scratch=true independent of device ownership and operation target; multiple graphs directly reference the same persistent leaf | phases 1/2/4/6 | open | MR-06; §16.1; constructors/KA defaults, scratch escape and replay/recompile gates open |
 | F82 | same-array native import with retained allocation owner, canonical alias generation and explicit stream handoff | phases 2/6/8/10 | open | MR-07; §16.6; CUDA.jl allocation/alias/free-in-flight native qualification open |
 | F83 | conditional clear+draw region preserves inactive outputs and resets active shadow/depth | phases 1/6/7/9 | open | MR-08; §16.7; moved/removed occluders and exact conditional-clear format/sample qualification open |
-| F84 | one recorded-call frontend forwards explicit targets through shared broadcast/KA/library definitions; no array routing context or silent parent/eager fallback | phases 1/6/11 | open | Explicit-routing user ruling: experiments/review-2026-10-29/explicit-routing-ruling.json; original historical reports/archives preserved; implementation remains open. |
+| F84 | one recorded-call frontend forwards explicit targets through shared broadcast/KA/library definitions; no array routing context or silent parent/eager fallback | phases 1/6/11 | open | **Changed by F134:** same entry, now with the recording device inside call!. Explicit-routing user ruling: experiments/review-2026-10-29/explicit-routing-ruling.json; original historical reports/archives preserved; implementation remains open. |
 | F85 | nested structured control retained until native/core encoding choice, with lexical reset and bounded fallback costs | phases 1/9/10/11 | open | MR-10/11; §16.3; Newton/Krylov/line-search and decoder plan-size qualification open |
 | F86 | eligible closed library/communication recordings with explicit workspaces/resources/control limits | phases 1/6/9/10 | open | MR-13; §§3/16.3; no consumer stream-capture path; native adapter/allocator qualification open |
 | F87 | priority independent from share_scratch; logical queue lanes can map to same-kind independent endpoints | phases 2/3 | open | MR-14; plan Queues; overlap/budget/latency qualification open |
@@ -1057,9 +1057,9 @@ Evidence: experiments/review-2026-10-29/api-ergonomics-audit.json.
 
 | id | item | needed by | status | evidence |
 |---|---|---|---|---|
-| F100 | call!(target,Array,a) declares a new recorded snapshot; Readback(previous_recorded_future) requests that output again; ordinary eager Array(a) uses the same core copy protocol | relevant B1–B4 slice | open | AE-01; MWE-01; target reconciled, implementation/native qualification remains open |
+| F100 | call!(target,Array,a) declares a new recorded snapshot; Readback(previous_recorded_future) requests that output again; ordinary eager Array(a) uses the same core copy protocol | relevant B1–B4 slice | open | **Changed by F135:** a fetch block requests its futures itself. AE-01; MWE-01; target reconciled, implementation/native qualification remains open |
 | F101 | Graph owns pending output IDs/requests; compatible replacement rebinds them, submitted futures retain old staging. | relevant B1–B4 slice | open | AE-02; MWE-01; target reconciled, implementation/native qualification remains open |
-| F102 | arrays own one Device; standard Array/copyto!(host,...) are eager, recorded snapshots use call!(target,Array,a); no public eager Readback(array) or graph inference | relevant B1–B4 slice | open | AE-03; MWE-01, MWE-07; target reconciled, implementation/native qualification remains open |
+| F102 | arrays own one Device; standard Array/copyto!(host,...) are eager, recorded snapshots use call!(target,Array,a); no public eager Readback(array) or graph inference | relevant B1–B4 slice | open | **Replaced by F132** for ownership; Array/copyto! from the host stay. AE-03; MWE-01, MWE-07; target reconciled, implementation/native qualification remains open |
 | F103 | persistent data initializes once; explicit scratch data initializes each owner-region execution; same-run nodes and recorded Array snapshots use the same resource without adaptation | relevant B1–B4 slice | open | AE-04; MWE-01; target reconciled, implementation/native qualification remains open |
 | F104 | Julia one-based image views infer an appropriate aspect; document window constructor; color volume example uses RGBA, preserving existing Float32 depth convention. | relevant B1–B4 slice | open | AE-05; MWE-06; target reconciled, implementation/native qualification remains open |
 | F105 | return contracts are defined per shared operation, never inferred from !; mul! returns original C, recorded Array returns a future, without recording-context aliases or a universal-future rule | relevant B1–B4 slice | open | Explicit-routing user ruling: experiments/review-2026-10-29/explicit-routing-ruling.json; original historical reports/archives preserved; implementation remains open. |
@@ -1070,10 +1070,14 @@ Evidence: experiments/review-2026-10-29/api-ergonomics-audit.json.
 
 ### Required suite expectation migrations
 
+Changed on 2026-12-16: fetch blocks and calls between two submits are allowed under device
+control (F135), arrays are shared between graphs through inputs (F133), and tests that call
+array functions directly on MantleArray move to call! (F134).
+
 - Existing size tests retain their logical-length/capacity/snapshot invariants;
   replace public writable size-handle arguments with inferred kernel resize!.
-  Host GPU-size queries synchronize and return snapshots; graph recipes/geometry
-  retain explicit prepared dependencies, without recovering provenance from Ints.
+  Host size queries return a GPUInt that is read when its value is needed (F139); graph
+  recipes/geometry that use it keep the dependency. An Int made from it is fixed.
   KL-05 becomes checked invalid-size rejection, without implicit growth/clamping.
 - Repeated-region tests must accept internal prepare nodes, nested Groups/loops,
   eligible library/copy/build/render constructions and ordinary Group host callbacks;
@@ -1096,6 +1100,10 @@ Evidence: experiments/review-2026-10-29/api-ergonomics-audit.json.
 
 ## Explicit recording target ruling (2026-10-29)
 
+Replaced on 2026-12-16 by F132-F135: graphs own arrays, other graphs use inputs, and there
+are no direct array calls on MantleArray. Still valid: an array never selects a graph, and
+every entry that adds work names its Graph or Group.
+
 This user-confirmed rule supersedes the earlier adaptation/returned-binding
 recommendations in the historical review reports. Read this ruling before older
 source/review patterns: arrays own one Device; nodes own Graph/Group membership.
@@ -1105,8 +1113,8 @@ is claimed by correcting these specifications.
 
 | id | item | needed by | status | evidence |
 |---|---|---|---|---|
-| F110 | remove recording-device wrappers/adaptation/returned routing aliases; ordinary eager interfaces remain Julia-compatible and supported graph operations explicitly use call! | B1/B2/B5 | open | explicit-routing-ruling.json; MWE-01/04/07; docs/sketches corrected, runtime migration pending |
-| F111 | coherent call!(target,Array,a) versus standard eager Array(a), explicit host size snapshots, shared library/KA emission and same-resource multi-graph use | B1/B2/B5 | open | explicit-routing-ruling.json; same fixed MWE catalog; no hidden graph inference or scalar-readback tracking |
+| F110 | remove recording-device wrappers/adaptation/returned routing aliases; ordinary eager interfaces remain Julia-compatible and supported graph operations explicitly use call! | B1/B2/B5 | n/a | **Replaced by F134:** call! records where possible (agreed 2026-12-16); that the recording device stays inside call! is proposed, not confirmed. explicit-routing-ruling.json; MWE-01/04/07; docs/sketches corrected, runtime migration pending |
+| F111 | coherent call!(target,Array,a) versus standard eager Array(a), explicit host size snapshots, shared library/KA emission and same-resource multi-graph use | B1/B2/B5 | open | **Changed by F133:** several graphs use one array through inputs. **Changed by F139:** host sizes are GPUInts. explicit-routing-ruling.json; same fixed MWE catalog; no hidden graph inference or scalar-readback tracking |
 
 ## Shared operation layer and capability selection (2026-10-29)
 
@@ -1120,8 +1128,8 @@ Implementation/qualification remains open; the eight-MWE/five-batch schedule sta
 | id | item | needed by | status | evidence |
 |---|---|---|---|---|
 | F112 | shared Mantle operation layer owns enabled device/compiler capability intersection, semantic/layout/shape/alias/workspace and recording/control eligibility, measured candidate choice and invalidation for BOTH eager and recorded execution | B1/B2/B4 | open | execution-contracts §9; MWE-04/08; native facts/encoders only in backends; no duplicate policy |
-| F113 | ordinary eager signatures plus call!(Graph/Group,f,args...), known-operation lowering and explicit per-definition returns; no arbitrary Julia capture, name-based return guessing or automatic CPU/eager fallback | B1/B2/B5 | open | execution-contracts §16.1; MWE-04; mul! returns C by its shared body, not because of !; hostcall! remains actual replay-time CPU work |
-| F114 | recorded Array conversion via call! and standard blocking eager Array share one snapshot recipe; retain stable recorded output/replay lifecycle without a separate eager Readback(array) operation | B1/B2/B3 | open | API Graph readback futures; MWE-01/06; pending requests survive compatible recompile, submitted futures survive teardown |
+| F113 | ordinary eager signatures plus call!(Graph/Group,f,args...), known-operation lowering and explicit per-definition returns; no arbitrary Julia capture, name-based return guessing or automatic CPU/eager fallback | B1/B2/B5 | n/a | **Replaced by F134/F135:** call! records or runs between two submits; CPU work is a fetch block; hostcall! goes. execution-contracts §16.1; MWE-04; mul! returns C by its shared body, not because of !; hostcall! remains actual replay-time CPU work |
+| F114 | recorded Array conversion via call! and standard blocking eager Array share one snapshot recipe; retain stable recorded output/replay lifecycle without a separate eager Readback(array) operation | B1/B2/B3 | open | **Changed by F135:** also inside repeat! and when! Groups. API Graph readback futures; MWE-01/06; pending requests survive compatible recompile, submitted futures survive teardown |
 
 ## Use-case review of the shared operation layer (2026-10-29)
 
@@ -1158,7 +1166,7 @@ the remaining semantic review is finished. Existing batch/MWE gates still apply.
 The same use-case review records a warmup/rearm example and bounded result-retention
 requirements for F117, a minimum known-operation catalog including ordinary sum!
 device-array outputs for F115, and corrected owner-local scratch wording for F116.
-Streamed immutable-source weights reject writes/resize via shared readonly effects.
+Read-only arrays with a kept source reject writes/resize via shared readonly effects.
 Capacity is a usable allocation bound, not resident-byte accounting: unplaced or
 evicted storage retains the backing requirement, and core must establish backing
 before publishing a GPU descriptor. Unbacked virtual spare is never capacity.
@@ -1235,11 +1243,68 @@ claim is justified by documentation checks or scalar models alone.
 | F127 | AS sizing/growth/scratch/compaction/parent generations follow one complete memory policy | B3 AS ownership/materialization, B5 scenes | open | Design specified in execution-contracts §16.5: full native signatures, per-operation scratch, correct Update eligibility, out-of-place peak admission, parent repair, explicit maintenance and retirement. MWE-03/05/08 and actual Metal/Vulkan memory/lifetime/performance qualification remain open. |
 
 
-### Explicit CPU entry and numerical hookup (2026-10-30)
+### Baking rewrites loops for the device (2026-12-16)
 
-User ruling: hostcall!(target,f,args;writes) declares actual replay-time CPU work;
-the public dispatch!/HostCall wrapper form is removed. The guide/internals now
-connect mul! frontends to a typed recipe, a code-owned candidate set, common
+User ruling: Mantle owns how a graph runs. Backends only implement the launches their
+driver offers. Baking rewrites the graph from the device's facts; recording decides nothing.
+
+| id | item | needed by | status | evidence |
+|---|---|---|---|---|
+| F128 | `rewrite_loops` in baking (native loop, skipped, empty, gated, split and batch), chosen from facts and measured costs; every allowed rewrite forced in the same tests | B2/B4 control | open | Design in execution-contracts §3 with RTX 4000 Ada and RX 7900 XTX numbers. Metal, CUDA, HIP and WebGPU costs not measured. A core task submits later parts, run! returns at once (user decision). Extends F120 |
+
+
+### Kernel variants and tuning for all packages (2026-12-16)
+
+User ruling: Mantle has one API for capability-based kernel generation and tuning,
+used by every package. Packages offer variants, baking picks one.
+
+| id | item | needed by | status | evidence |
+|---|---|---|---|---|
+| F129 | `Operation`, `operation`, `variants`, `launches`, `choose`, `tune!`, shipped tables; replaces recipe/candidates/Candidate/SelectionKey in all documents and sketches | B2, B4 and phase 6 | open | Design in execution-contracts §9. A prototype on today's Mantle ran MantleBLAS's GEMM and a particle scatter directly and recorded on two GPUs. Open: who supplies `mul!`, MantleBLAS's tuning protocol, vendor libraries, variants inside GPU loops. Extends P6.A3, P6.A4, F112 |
+
+
+### WebGPU and graph export (2026-12-16)
+
+User ruling: WebGPU is a normal, full device. Mantle bakes without the target GPU present and
+exports graphs with named inputs and outputs; JavaScript calls a whole graph by name.
+
+| id | item | needed by | status | evidence |
+|---|---|---|---|---|
+| F130 | WebGPU device on the same contracts (compute, graphics, window), replacing `ext/MantleWebGPUExt`. P8.D23 removes only the name `WebGPUAPI`, not the device | phase 8 | open | The extension (5,867 lines) was added on 2026-11-27, after this plan. RayMakie and MantleToolbox use it |
+| F131 | bake from a stored facts record without a GPU; `export!` with named inputs and outputs, shared arrays, separate weight files, and errors at export for work that needs the host | F130, F128, F129 | open | Inputs per run are F133. Design in execution-contracts §3. Replaces MantleToolbox's `DemoApp/web/capture.jl` and the host loops rewritten by hand in JavaScript. Open: fetch blocks supplied by the page |
+
+
+### Graphs own arrays, inputs connect graphs, CPU work in the graph (2026-12-16)
+
+User rulings, from the review against the real use cases
+(VideoEdit/experiments/mantle-plan-review/findings.md):
+
+- A graph owns its arrays and knows when one is unused; then it is freed. Only the graph
+  has a finalizer.
+- Outputs of a graph are inputs of other graphs. Code without a graph uses
+  KernelAbstractions arrays and not Mantle.
+- call! is for Julia functions that run GPU code. CPU work, and decisions made on the CPU,
+  are fetch blocks. The name hostcall! goes.
+- Streaming is one graph with one run!. Memory is shared between graphs by a global rule.
+
+Nothing here is implemented. Only the recording device and the launch variants have
+prototypes (experiments/recording-device, experiments/kernel-selection).
+
+| id | item | needed by | status | evidence |
+|---|---|---|---|---|
+| F132 | Arrays, GPURef, RNG, images, BLAS and TLAS belong to a graph; freed at the next run! after their last node is deleted; no creator hold, free!(a), do-block form or array finalizer; clear error on a freed array | B1 | open | execution-contracts §16.1; MWE-01. Replaces about 200 lines of manual frees in the packages, half of them temporaries of one-shot graphs in GPUMeshing and Trellis2 |
+| F133 | `input(g, a)`, `input(g, T, dims...; capacity)`, `run!(g, input => x)`, `wait(g)`; ordering between graphs; copies between devices; overlap/size/type checks before submission | B1, devices in B4 | open | execution-contracts §16.1; MWE-01/07. Used by cached video frames, several sessions of one model, two GPUs, preview and export, named browser inputs. Open: cost of address slots per run against one plan per array is not measured |
+| F134 | `call!` three ways: operation, recording device inside call! only, between two submits; submissions(g) shows the last; direct calls on MantleArray throw | B2 | open | execution-contracts §16.1; MWE-04. Prototype: mul!, sort, scan, reduction and broadcast recorded on two GPUs. Not tried: libraries that branch on GPU values in the middle |
+| F135 | `fetch(values...; writes) do` as a graph node: results as kernel arguments, sizes and flags; runs ahead for later trips; several instances of trip-local scratch; futures inside loops | B2, with F128's split loops | open | execution-contracts §16.3; MWE-02. The Centroids k-means was written against this on paper; the same two-slot ring exists nine times by hand today |
+| F136 | Memory between and inside runs: needed again last goes first, then priority and last use, data with a source first among equals; copies out and in are baked; vendor pools are asked to release memory. `streamed=true` goes, `readonly=true` accepts memory-mapped files | B2 | open | execution-contracts §12. Extends the eviction rows of phase 2. Not measured |
+| F137 | Still missing in this model: GPU error reports, compiling before the first run | B2 | open | findings.md P10, P29. Sort, scan and launch sizes from one entry moved to F138 |
+| F138 | Library functions in four steps: record as is; `capacity(a)` for scratch and no decision by the length; a launcher around its kernels, found by dispatch on recorded arrays; between two submits. Mantle's launchers for fill!, broadcast, map!, reverse!, scan and sort of arrays whose size the GPU writes | B2, F139 | open | User decision of 2026-12-16; execution-contracts §9. Prototype with AcceleratedKernels' scan and radix sort correct on two GPUs, with times. Open: reductions and min/max, more than one dimension, `by`/`lt`/`sort_by_key!`, other backends, upstream changes in KernelAbstractions and AcceleratedKernels |
+| F139 | `GPUInt <: Integer` as the result of length/size on every MantleArray, read by the CPU only when needed; `GPUInt(counts, i)`, `GPUInt(fetch result)`, `GPUValue(f, xs...)`. Replaces launchrange, FromGPU and `DeviceRange` (P4.D11) | B2 | open | User decision of 2026-12-16; execution-contracts §16.1. Prototype on two GPUs: 11 library calls record with it, GPUArrays unchanged, AcceleratedKernels with three signatures (scan_setup, merge_dims, reduced_dims_of). Not built: lazy read, old numbers kept after a run, recording again when a size changes. Not tested: CUDA, HIP, Metal, WebGPU, whole packages such as MantleBLAS or RayMakie |
+
+
+### Numerical hookup (2026-10-30)
+
+The guide/internals now connect mul! frontends to a typed recipe, a code-owned candidate set, common
 selection/materialization and a concrete kernel emitter. Per-backend candidates
 policy is not part of the native boundary. Existing F112/F113/MWE-04/08 retain
 implementation/qualified numerical performance gates; the generic kernel shown

@@ -8,7 +8,7 @@ using Random: rand!
 using ColorTypes: RGBA
 import KernelInterface as KI
 
-# 1. Eager and declared work share the same operation body.
+# 1. A graph owns its arrays. Nothing runs without a graph.
 function scale_kernel!(a, scale)
     i = KI.get_global_id().x
     i <= length(a) || return
@@ -17,22 +17,22 @@ function scale_kernel!(a, scale)
 end
 
 dev = Device()
-a = MantleArray(dev, ones(Float32, 1024))
-dispatch!(dev, scale_kernel!, (a, 2f0), launchrange(a))
-host = Array(a)
+single = Graph(dev)
+a = MantleArray(single, ones(Float32, 1024))
+A, B = MantleArray(single, A_cpu), MantleArray(single, B_cpu)
+C = MantleArray(single, Float32, size(A_cpu, 1), size(B_cpu, 2))
+dispatch!(single, scale_kernel!, (a, 2f0), length(a))
+call!(single, mul!, C, A, B)                      # an operation, or recorded kernels
+run!(single)
+host_C = Array(C)                                 # waits for the run
+# mul!(C, A, B) on MantleArrays throws and names call!. For direct calls use the arrays of
+# KernelAbstractions backends, such as CuArray, without Mantle.
 
-# The shared operation layer preserves ordinary eager numerical signatures.
-A = MantleArray(dev, A_cpu)
-B = MantleArray(dev, B_cpu)
-C = MantleArray(dev, Float32, size(A_cpu, 1), size(B_cpu, 2))
-mul!(C, A, B)
-host_C = Array(C)
-
-# 2. Construction/naming in a graph never changes the array's owning device.
+# 2. Persistent arrays keep their contents between runs.
 g = Graph(dev)
 positions = MantleArray(g, zeros(Float32, 3, 1024))  # initialized ONCE
-velocity = MantleArray(dev, ones(Float32, 3, 1024))
-call!(g, broadcast!, +, positions, positions, velocity)   # explicitly recorded, runs on EVERY replay
+velocity = MantleArray(g, ones(Float32, 3, 1024))
+call!(g, broadcast!, +, positions, positions, velocity)   # runs on EVERY run!
 run!(g)
 run!(g)                                           # state accumulates; no implicit reset
 
@@ -46,29 +46,33 @@ snapshot = call!(g, Array, result)
 run!(g)
 host_result = fetch(snapshot)                      # no GPU submission by fetch
 
-# 4. Share a persistent leaf, including its GPU size, with another graph.
+# 4. The output of one graph is the input of another, including its GPU size.
 other = Graph(dev)
-dispatch!(other, scale_kernel!, (result, 0.5f0), launchrange(result))
-free!(g)                                          # result/other retain storage
-run!(other)
-# dispatch!(other, ..., (tmp,), ...) would reject a scratch lifetime escape.
+values = input(other, result)
+scaled = MantleArray(other, Float32, 1024)
+call!(other, broadcast!, *, scaled, values, 0.5f0)
+run!(g); run!(other)                              # other sees the result of this run of g
+run!(other, values => cached_result)              # something else for one run, no new bake
+free!(g)                                          # result stays: other still uses it
+# input(other, tmp) throws: scratch does not outlive a run.
 
-# 5. Group membership belongs to explicitly targeted operations, never arrays.
+# 5. Groups hold operations. All arrays belong to the graph.
 model_graph = Graph(dev)
 state = MantleArray(model_graph, zeros(Float32, 512))
-weights = MantleArray(dev, ones(Float32, 512, 512))
+weights = MantleArray(model_graph, ones(Float32, 512, 512))
 step = Group(model_graph, "model step")
 work = MantleArray(step, Float32, 512; scratch=true)
 recorded_work = call!(step, mul!, work, weights, state)
-@assert recorded_work === work                    # return specified by this shared definition
+@assert recorded_work === work                    # mul! returns its destination
 call!(step, broadcast!, (w, x) -> tanh(w + x), state, work, state)
 repeat!(step, 8)
 run!(model_graph)
+delete!(model_graph, step)                        # weights have no node left: freed at the next run!
 
 # 6. Nested FEM/Newton/Krylov regions retain library composition.
 fem = Graph(dev)
 u = MantleArray(fem, zeros(Float64, 3, 128))
-running = GPURef(dev, Int32(1))
+running = GPURef(fem, Int32(1))
 timestep = Group(fem, "timestep")
 newton = Group(timestep, "Newton")
 app_declare_newton_rhs!(newton, u)
@@ -107,13 +111,13 @@ source = MantleArray(particles, Float32.(1:4096) ./ 4096f0)
 active = MantleArray(particles, Float32, 0; capacity=4096)
 out = MantleArray(particles, Float32, 4096)
 app_compact!(particles, active, source, x -> x > 0.5f0) # application builder: checked scatter + final resize!
-dispatch!(particles, consume_kernel!, (out, active), launchrange(active))
+dispatch!(particles, consume_kernel!, (out, active), length(active))
 active_snapshot = call!(particles, Array, active)                # records size + matching payload
 run!(particles)
 selected = fetch(active_snapshot)
 selected_count = length(selected)                 # size of the same coherent snapshot
-# length(active) in a kernel is logical size; host inspection uses the readback.
-# Capacity plans scratch; no hidden host Int(counter) is permitted.
+# length(active) is a GPUInt: the dispatch above follows it in every run and downloads
+# nothing. Int(length(active)) would wait for the run. Capacity plans scratch.
 
 # 8. A GPU view is created by ordinary device code.
 function subrange_kernel!(out, parent, bounds)
@@ -140,7 +144,7 @@ run!(model_graph)                                  # one coherent shape change, 
 # 10. Conditional shadow updates include the clear and preserve skipped output.
 frame = Graph(dev; priority=1, share_scratch=false)
 shadow = Image(frame, Float32, 1024, 1024)         # persistent depth image
-dirty = GPURef(dev, true)
+dirty = GPURef(frame, true)
 update_shadow = Group(frame, "shadow update")
 clear!(update_shadow, shadow, 1f0)
 draw!(update_shadow, shadow, shadow_pipeline, shadow_args, shadow_count)
@@ -153,7 +157,7 @@ dispatch!(update_shadow, app_clear_flag_kernel!, (dirty,), 1)
 commands = MantleArray(frame, DrawCommand, 0; capacity=10000)
 app_cull_commands!(frame, commands, meshes, camera)    # publishes resize!(commands,n)
 draw!(frame, attachments, raster_pipeline, draw_args, commands;
-      count=launchrange(commands), indices=index_array)
+      count=length(commands), indices=index_array)
 # Each command carries counts and offsets. Execution sets bound any GPU-selected
 # program/resource choices; generated commands cannot introduce hidden resources.
 
@@ -161,8 +165,8 @@ draw!(frame, attachments, raster_pipeline, draw_args, commands;
 rays = Graph(dev)
 vertices = MantleArray(rays, initial_vertices)
 faces = MantleArray(rays, initial_faces)
-blas = BLAS(dev, vertices, faces)
-tlas = TLAS(dev)
+blas = BLAS(rays, vertices, faces)
+tlas = TLAS(rays)
 push!(tlas, blas, instance_transform)
 app_deform!(rays, vertices)
 trace!(rays, ray_program, tlas, trace_args, (1920, 1080))
@@ -190,8 +194,8 @@ hit_functions = HitFunctionTable((
 # app_shade_*(hit, ray, payload, scene) -> the declared payload type.
 # Geometry count is runtime data, not a tuple type carrying scene topology.
 geometry = [TriangleGeometry(vertices, faces), ProceduralGeometry(sphere_bounds)]
-mixed_blas = BLAS(dev, geometry)
-query_scene = TLAS(dev)
+mixed_blas = BLAS(rays, geometry)
+query_scene = TLAS(rays)
 range = push!(query_scene, mixed_blas, instance_transform; hitgroup=(1, 2))
 function app_query_kernel!(out, accel, table, origins, directions, scene)
     i = KI.get_global_id().x
@@ -221,25 +225,25 @@ trace!(rays, program, query_scene, (scene_data,), (1920, 1080))
 
 # 13. Explicit RNG state survives replay/recompile.
 stochastic = Graph(dev)
-rng = RNG(dev, 1234)
+rng = RNG(stochastic, 1234)
 noise = MantleArray(stochastic, Float32, 1024)
 call!(stochastic, rand!, rng, noise)
 # run!(stochastic) advances this stream; Random.seed! explicitly resets it.
 # Private tuning state never consumes rng, and queue placement selects no RNG.
 
-# 14. Foreign storage enters the same array model.
-function import_and_record(dev, foreign_array, stream)
-    imported = MantleArray(dev, foreign_array; copy=false, stream=stream)
+# 14. Arrays of KernelAbstractions backends enter a graph as inputs.
+function doubled(dev, foreign_array)              # e.g. a CuArray
     graph = Graph(dev)
-    call!(graph, broadcast!, *, imported, imported, 2f0)
-    graph, imported
+    source = input(graph, foreign_array)
+    result = MantleArray(graph, eltype(foreign_array), size(foreign_array)...)
+    call!(graph, broadcast!, *, result, source, 2f0)
+    graph, result
 end
-# The retained allocation owner, initial stream readiness, alias identity and
-# completion handoff are part of import/withview. Mantle never pool-frees it.
-# Resize beyond the imported allocation bound rejects rather than moving it.
+# The graph keeps foreign_array alive while a node or a submitted run uses it. Mantle
+# never frees or moves it. A resize beyond its allocation is an error.
 
 # 15. Image views carry resource/format/subresource information.
-texture = Image(dev, RGBA{Float32}, 128, 128, 64; mips=4)
+texture = Image(g, RGBA{Float32}, 128, 128, 64; mips=4)
 mip = view(texture; mip=2)                       # second Julia mip; native level 1
 # KI.imagestore!/imageload/imageatomic! are planned typed intrinsic families;
 # sample(mip, sampler, coords) selects only a qualified format/dimension path.
@@ -260,15 +264,14 @@ run!(read_graph)
 free!(read_graph)
 next_values = fetch(next_future)                  # submitted future retains snapshot
 
-# 17. Explicit device transfer is the only mixed-device operation here.
-function transfer_graph(dstdev, dst, src)
-    graph = Graph(dstdev)
-    call!(graph, copyto!, dst, src)                       # asynchronous recorded transport
-    graph
-end
-# Native peer/external candidates or a visible host-cut bridge share snapshot,
-# destination publication and holds. devicecopy!(dst,src) is synchronous convenience.
-# Ordinary dst .= src with different devices still rejects.
+# 17. Two GPUs: one graph per device, connected by an input.
+front, back = Graph(first_gpu), Graph(second_gpu)
+hidden = app_layers!(front, front_layers)         # graph builder, returns its last array
+passed = input(back, hidden)                      # other device: Mantle copies after each run of front
+app_layers!(back, back_layers, passed)
+run!(front); run!(back)                           # both return at once
+# call!(graph, copyto!, dst, src) is the explicit form of the same copy. Arithmetic on
+# arrays of two devices is an error.
 
 # 18. Windows have one presenting graph and separately retired presentation.
 window = Window(dev, 1280, 720)
@@ -282,7 +285,43 @@ frame_pixels = fetch(frame_snapshot)               # no future-frame wait or new
 # Resize within capacity refreshes native generations/recordings. Beyond it
 # recompiles while persistent resources survive. Rendering tokens are not WSI fences.
 
-# 19. No target means eager, regardless of which graphs already name an array.
-# For same-device persistent A, B, C:
-# mul!(C, A, B) executes eagerly; call!(step, mul!, C, A, B) records and returns C itself.
-# KA.get_backend(C) stays the same Mantle Device in both cases. No alias retargeting.
+# 19. Training on 192 GB of vectors with a 24 GB card: one graph, one run!.
+training = Graph(dev)
+centers = MantleArray(training, start_centers)
+labels  = MantleArray(training, Int32, nvectors)
+changed = MantleArray(training, Int32, nvectors)
+
+pass  = Group(training, "pass")
+order = fetch(iteration(pass)) do p
+    shuffle(windows)                              # a Vector, only other blocks can use it
+end
+
+win   = Group(pass, "window")
+rows  = MantleArray(win, Float32, 96, 8192; scratch=true)   # one instance per trip
+first_row = fetch(order, iteration(win); writes=rows) do order, i, rows
+    app_read_rows!(file, rows, order[i])          # rows is a CPU Array in here
+    first(order[i])                               # an integer, usable by kernels
+end
+dispatch!(win, app_assign_kernel!, (labels, changed, rows, centers, first_row), size(rows, 2))
+app_update_centers!(win, centers, rows, labels)   # graph builder, its Group under when!
+repeat!(win, length(windows))
+
+again = fetch(call!(pass, sum, changed)) do n
+    n > 0 && time() < deadline
+end
+repeat!(pass, 20; while_nonzero=again)
+
+run!(training)                                    # returns at once
+wait(training)                                    # throws if a block failed
+result_labels = Array(labels)
+
+# 20. Writing results to disk while the simulation goes on.
+sim = Graph(dev)
+pos = MantleArray(sim, initial_positions)
+onestep = Group(sim, "step")
+app_step!(onestep, pos)
+fetch(call!(onestep, Array, pos), iteration(onestep)) do data, i
+    i % 10 == 0 && app_write(file, i, data)       # copies every step; put it in a when! Group to copy less
+end
+repeat!(onestep, 10_000)
+run!(sim); wait(sim)

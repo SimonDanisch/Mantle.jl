@@ -7,7 +7,7 @@ abstract type Resource end
 abstract type Node end
 
 struct MantleArray{T,N,D<:Device} <: AbstractGPUArray{T,N}
-    device::D
+    graph::Graph{D}                   # the owner; its node uses decide when the array is freed
     state::ArrayState
     view::Union{Nothing,ArrayView{N}}
 end
@@ -26,7 +26,7 @@ end
 # Typed payloads preserve recipe/argument ABI, not graph topology or resource IDs.
 # One indexed core walk uses typed function barriers; baked replay walks no nodes.
 struct RegionNode{F,A,O} <: Node
-    recipe::F                         # same emission body used by eager work
+    recipe::F
     args::A
     outputs::O                        # stable public roots, not replacement temporaries
     origin::Origin
@@ -46,12 +46,11 @@ end
 # 1. Explicit targets and atomic declaration
 # ---------------------------------------------------------------------------
 
-KA.get_backend(a::MantleArray) = a.device
-location(args...) = commondomain(discoveredresources(args))
-# location resolves only the owning Device, including callable/keyword resources.
-# Arrays never carry a graph/group destination. Reuse them directly in any node.
-# adapt(dev,...) handles device/data conversion; Graph/Group adaptation rejects.
-# KA.allocate/similar default persistent; graph workspace explicitly names target.
+KA.get_backend(a::MantleArray) = a.graph.device
+checkowner(g, args...) = foreach(r -> belongs(g, r) || throw(NeedsInput(g, r)), discoveredresources(args))
+# Includes callable/keyword resources. An array of another graph, device or vendor is
+# used through input(g, x).
+# adapt(g, x) moves the arrays inside x into g.
 
 function declare!(target, declaration)
     graph = graphof(target)
@@ -69,100 +68,114 @@ end
 # publication cannot leave half a kernel+prepare pair: publication is reserved first.
 # Internal prepares/copies/builds are region children, not forbidden user node kinds.
 
-# Dense same-element-type matrix multiplication is the expanded example.
-# Other shapes/operator types require their own qualified recipe methods.
-struct MatMulRecipe end
-recipe(::typeof(mul!), ::Tuple{<:MantleArray{T,2},
-                              <:MantleArray{T,2},
-                              <:MantleArray{T,2}}) where {T} = MatMulRecipe()
+# What a package can define for a function. Without a definition call! records the function;
+# mul! is then the one of GPUArrays, with its kernels.
+operation(f, args...; kw...) = nothing
+LinearAlgebra.mul!(C::MantleArray, A::MantleArray, B::MantleArray) = throw(NeedsGraph(mul!))
 
-LinearAlgebra.mul!(C::MantleArray, A::MantleArray, B::MantleArray) =
-    _mul!(location(C, A, B), C, A, B)
-call!(target::Union{Graph,Group}, ::typeof(mul!), C::MantleArray, A, B) =
-    _mul!(target, C, A, B)
-
-function _mul!(sink, C, A, B)
-    validateuses(sink, (C, A, B))
-    validate_mul!(C, A, B)                 # shapes/alias/type policy; no GPU-size download
-    operation!(sink, mul!, (C, A, B), (C,))
-    C                                    # this definition explicitly returns C
+function call!(target::Union{Graph,Group}, f, args...; writes = nothing, kw...)
+    op = operation(f, args...; kw...)
+    op === nothing || return addnode!(target, op)          # returns the operation's output
+    recorded = record(target, f, args; kw...)              # runs f once on tagged arrays
+    recorded isa NotRecordable || return recorded          # its launches became nodes
+    addnode!(target, OutsideSubmit(f, args, writes, kw))   # runs between two submits
 end
 
-function operation!(target::Union{Graph,Group}, f, args, outputs)
-    node = RegionNode(recipe(f, args), args, outputs, Origin(f, args))
-    declare!(target, node)                 # retain intent; no kernel launch here
+# In MantleBLAS: what to compute, and every way that is legal for these facts.
+struct MatMul{TC,TA,TB} <: Operation
+    C::TC; A::TA; B::TB
 end
-function operation!(dev::Device, f, args, outputs)
-    node = RegionNode(recipe(f, args), args, outputs, Origin(f, args))
-    executeeager!(materialize(eagercontext(dev), node))
+operation(::typeof(mul!), C, A, B) =                       # also checks shapes and aliasing
+    supported(C, A, B) ? MatMul(C, A, B) : nothing         # nothing: GPUArrays' mul! is recorded
+struct Tiled; tile::Int; end
+variants(op::MatMul, facts) = (Tiled(16), Tiled(8))        # best guess first
+launches(v::Tiled, op::MatMul, scratch) =
+    (Launch(tiled_matmul_kernel!, (op.C, op.A, op.B, Val(v.tile)), size(op.C)),)
+
+# Mantle picks while baking. Full rules: execution-contracts.md §9, "Kernel variants".
+
+# Recording: the arrays carry the recording device only inside this function.
+function record(target, f, args; kw...)
+    recorder = Recorder(target)                            # collects nodes, not yet published
+    result = f(map(a -> tag(a, recorder), args)...; kw...) # KernelInterface launches add nodes
+    stopped(recorder) && return NotRecordable()            # f read a GPU value or left Julia
+    publish!(target, recorder)
+    untag(result)                                          # a graph array, or a future
 end
+# f may call mul! or sort! inside. Those find the same launcher by dispatch:
+LinearAlgebra.mul!(C::Recorded, A::Recorded, B::Recorded) =
+    addnode!(recorder(C), operation(mul!, untag(C), untag(A), untag(B)))
 
-# Minimal Candidate layout for this illustration; production metadata also
-# carries version, cost and workspace. These are code-owned values, not a registry.
-struct Candidate{F,R}
-    emit::F
-    requires::R
+# Sizes: f(args...) over sizes, array entries and Ints. Rules: execution-contracts.md §16.1.
+struct GPUInt <: Integer
+    f::Any
+    args::Tuple
 end
-
-# This method connects MatMulRecipe to its implementations. Candidate metadata
-# also includes version/cost/workspace; only one candidate is expanded here.
-candidates(::MatMulRecipe) = (
-    Candidate(emit_generic_matmul!, generic_matmul_requirements),
-)
-# Tiled/tensor/native-library candidates are additional code-owned entries using
-# the SAME selector; no candidates(dev,f) policy table in each backend.
-
-function materialize(context, node::RegionNode)
-    impl = select(candidates(node.recipe), enabledfacts(context),
-                  node.args, requirements(context))
-    # select filters requirements/precision/layout/alias/workspace/control first,
-    # then uses common cost/tuning evidence. Unknown/illegal recipes reject.
-    impl.emit(context, node.args...)
-    context                              # whole emitted DAG, not last emitter return
+struct SizeOf                                              # dimension d of an array
+    state::ArrayState
+    d::Int
+    version::UInt64                                        # changes and runs submitted so far
 end
+Base.size(a::MantleArray{T,N}) where {T,N} =
+    ntuple(d -> GPUInt(identity, (SizeOf(a.state, d, version(a)),)), N)
+Base.length(a::MantleArray) = prod(size(a))
+Base.cld(n::GPUInt, m::Integer) = GPUInt(cld, (n, m))      # the same for + - * div fld rem min max
 
-function emit_generic_matmul!(context, C, A, B)
-    emit_kernel!(context, generic_matmul_kernel!, (C, A, B), launchrange(C))
-end
-# emit_kernel! writes into the private compiled command DAG; it neither appends
-# declarations to the user's Graph nor immediately submits a kernel.
+# The CPU reads it only here. readsize returns at once if the CPU set the size, and waits for
+# the run that wrote it otherwise. While call! records, it notes the dependency, or stops the
+# recorder if a kernel writes the size.
+value(x::Int) = x
+value(s::SizeOf) = readsize(s)
+value(n::GPUInt) = n.f(map(value, n.args)...)::Int
+Base.Int(n::GPUInt) = value(n)
+Base.:(==)(n::GPUInt, m::Integer) = value(n) == m          # the same for < <= hash print
 
-function generic_matmul_kernel!(C, A, B)
-    id = KI.get_global_id()
-    i, j = id.x, id.y
-    i <= size(C, 1) && j <= size(C, 2) || return
-    value = zero(eltype(C))
-    for k in 1:size(A, 2)
-        value += A[i, k] * B[k, j]
+# A node reads the size of its turn, not of SizeOf.version. The prepare step calculates each
+# number once and writes it into the argument slot or the launch command.
+prepared(s::SizeOf) = descriptor(s.state).dims[s.d]        # runs on the GPU
+prepared(n::GPUInt) = n.f(map(prepared, n.args)...)
+prepared(x::Int) = x
+# A launch on an untagged array, a scalar read and a vendor call stop the recorder; the
+# collected nodes are dropped, so nothing half recorded stays in the graph.
+
+# OutsideSubmit: baking ends the submission before it and starts a new one after it.
+# A core task waits for the arrays f reads, calls f with the device's own array types
+# (withview) and then lets the next submission go. All arrays count as read and written
+# unless writes = (...) names the written ones.
+
+# Baking: each operation node becomes the launches of one variant.
+function rewrite_operations(nodes, dev)
+    flatmap(nodes) do node
+        node isa Operation || return (node,)
+        launches(choose(dev, node), node, scratch(dev))
     end
-    C[i, j] = value                       # empty inner dimension writes zero
-    nothing
 end
-# Arithmetic illustration only: reuse/refactor the existing shared GPUArrays/KA
-# kernel body in production rather than keep another generic GEMM copy.
-# Requirement predicates/shape preparation/dispatch mechanics are omitted helpers;
-# they are shared core code, not per-device numerical implementations.
 
-Base.copyto!(dst::MantleArray, bc::Broadcast.Broadcasted) =
-    _broadcast!(location(dst, bc), dst, bc)  # dotted syntax stays eager
-
-call!(target::Union{Graph,Group}, ::typeof(copyto!), dst::MantleArray,
-      bc::Broadcast.Broadcasted) = _broadcast!(target, dst, bc)
-
-function _broadcast!(sink, dst, bc)
-    validateuses(sink, (dst, bc))
-    operation!(sink, broadcast!, (dst, bc), (dst,))
-    dst
+# Broadcast is an operation like any other.
+struct Broadcasting{D,B} <: Operation
+    dst::D; bc::B
 end
+operation(::typeof(copyto!), dst::MantleArray, bc::Broadcast.Broadcasted) = Broadcasting(dst, bc)
+# Dotted syntax on MantleArrays outside call! throws NeedsGraph, like mul!.
 # The known broadcast!(f,dst,args...) frontend shares this implementation too.
-# A library helper emits call!(target,known_function,args...) and raw dispatch!
-# explicitly. Ordinary Julia/library code is not automatically captured.
+# A library helper emits call!(target,f,args...) and raw dispatch! explicitly.
 
-Base.Array(a::MantleArray) = fetch(snapshotrecipe!(a.device, a))
+# CPU work in the graph. The values decide the region: the innermost Group among them.
+function Base.fetch(f, values::GraphValue...; writes = ())
+    target = innermost(map(groupof, values))
+    result = graphvalue(target, Base.promote_op(f, map(hosttype, values)..., map(hosttype, tuple(writes...))...))
+    addnode!(target, HostBlock(f, values, tuple(writes...), result))
+    result                                                 # isbits: usable by kernels and controls
+end
+# A HostBlock is an ordinary node of the DAG: predecessors are the producers of its
+# values, successors the users of its result and writes. iteration(group) has no producer,
+# so blocks of later trips start early; each trip has its own instance of trip-local
+# scratch, and the instances in flight are bounded by the memory Mantle grants.
+
+Base.Array(a::MantleArray) = hostsnapshot(a)               # blocking read, never runs the graph
 call!(target::Union{Graph,Group}, ::Type{Array}, a::MantleArray) =
     snapshotrecipe!(target, a)
-# Same private copy/hold/visibility recipe. A recorded Array call returns its
-# declared ReadbackFuture; the ordinary blocking constructor fetches internally.
+# Both use one copy/hold/visibility recipe. The recorded form returns a ReadbackFuture.
 # Readback(previous_future) re-requests that output; no Readback(array) operation.
 
 # ---------------------------------------------------------------------------
@@ -341,9 +354,11 @@ end
 # Never suppress dirtiness merely because builtby(plan) contains the structure.
 # A write after that build, or before an unsubmitted later build, remains dirty.
 
-function run!(g::Graph)
+function run!(g::Graph, inputs::Pair{<:MantleArray}...)
     lockgraph(g) do
         checklive(g)
+        freeunused!(g)                # arrays whose last node was deleted since the last run
+        bindinputs!(g, inputs)        # checked against overlap, type, size; held until the run is done
         retrycompletedpresent!(g) && return Submitted()
         applywindows!(g)
         planinvalid(g) && replaceplan!(g)
@@ -394,16 +409,19 @@ end
 # 5. Ownership, pool, and queues
 # ---------------------------------------------------------------------------
 
-# Creator, graph, composite, external lease and submitted future are explicit holds.
-# Zero holds cannot resurrect. free! marks creator aliases unusable; graphs holding
-# the root remain valid. Data+Cell+descriptors retire against every last use.
-# Graph/Group references live on node declarations/uses, never array device handles.
+# A graph owns its arrays. What keeps an array's memory: nodes that use it (also nodes of
+# other graphs, through an input), composites, vendor leases and submitted futures/runs.
+# There is no creator hold and no array finalizer. An array without a node so far is kept by
+# its graph. Zero holds cannot resurrect. Data+Cell+descriptors retire against every last use.
+# free!(g) and the graph's finalizer delete all nodes.
 # Scratch metadata points only into its live plan/run; exports reject before mutation.
 # Imports hold the allocation owner and drop that hold, never rawfree foreign bytes.
 
 # One acquire! pressure path, in order:
-# drop idle native caches -> unmap idle scratch -> trim empty blocks -> collect ->
-# wait retirements -> bounded pageable eviction -> OutOfDeviceMemory.
+# drop idle native caches -> unmap idle scratch -> trim empty blocks -> wait retirements ->
+# reclaim vendor pools -> bounded pageable eviction -> OutOfDeviceMemory.
+# Eviction order: needed again last (node order inside a graph, queued runs between graphs),
+# then lower priority, then least recently used; data with a host source first among equals.
 # Direct restore retains §12/F74's debug-first/no-speculative-staging rule.
 # QueueMapping and host VMM are separate facts; initially committed CUDA/HIP arenas.
 
