@@ -96,6 +96,9 @@ discarded iteration writes zero groups; an emitter leaves it out where a scope
 costs something of its own. Metal's scopes are segments that run until the
 predicate changes, so leaving one would put the next pass's prepare inside the
 gated segment before it.
+
+Where it is `false`, passes under one gate also share a scope ([`scopeend`](@ref)), so
+barriers inside a scope must run even when its work is discarded.
 """
 scopesprepared(e) = true
 
@@ -435,10 +438,16 @@ function profiled!(f, pl::Plan, e, i::Integer)
     begun = passbegin!(pl, e, i)
     t0 = time_ns()
     r = f()
-    sample!(prof.host_ns[i], Float64(time_ns() - t0))
-    g = passend!(pl, e, i, begun)
-    isnan(g) || sample!(prof.gpu_ns[i], g)
+    passdone!(pl, e, i, begun, t0)
     return r
+end
+
+"""Sample pass `i`, emitted since host time `t0` and [`passbegin!`](@ref)'s `begun`."""
+function passdone!(pl::Plan, e, i::Integer, begun, t0::UInt64)
+    sample!(pl.profiler.host_ns[i], Float64(time_ns() - t0))
+    g = passend!(pl, e, i, begun)
+    isnan(g) || sample!(pl.profiler.gpu_ns[i], g)
+    return nothing
 end
 
 """

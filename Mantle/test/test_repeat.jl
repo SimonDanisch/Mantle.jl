@@ -302,6 +302,67 @@ Mantle.scopesprepared(::ScopeFreeEmitter) = false
         @test_throws ArgumentError Base.invokelatest(_repeatplan, dev, x, count, src, maxiters, n)
 end
 
+# Passes under one gate share a scope where a scope costs something. A pass with a prepare
+# ends it: the prepare must also run for a discarded iteration.
+struct ScopeLog
+    events::Vector{Any}
+end
+Mantle.scopesprepared(::ScopeLog) = false
+Mantle.emithead!(::ScopeLog, ::Mantle.Plan) = nothing
+Mantle.emitloophead!(::ScopeLog, ::Mantle.Plan, ::AbstractUnitRange) = nothing
+Mantle.emitkernel!(e::ScopeLog, f, args...; kw...) = (push!(e.events, :prepare); nothing)
+Mantle.emitpreparebarrier!(::ScopeLog) = nothing
+Mantle.emitdispatch!(e::ScopeLog, d, name::AbstractString) = (push!(e.events, name); nothing)
+function Mantle.withpredicate(f, e::ScopeLog, ::Tuple{Any,Int})
+    push!(e.events, :open)
+    f()
+    push!(e.events, :close)
+    return nothing
+end
+
+@testset "repeat!: passes under one gate share a predicate scope" begin
+    dev = Mantle.Device(TESTBACKEND)
+    if Mantle.supportspredicate(dev)
+        n, maxiters = 64, 4
+        x = Mantle.Buffer(dev, zeros(Int32, n))
+        nbuf = Mantle.Buffer(dev, Int32[n])
+        count = Mantle.Buffer(dev, zeros(Int32, 1))
+        src = Mantle.Buffer(dev, Int32[0])
+        function declare!(g)
+            Mantle.dispatch!(g, repeat_decide!, (count, src), 1; name = "decide")
+            Mantle.repeat!(g, maxiters, count) do i
+                Mantle.dispatch!(g, repeat_step_sized!, (x, nbuf), n; name = "a")
+                Mantle.dispatch!(g, repeat_step_sized!, (x, nbuf), n; name = "b")
+                Mantle.dispatch!(g, repeat_step_sized!, (x, nbuf), Mantle.DeviceRange(nbuf); name = "sized")
+                Mantle.dispatch!(g, repeat_step_sized!, (x, nbuf), n; name = "c")
+            end
+            return g
+        end
+        pl = Mantle.Plan(declare!(Mantle.Graph(dev)); budget = Inf)
+        log = ScopeLog([])
+        Mantle.emitplan!(log, pl; stores = false)
+        trip = ["repeat!/gate", :open, "a", "b", :close, :prepare, "sized", :open, "c", :close, "repeat!/advance"]
+        first_trip = findfirst(==("repeat!/gate"), log.events)
+        @test log.events[first_trip:end] == repeat(trip, maxiters)
+        Mantle.free!(pl)
+
+        # Discarded and live iterations give the host's result, also with timestamps
+        # inside the scopes and with every pass in a piece of its own.
+        host(trips) = foldl((v, _) -> 2v + Int32(1), 1:4trips; init = Int32(0))
+        for (profile, budget) in ((false, Inf), (true, Inf), (false, 0.01))
+            pl = Mantle.record!(Mantle.Plan(declare!(Mantle.Graph(dev)); profile, budget))
+            for trips in (0, 1, 3, 0, 4)
+                Mantle.update!(src, Int32[trips])
+                Mantle.update!(x, zeros(Int32, n))
+                Mantle.run!(pl)
+                Mantle.waitfor!(pl)
+                @test all(==(host(trips)), Array(Mantle.storage(x)))
+            end
+            Mantle.free!(pl)
+        end
+    end
+end
+
 # ── the compile-once loop ─────────────────────────────────────────────────────
 #
 # Without a gate every iteration runs; the body reads the index to differ per

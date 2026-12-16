@@ -825,6 +825,12 @@ Emit the passes in `range`, with profiler timestamps around each when stamped.
 function emitpasses!(e, pl::Plan, range; stores::Bool = true)
     i = first(range)
     while i <= last(range)
+        j = scopeend(e, pl, i, last(range))
+        if j > i
+            emitscope!(e, pl, i:j)
+            i = j + 1
+            continue
+        end
         j = runend(pl, i, last(range))
         if j == i
             pl.stamped ? profiled!(() -> emitpass!(e, pl, pl.passes[i]; stores), pl, e, i) :
@@ -833,6 +839,52 @@ function emitpasses!(e, pl::Plan, range; stores::Bool = true)
             emitrun!(e, pl, i:j)
         end
         i = j + 1
+    end
+    return nothing
+end
+
+"""
+    scopeend(emitter, plan, i, stop) -> j
+
+The last pass that can share the predicate scope of pass `i`: the passes after it under
+the same `repeat!` gate, up to one that has a prepare, which must also run for a discarded
+iteration. The gate's flag is written only by the gate pass, which has no predicate and so
+ends a scope. `i` itself for an emitter whose scopes cost nothing ([`scopesprepared`](@ref)).
+"""
+function scopeend(e, pl::Plan, i::Int, stop::Int)
+    scopesprepared(e) && return i
+    predicate = pl.passes[i].pass.predicate
+    scoped(pp) = pp.pass.predicate === predicate && pp.pass.kind !== :update && !pp.indirect
+    (predicate === nothing || !scoped(pl.passes[i])) && return i
+    j = i
+    while j < stop && scoped(pl.passes[j + 1])
+        j += 1
+    end
+    return j
+end
+
+"""
+    emitscope!(emitter, plan, passes)
+
+Passes that share one predicate scope ([`scopeend`](@ref)). The first one's barriers go
+before the scope, because they order the read of its flag. The others' are inside it and
+still run for a discarded iteration: an emitter that shares scopes guarantees that.
+"""
+function emitscope!(e, pl::Plan, run::UnitRange{Int})
+    stamped = pl.stamped && pl.profiler !== nothing
+    function start!(i)
+        begun = stamped ? passbegin!(pl, e, i) : nothing
+        t0 = time_ns()
+        emitbarriers!(e, pl.passes[i])
+        return begun, t0
+    end
+    head = start!(first(run))
+    withpredicate(e, pl.passes[first(run)].pass.predicate) do
+        for i in run
+            begun, t0 = i == first(run) ? head : start!(i)
+            emitwork!(e, pl, pl.passes[i])
+            stamped && passdone!(pl, e, i, begun, t0)
+        end
     end
     return nothing
 end

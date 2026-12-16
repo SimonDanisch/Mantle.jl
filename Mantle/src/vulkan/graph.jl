@@ -762,8 +762,9 @@ Run `f` in a conditional-rendering scope, so the pass's work is discarded unless
 predicate `i` is nonzero. Begin and end must be in one command buffer, which an
 emitter guarantees; a scope split across submissions hangs the GPU.
 """
-# One conditional-rendering scope per pass, each costing NVIDIA about 4.5 us: in
-# Hikari's bounce loop (24 iterations of 68 such passes) 7 ms of an 85 ms sample.
+# A conditional-rendering scope costs NVIDIA about 4.5 us: with one per pass, 7 ms of an
+# 85 ms sample in Hikari's bounce loop (24 iterations of 68 such passes). So core leaves
+# it out where it can and shares it between passes. Barriers are not conditional.
 scopesprepared(::Emitter) = false
 
 function withpredicate(f, e::Emitter, (pred, i)::Tuple{Any,Int})
