@@ -138,7 +138,7 @@ function apply_changes!(target, uses, prepared, ownrecipe)
         # Commands have explicit IDs/effects/predecessors, including:
         # copy old contents -> metadata publish -> descriptor prepare -> consumers;
         # flags -> scan -> checked scatter -> count publish;
-        # geometry preparation -> native build -> query/trace.
+        # geometry preparation -> native build -> query.
         validate_command_dag!(commands)
         token = submitprepared!(target, commands, reservedpublication(locked))
         commit_accepted_changes!(locked, steps, token)
@@ -202,23 +202,20 @@ end
 # host helper is allowed to recover them by a hidden scalar readback.
 
 # F. Acceleration structures: one core owner, with geometry-version dependencies.
-# Logical scene state has no ray-type stride. Table/layout-specific native binding
-# views have independent accepted-version tracking and share logical geometry.
-# Per-geometry/instance selectors are ordinary resources, never native SBT offsets.
+# One native structure: the driver's or the shared software tree. It does not depend on
+# who traces it. Materials per instance or geometry are the application's arrays.
 mutable struct TLAS{D<:Device} <: AccelStructure
     device::D
     hardware::Union{Nothing,Bool}      # explicit requirement, not a per-backend policy
     members::MemberSet
     ranges::RangeTable
     geometry_versions::GeometryVersions
-    bindings::NativeBindings          # layout/path-keyed native objects and versions
+    native::NativeStructure           # storage, builtcount, accepted build, dirty sources
     sync::SyncState
     holds::HoldCount
 end
-# Each native binding owns storage, builtcount, accepted-build versions and dirty
-# sources; it stores scratch REQUIREMENTS, not a permanently reserved workspace.
-# Core places build/refit workspace by operation liveness in its arena/temp pool.
-# Logical scene versions are not cleared by one binding's build.
+# The native structure stores scratch REQUIREMENTS, not a permanently reserved
+# workspace. Core places build/refit workspace by operation liveness in its arena/pool.
 # Keys/geometry/instance counts stay runtime values; no graph-sized type parameters.
 # BLAS has the same version/lifetime policy over its geometry, no backend copy.
 # A run-local composite explicitly opts into scratch lifetime if it names scratch
@@ -227,12 +224,12 @@ end
 
 function pendupdate_locked!(structure, source, version)
     update_source_version!(structure.geometry_versions, source, version)
-    mark_binding_views_stale!(structure.bindings, source, version)
+    mark_stale!(structure.native, source, version)
     notify_naming_plans!(structure)
 end
-function build_accepted_locked!(structure, binding, required, count, token)
-    record_accepted_build!(binding, required, count, token)
-    remove_covered_dirty_versions!(binding.dirty, required)
+function build_accepted_locked!(structure, required, count, token)
+    record_accepted_build!(structure.native, required, count, token)
+    remove_covered_dirty_versions!(structure.native.dirty, required)
 end
 # A graph writing geometry declares no manual refit just to avoid stale queries.
 # Core inserts an update at its first dependent read, even in the same segment.
@@ -250,10 +247,10 @@ end
 # Every native Update preserves builtcount/activity/topology constraints.
 # Native exact-device-count alternatives require independent legality qualification.
 
-function emit_build_recipe!(sink, structure, binding, required)
-    offsets = emit_offsets!(sink, structure, binding, required)
-    records = emit_records!(sink, structure, binding, required; after=exits(offsets))
-    build = emit_native_build!(sink, frozen_build(binding, required);
+function emit_build_recipe!(sink, structure, required)
+    offsets = emit_offsets!(sink, structure, required)
+    records = emit_records!(sink, structure, required; after=exits(offsets))
+    build = emit_native_build!(sink, frozen_build(structure.native, required);
                                after=exits(records))
     build
 end

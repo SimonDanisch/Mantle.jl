@@ -200,7 +200,7 @@ use coherent applied metadata, never stale host requested dimensions (§16.2).
 
 call!(target, f, args...; kwargs...), with a Graph or Group as target, puts a Julia
 function that runs GPU code into the graph: call!(g, mul!, C, A, B), call!(g, sum, a),
-call!(g, Array, a). dispatch!, draw! and trace! add single launches. A plain mul! on
+call!(g, Array, a). dispatch! and draw! add single launches. A plain mul! on
 MantleArrays is an error that names call!; plain calls belong to KernelAbstractions arrays.
 
 call! takes the first way that applies:
@@ -313,7 +313,7 @@ the memory rules below. User decision of 2026-12-16; not tested yet. Protocol:
 
 CodeInstance-owned Kernel metadata holds inferred access and compiled code keyed
 by compiler configuration. DeviceKernel holds native entry and honestly queried/
-estimated KernelInfo. Shared core cache publication also owns raster/ray pipelines.
+estimated KernelInfo. Shared core cache publication also owns raster pipelines.
 
 Discovery covers callable fields and every shader stage. Unknown effects are
 ReadWrite; unsupported untracked pointers fail. Inference includes resize! metadata,
@@ -521,9 +521,8 @@ draws with Keep loads, followed by conditional draws. Disabled draws write nothi
 Measure bandwidth/tile costs; consumers/backend policy do not implement resets.
 
 Typed indirect-command arrays carry counts and offsets plus GPU command count.
-Core owns layout, bounds, declared resource/execution sets and hazards. Native
-multidraw/ICB/device-generated commands encode that same region. No GPU command
-can introduce an untracked resource or arbitrary undeclared shader.
+Core owns layout, bounds and hazards. Native multidraw/ICB commands encode that same
+region. A command never changes the pipeline or its resources.
 
 ### Windows and present
 
@@ -809,33 +808,33 @@ documents, fixed fixture reference results, batch dependencies and failure rules
 implementation qualification is future execution of that plan, not a reason to
 recursively redesign it or start the whole runtime refactor during a planning task.
 
-### Portable ray functions
+### Ray tracing
 
-execution-contracts §7 and api.md define the RT contract: one logical hit-function
-table, per-geometry/instance selectors, streaming procedural reports and typed
-attributes. Core owns filtering, accepted-result tracking, table packing/native
-binding views and capability/cost selection. Metal/Vulkan encode chosen operations;
-Hikari has no backend branch. Query-only entries do not require shading handlers
-and retain the current wavefront/cut-set design. TLAS geometry is independent of
-ray-type record layouts. No fixed zero geometry stride, single-root return or
-universal two-float attribute assumption survives this target revision.
+Ray tracing is the function rayquery in ordinary kernels (execution-contracts §7). Filters,
+procedural intersections and typed attributes are arguments of the call. Core owns the
+traversal loop, the filtering and the best hit for every device; Vulkan and Metal supply
+the query operations. A renderer writes hits into one queue per material and shades each
+queue with its own dispatch, as Hikari does. A TLAS does not depend on who traces it.
+
+Ray tracing pipelines, hit groups and shader binding tables are cut (user decision,
+2026-12-16). Queues per material reach their speed on NVIDIA, beat them by up to three
+times on AMD with heavy materials, and Metal has none.
 
 execution-contracts §16.5 defines AS memory growth/maintenance: full-signature
 native sizing, operation-local scratch, parent repair after child relocation,
 versioned in-flight retirement and explicit compact!(as). Shrink does not implicitly
-compact; pressure may discard safe reconstructible bindings but never treats opaque
+compact; pressure may discard a structure it can rebuild but never treats opaque
 AS bytes as an array HostCopy. These costs share core budgeting/accounting.
 
-The existing MWE-05 profiles cover two geometries × two ray types, typed attributes
+The existing MWE-05 profiles cover two geometries in one structure, typed attributes
 larger than barycentrics, rejection of a near procedural root with acceptance of
 its far root, reversed report order, and nonuniformly scaled object rays. Check
-query and programmable execution against the same reference on actual Metal and
-Vulkan, plus software where eligible. Miss/invalid IDs/attribute access and resource
-reads confined to a filter/intersection must be checked. Native table/binding
-bytes, selector rewrite cost, steady-state reuse and opaque fast-path latency are
+hardware and software traversal against the same reference on actual Metal and
+Vulkan. Miss/invalid IDs/attribute access and resource reads confined to a
+filter/intersection must be checked. Steady-state reuse and opaque fast-path latency are
 reported; no additional fixture family or per-edit full suite is introduced.
-The RT regression acceptance rules in execution-contracts §16.11 gate F124–F126:
-no table/attribute/native-view overhead for consumers that do not request it,
+The RT regression acceptance rules in execution-contracts §16.11 gate F125 and F126:
+no attribute overhead for consumers that do not request it,
 retain eligible opaque native constructions and compact wavefront records, and
 compare warmed matched workloads against the refreshed pushed baseline. A
 repeatable regression outside measured A/A noise blocks the affected profile;
@@ -846,7 +845,7 @@ API flexibility and passing scalar models are not performance evidence.
 | Use case | Actual consumer gate |
 |---|---|
 | DNNs | DNNKernels/MantleToolbox models, precision/quantized layouts/views, repeated broadcast+matmul+reduction, candidate growth/workspace. |
-| Ray tracing | Current Hikari query/wavefront typed material queues, alpha/media/lights, empty/odd/even bounces, deform -> trace and partial-prefix dirtiness; future programmable hit groups have a separate capability profile, not a deleted consumer path to restore. |
+| Ray tracing | Current Hikari query/wavefront typed material queues, alpha/media/lights, empty/odd/even bounces, deform -> trace and partial-prefix dirtiness. |
 | FEM | PrintSim assembly or matrix-free operator, independently checked solve, preconditioned Krylov/Newton/line search nesting, FP64 eligibility/convergence. |
 | Particles | AScanner/PrintSim retained birth/death/contact timesteps, compaction/sparse conversion/SpMV, zero/partial groups and GPU sizes. |
 | Raster/Makie | Picking/FXAA/atlas/text/volume, integer/depth/stencil/MSAA, moved/removed shadow occluders, pieces and GPU indirect commands. |

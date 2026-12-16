@@ -269,7 +269,7 @@ function ensurebuilds!(s)
             insertderivedbuild!(s, access, required)
     end
 end
-# Fixed graph writes compile to explicit write -> build/refit -> trace/query edges.
+# Fixed graph writes compile to explicit write -> build/refit -> query edges.
 # Dynamic members retain conservative membership dependencies. Native commands are
 # frozen from prepared snapshots. Graph edits/member changes invalidate relevant
 # recipes/recordings, not a second per-backend dirty-state algorithm.

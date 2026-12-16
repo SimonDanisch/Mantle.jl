@@ -158,10 +158,9 @@ commands = MantleArray(frame, DrawCommand, 0; capacity=10000)
 app_cull_commands!(frame, commands, meshes, camera)    # publishes resize!(commands,n)
 draw!(frame, attachments, raster_pipeline, draw_args, commands;
       count=length(commands), indices=index_array)
-# Each command carries counts and offsets. Execution sets bound any GPU-selected
-# program/resource choices; generated commands cannot introduce hidden resources.
+# Each command carries counts and offsets, never a pipeline or resources.
 
-# 12. Same-graph geometry writes are followed by a derived update before tracing.
+# 12. Same-graph geometry writes are followed by a derived update before the query.
 rays = Graph(dev)
 vertices = MantleArray(rays, initial_vertices)
 faces = MantleArray(rays, initial_faces)
@@ -169,11 +168,11 @@ blas = BLAS(rays, vertices, faces)
 tlas = TLAS(rays)
 push!(tlas, blas, instance_transform)
 app_deform!(rays, vertices)
-trace!(rays, ray_program, tlas, trace_args, (1920, 1080))
-# No manual refit call is needed to repair the deform -> trace ordering.
+dispatch!(rays, app_trace_kernel!, (tlas, trace_args...), (1920, 1080))  # calls rayquery
+# No manual refit call is needed to repair the deform -> query ordering.
 # A later failed stage cannot clear dirty geometry before its matching build.
 
-# 12b. The same alpha/intersection functions serve queries and logical programs.
+# 12b. Triangles and procedural spheres in one query, with an alpha test for both.
 function app_alpha_ok(hit, ray, scene)
     app_alpha_sample(scene, hit, ray) >= 0.5f0
 end
@@ -185,43 +184,30 @@ function app_sphere_intersections(report, candidate, scene)
     end
     nothing
 end
-sphere_attributes = Tuple{UInt32,Float32,Float32,Float32}
-hit_functions = HitFunctionTable((
-    TriangleHitGroup(app_shade_triangle; any_hit=app_alpha_ok),
-    ProceduralHitGroup(app_sphere_intersections, app_shade_sphere;
-                       any_hit=app_alpha_ok, attributes=sphere_attributes),
-))
-# app_shade_*(hit, ray, payload, scene) -> the declared payload type.
+const SurfaceData = Tuple{UInt32,Float32,Float32,Float32}
+# A triangle hit has barycentrics only; capture makes its SurfaceData.
+app_triangle_data(hit, ray, scene) = (hit.primitiveid, hit.barycentrics..., 0f0)
 # Geometry count is runtime data, not a tuple type carrying scene topology.
 geometry = [TriangleGeometry(vertices, faces), ProceduralGeometry(sphere_bounds)]
 mixed_blas = BLAS(rays, geometry)
 query_scene = TLAS(rays)
-range = push!(query_scene, mixed_blas, instance_transform; hitgroup=(1, 2))
-function app_query_kernel!(out, accel, table, origins, directions, scene)
+range = push!(query_scene, mixed_blas, instance_transform)
+function app_query_kernel!(queues, accel, origins, directions, scene)
     i = KI.get_global_id().x
-    i <= length(out) || return
-    # Nothing attributes by default: this result needs only IDs/distance/barycentrics.
-    out[i] = rayquery(accel, origins[i], directions[i], (scene,); hitgroups=table)
+    i <= length(origins) || return
+    hit = rayquery(accel, origins[i], directions[i], (scene,);
+                   accept=app_alpha_ok, intersect=app_sphere_intersections,
+                   attributes=SurfaceData, capture=app_triangle_data)
+    # The material is ordinary data behind the hit's IDs.
+    hit.hit && app_push!(queues, scene.materials[hit.customindex], i, hitattributes(hit))
     nothing
 end
-# Typed procedural result from the shorthand, using a sphere-only accel:
-function app_sphere_query(origin, direction, accel, scene)
-    h = rayquery(accel, origin, direction, (scene,);
-                 intersect=app_sphere_intersections, accept=app_alpha_ok,
-                 attributes=Tuple{UInt32,Float32,Float32,Float32})
-    if h.hit
-        app_consume_sphere_attributes(hitattributes(h), scene) # concrete tuple
-    end
-    nothing
+dispatch!(rays, app_query_kernel!, (queues, query_scene, origins, directions, scene_data),
+          length(origins))
+# One dispatch per material. Its size is what the query wrote, 0 for an unused material.
+for (material, queue) in pairs(queues)
+    dispatch!(rays, app_shade_kernel!, (film, queue, material, scene_data), length(queue))
 end
-# A mixed query with non-Nothing result attributes supplies a capture function
-# normalizing both triangle and procedural candidates into one declared schema.
-program = RayTracingPipeline(raygen=app_raygen, hitgroups=hit_functions,
-                             miss=(app_miss,), payload=NTuple{3,Float32}, maxdepth=2)
-# app_miss(ray,payload,scene) -> NTuple{3,Float32}; raygen receives scene explicitly.
-trace!(rays, program, query_scene, (scene_data,), (1920, 1080))
-# No device/backend branch. Shared selection chooses query/typed dispatch or an
-# eligible native program; Hikari's existing wavefront kernel need not use program.
 
 # 13. Explicit RNG state survives replay/recompile.
 stochastic = Graph(dev)

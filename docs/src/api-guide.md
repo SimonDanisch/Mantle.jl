@@ -67,8 +67,8 @@ array that is needed again last to system memory, also within one run.
 
 ## 2. Putting work into a graph
 
-`call!` puts a Julia function that runs GPU code into a graph. `dispatch!`, `draw!` and
-`trace!` add single launches.
+`call!` puts a Julia function that runs GPU code into a graph. `dispatch!` and `draw!` add
+single launches.
 
 ```julia
 g = Graph(dev; profile=true)
@@ -236,27 +236,25 @@ Compatible recompiles preserve pending output IDs; submitted snapshots survive
 graph teardown. Skips/failure before copy acceptance reject requests; an accepted
 copy retains its token/storage despite a later unrelated failure.
 
-## 6. Ray geometry, queries and functions
+## 6. Ray tracing
 
-Geometry/instances are persistent logical resources; hit functions are separate.
+Ray tracing is a function you call in a kernel. There are no ray tracing pipelines, hit
+groups or shader binding tables.
 
 ```julia
 geometry = [TriangleGeometry(vertices, faces), ProceduralGeometry(bounds)]
 blas = BLAS(g, geometry)                  # single-geometry convenience forms exist
 tlas = TLAS(g)
-instances = push!(tlas, blas, transforms; hitgroup=(1, 2))
+instances = push!(tlas, blas, transforms)
 
 tlas[instances] = new_transforms
 visible!(tlas, instances, true)
-# Also: hitgroup!(tlas, instances, ids), delete!(tlas, instances).
+# Also: opaque!(tlas, instances, false), delete!(tlas, instances).
 ```
 
-Inside ordinary device code, `rayquery(tlas,o,d,args;...)` returns the closest
-accepted hit; `anyhit=true` permits early accepted-hit termination. Default
-Float32 rays are not silently narrowed from other precision. Hit IDs are logical
-and one-based. A miss has `hit=false`; direction is not implicitly normalized.
-
-The same pure alpha/intersection functions work across all implementations:
+`rayquery(tlas,o,d,args;...)` returns the closest accepted hit; `anyhit=true` takes any
+accepted hit and may stop early. Hit IDs are logical and one-based. A miss has
+`hit=false`; the direction is not normalized for you.
 
 ```julia
 struct SurfaceAttributes
@@ -273,61 +271,42 @@ function app_intersect(report, candidate, scene)
     end
     nothing
 end
+app_triangle(hit, ray, scene) = app_surface(scene, hit)::SurfaceAttributes
 
-functions = HitFunctionTable((
-    TriangleHitGroup(any_hit=app_alpha_ok),
-    ProceduralHitGroup(app_intersect;
-        any_hit=app_alpha_ok, attributes=SurfaceAttributes),
-))
-hit = rayquery(tlas, origin, direction, (scene,); hitgroups=functions)
+hit = rayquery(tlas, origin, direction, (scene,);
+    accept=app_alpha_ok, intersect=app_intersect,
+    attributes=SurfaceAttributes, capture=app_triangle)
 blocked = rayquery(tlas, origin, direction, (scene,);
-    hitgroups=functions, anyhit=true, tmax=light_distance).hit
+    accept=app_alpha_ok, intersect=app_intersect,
+    attributes=SurfaceAttributes, capture=app_triangle,
+    anyhit=true, tmax=light_distance).hit
 ```
 
-One group ID selects a row, a per-geometry host tuple/vector selects rows by
-geometry, or a device matrix `[geometry,instance]` selects dynamically. Table rows
-may themselves be tuples with one group per ray type. No native offsets/pointers
-are public. Mixed logical BLAS lowering preserves geometry/instance identity.
+| Function | Contract |
+|---|---|
+| `accept(hit,ray,args...)` | Pure Bool filter. Runs before a hit is taken, so rejecting a near one keeps the far one. |
+| `intersect(report,candidate,args...)` | Reports zero or more hits in a procedural box; returns nothing. |
+| `capture(hit,ray,args...)` | The attributes of a triangle hit, which only has barycentrics. |
 
-`intersection(report,candidate,args...)` streams zero/many roots. Filters run before
-commit, so rejection of a near root preserves a valid far root. `report` returns
-whether reporting should continue, not acceptance: false only after an early-
-accept query finishes. Filters/capture are pure; invocation order/count is not
-specified. Object rays are already transformed once and must not be normalized.
+`report` returns whether to continue, not whether the hit was accepted. The functions write
+nothing, and how often and in which order they run is not specified. Object rays are
+already transformed once and must not be normalized. `hitattributes(hit)` reads the
+attributes; without `attributes=` there are none and they cost nothing.
 
-Each procedural group declares a concrete isbits attribute schema. Queries return
-no custom attributes by default. To retain attributes, request a concrete Q and
-pure `capture(hit,ray,args...) -> Q`; mixed groups normalize through capture.
-`hitattributes(hit)` checks validity. No `zero(Q)`, heap box or scene-sized Union
-is needed for a miss.
-
-Programmable shading is optional; current Hikari can retain its wavefront queries:
+Materials are ordinary code. `hit.customindex` and `hit.geometryid` index your own arrays.
+A renderer writes its hits into one queue per material and shades each queue with its own
+dispatch, as Hikari does:
 
 ```julia
-shaders = HitFunctionTable((
-    TriangleHitGroup(app_mesh_hit; any_hit=app_alpha_ok),
-    ProceduralHitGroup(app_intersect, app_sphere_hit;
-        any_hit=app_alpha_ok, attributes=SurfaceAttributes),
-))
-program = RayTracingPipeline(raygen=app_raygen, hitgroups=shaders,
-    miss=(app_miss,), payload=NTuple{3,Float32}, maxdepth=2)
-trace!(g, program, tlas, (scene,), (width, height))
-# In app_raygen(scene): traceray(o, d, initial_payload; raytype=1).
+dispatch!(g, app_trace!, (queues, tlas, rays, scene), length(rays))
+for (material, queue) in pairs(queues)
+    dispatch!(g, app_shade!, (film, queue, material, scene), length(queue))
+end
 ```
 
-| Callback | Contract |
-|---|---|
-| `raygen(args...)` | Emit rays; return ignored. |
-| `intersection(report,candidate,args...)` | Report roots; return nothing. |
-| `any_hit(hit,ray,args...)` | Pure Bool filter. |
-| `closest_hit(hit,ray,payload,args...)` | Return declared payload P. |
-| `miss(ray,payload,args...)` | Return P. |
-
-The convenience `RayTracingPipeline` constructor normalizes a single ray type.
-TLAS has no public ray-type stride: core owns any native binding views. Native
-stages/SBTs, Metal function constructions or query + typed dispatch are eligible
-implementations, never different Hikari algorithms. Resource discovery covers only
-entry-point-reachable stages, including captures; no hidden shader globals.
+`Raycore.transparent_hits(tlas,ray,mask,Val(N),limit)` records the nearest N hits of
+instances pushed with `opaque=false`, for shadows through cutouts and other see-through
+surfaces.
 
 ## 7. Acceleration-structure memory
 
@@ -390,13 +369,11 @@ app_declare_culling!(frame, commands)       # writes records + publishes logical
 draw!(frame, attachments, pipeline, args, commands;
     count=length(commands), indices=indices)
 
-set = ExecutionSet(frame, programs; resources=allowed_resources)
-dispatch!(frame, set, compute_commands; count=length(compute_commands))
 ```
 
-DrawCommand/DispatchCommand are typed semantic records; core owns wire layouts and
-bounds checks. Execution sets bound every possible program/argument/resource set;
-GPU commands cannot introduce hidden resources. Cooperative/matrix/cluster and
+DrawCommand is a typed semantic record; core owns its wire layout and bounds checks. A
+command changes counts and offsets, never the pipeline or its resources. Work with several
+possible programs is one launch per program. Cooperative/matrix/cluster and
 shared-memory requirements feed common eligibility; no invented vendor flags or
 per-backend consumer implementation is required.
 

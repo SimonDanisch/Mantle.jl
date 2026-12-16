@@ -182,9 +182,8 @@ core. Optional native acceleration cannot require users to pick a backend.
 | `foreignallocation(dev, foreign)` | Retained allocation identity/context/generation, bound extent, strides and owner hold; core canonicalizes aliases and validates readiness/leases. Never adopt a foreign allocator as another Mantle pool. |
 | `recordlibrary(dev, recipe, bindings, workspace, stream)` | Qualified closed native library recording; core supplied explicit effects/control bounds, private stream lease and pool workspace. Capture is local to this recipe, never consumer code or the surrounding Mantle plan. |
 | `recordregion(dev, spec, emit)` | Native region builder setup/finish around core's emission callback. Core walks the child command DAG; the backend never walks Mantle nodes or chooses expansion. Returns a held native region recording. |
-| `compileexecutionset(dev, spec)` | Native program/execution-set object from core's frozen compatible programs/layout/resource set; core owns selection, cache publication and retirement. |
 | `conditional_launch!(f, b, flag)`, `launch_loop!(f, b, flag)` | Record what core's `f` emits into one native conditional scope, or a native loop, on a GPU flag. Closed in the same recording. Only with the matching fact (§3). |
-| `emitregion!(b, node, cmd, deps)`, `emitgenerated!(b, node, cmd, deps)` | Execute an already-recorded native region or bounded generated-command stream from frozen handles/buffers/sets and complete edges. No host walk of a Mantle command tree. |
+| `emitregion!(b, node, cmd, deps)` | Execute an already-recorded native region from frozen handles/buffers/sets and complete edges. No host walk of a Mantle command tree. |
 | `transfercaps(dev, peer, spec)`, `emittransfer!(b, node, cmd, deps)` | Native bridge facts/encoding for an explicitly selected transfer; core owns source snapshot, destination publication, holds and any host-cut bridge. |
 | `communicatorfacts(dev, native)`, `recordcommunication(dev, recipe, bindings)` | Native participant/library facts and one eligible closed communication recording; core validates participation, effects, ownership and failure protocol. |
 
@@ -294,7 +293,7 @@ of these, all made of ordinary nodes:
    It never sees `repeat!`, a trip count or a rewrite.
 3. `rewrite_loops` drops rewrites the facts do not allow and takes the cheapest by the
    device's measured costs (§6: `skipcost`, `launchcost`, `roundtrip`). Commands a
-   conditional scope does not cover (trace, copy, build on some drivers) become
+   conditional scope does not cover (copy, build on some drivers) become
    indirect or gated inside the same trip.
 4. Equal facts and costs give equal graphs on every backend. The rewrite never reads
    `api`, a vendor or a device name. A broken driver path is removed from the facts.
@@ -496,7 +495,7 @@ KernelInterface's capability tables.
 | `skipcost`, `launchcost`, `roundtrip` | Nonnegative seconds for a skipped command with its barrier, an executed empty launch, and submit until the host sees the result. Measured per device, with `costsource`. Core's loop choice uses them (§3). |
 | `transfer`, `displayattached` | Bool: useful transfer queue, watchdog/display risk. display means usable WSI and is independent of displayattached; headless use does not turn off a physical watchdog. queuekinds/openchannels carry family/index and command kinds. |
 | `jobtimeout` | Seconds or Inf when unknown; this is watchdog risk, not a host-wait deadline or proof of unlimited execution. Core budgets conservatively; calibrated estimates do not prove an execution lower bound (§3). |
-| `execution` | Immutable enabled facts for indirect dispatch/trace/count, conditional scopes with the command kinds they cover, nested native control, generated-command stages/tokens/execution sets, device graph launch, cooperative/cluster limits and dynamic shared-memory constraints. Core selects constructions; no backend policy table duplicates KI facts. |
+| `execution` | Immutable enabled facts for indirect dispatch/draw/count, conditional scopes with the command kinds they cover, nested native control, launches from a kernel, device graph launch, cooperative/cluster limits and dynamic shared-memory constraints. Core selects constructions; no backend policy table duplicates KI facts. |
 | `libraries`, `bridges` | Eligible closed-recording/library workspace/control facts and peer/external/host-bridge transport facts, including visible host-cut requirements. Unsupported paths do not acquire dummy verbs. |
 | `devicekey`, `compilerkey`, `enabledfeatures` | Immutable native identity/architecture, compiler+ABI version key, sorted enabled feature tuple. Compilation requires equality of relevant keys; device type identity alone is insufficient. |
 
@@ -602,7 +601,7 @@ as emitdecode!. Native session callbacks publish readiness and DPB ownership
 through the release engine. Graph-recordable video candidates require a real
 native command encoding path. Codecs/parsers remain in the video package.
 
-## 7. Shader arguments, hits and ray programs
+## 7. Shader arguments and ray queries
 
 Shader intrinsics live in KernelInterface, below Mantle and its compilers; Mantle
 owns resources and pipeline descriptions. Do not add one Mantle→Lava bridge per
@@ -610,89 +609,97 @@ builtin. `vertex_index()` and `instance_index()` are one-based. Draw index buffe
 are explicitly zero-based UInt32 wire indices; the vertex builtin adds one.
 GeometryBasics face indices used by BLAS remain Julia one-based and core converts
 native records. This is an ABI distinction, not permission for backend-dependent
-shader indexing. `KI.rt_launch_id_x()` retains its existing zero-based contract;
-new portable raygen code uses `KI.get_global_id()` for a one-based launch index.
-Do not silently change the existing KI builtin while migrating its callers.
+shader indexing.
 
-### Portable queries and hits
+### Ray tracing is ray queries in kernels
 
-rayquery(tlas,origin,direction,args::Tuple=(); tmin=0f0,tmax=Inf32,
-mask=0xff,accept=AcceptAll(),intersect=BoxIntersection(),hitgroups=nothing,
-raytype=1,anyhit=false,attributes=Nothing,capture=nothing) returns RayHit{Q}, Q=attributes.
-This is device code inside an ordinary kernel on Vulkan, Metal and software.
-The default finds the closest accepted hit; anyhit=true requests any accepted
-intersection and permits early termination. Both invoke no shading handler. A
-bounded hit-collection/transparent-shadow consumer keeps its existing explicit
-algorithm; it is not implemented by order-dependent side effects in a filter.
-accept(hit,ray,args...) is a pure Bool predicate; intersect(report,candidate,args...)
-is the procedural candidate generator. If hitgroups is supplied, its selected
-intersection/filter functions replace the shorthand intersect; supplying both a
-nondefault intersect and a table rejects. The global accept predicate additionally
-filters table hits. No callable mutates shared resources, RNG or traversal state;
-reporting candidates is the sole permitted traversal effect. Invocation count/order
-are unspecified. Hikari may instead keep its existing explicit wavefront/query
-algorithm; this interface does not force shading callbacks into its trace kernel.
+User decision, 2026-12-16: the plan has no ray tracing pipelines. There are no raygen,
+closest-hit or miss shaders, no hit groups, no shader binding table, no trace! and no
+thread reordering extension. A kernel calls rayquery like any other function, writes what
+it hit into a queue per material, and one dispatch per queue shades it.
+
+Mantle had the pipelines until 2026-10-27. Hikari, ms per sample at 640x480, depth 8:
+
+| Scene | GPU | Pipeline | Ray query and queues |
+|---|---|---|---|
+| Classic materials | RTX 4000 Ada | 4.49 | 4.69 |
+| Principled | RTX 4000 Ada | 4.89 | 4.98 |
+| 400 instances | RTX 4000 Ada | 7.56 | 6.05 |
+| 2M triangles | RTX 4000 Ada | 5.09 | 5.01 |
+| Classic materials | RX 7900 XTX | 1.57 | 1.90 |
+| Principled | RX 7900 XTX | 7.59 | 2.46 |
+| 2M triangles | RX 7900 XTX | 2.03 | 2.62 |
+
+- On NVIDIA the pipelines were only fast because the driver sorts threads by what they hit.
+  Queues per material do the same.
+- RADV compiles a whole pipeline into one shader with at most 144 vector registers, which
+  makes heavy materials three times slower. Light scenes are 20-30% faster with it.
+- Metal has no such pipelines.
+
+Pipelines come back only if a scene we care about needs them, with numbers. They would be
+one more way to run the same queries, chosen by device facts.
+
+### rayquery
+
+    rayquery(tlas, origin, direction, args::Tuple=(); tmin=0f0, tmax=Inf32, mask=0xff,
+             accept=AcceptAll(), intersect=BoxIntersection(), anyhit=false,
+             attributes=Nothing, capture=nothing) -> RayHit{attributes}
+
+This is device code inside an ordinary kernel on Vulkan, Metal and software. It finds the
+closest accepted hit. anyhit=true takes any accepted hit and may stop early.
+
+| Function | Contract |
+|---|---|
+| accept(hit, ray, args...) -> Bool | Filter for triangle and procedural hits, for example an alpha test. Runs before a hit is taken. |
+| intersect(report, candidate, args...) -> nothing | Finds the hits inside a procedural bounding box. |
+| capture(hit, ray, args...) -> Q | Attributes of a triangle hit, when attributes=Q. |
+
+These functions are pure: they write no shared memory, no RNG and no traversal state. How
+often and in which order they run is not specified. Behavior per instance or geometry is
+ordinary code: hit.customindex and hit.geometryid index arrays of materials or geometry
+data, which the GPU can write like any other array.
+
+Resources come from args and from what the functions capture. Core discovers both, so a
+buffer used only in a filter still gets holds, readonly validation, placement and barriers.
 
 origin + t*direction defines distance; never normalize a transformed direction.
 Validate finite origins/directions, nonzero direction and legal t interval. Masks
 are eight bits and an instance participates iff instance-mask & ray-mask != 0.
-No default facing cull. A required filter must see every candidate that could win,
-including triangles marked opaque in storage: core selects an eligible nonopaque/
-forced-filter construction or declines the native candidate; opacity never skips
-alpha tests. Surface-transparency accumulation/stochastic material sampling remains
-an explicit consumer algorithm, not an order-dependent any-hit side effect.
+No default facing cull. A filter must see every candidate that could win, including
+triangles marked opaque in storage: core selects a construction that offers them, and
+opacity never skips an alpha test.
 
-The initial catalog uses Float32 rays: other precision requires a qualified
-extension, never silent narrowing to native Float32. RayHit{Q} keeps hit::Bool,
-distance::Float32, UInt32 instanceid/customindex/primitiveid/geometryid/kind,
-barycentrics::NTuple{2,Float32} and frontface::Bool. Index fields are one-based on a hit; miss has
-zero IDs/barycentrics, frontface=false and distance=tmax. Triangle barycentrics are
-(u,v), with weights (1-u-v,u,v). Equal-distance ties may pick either equivalent
-accepted primitive. customindex is the stable logical range slot; instanceid is
-the logical instance, independent of native split/packing. rangeoffset retains
-its within-range mapping. Native index conversions and actual width limits are
-checked internally. Preserve logical geometry IDs if a native lowering splits a
-logical structure; no scene-wide geometry concatenation is required.
+Rays are Float32. Another precision needs a qualified extension, never silent narrowing.
+RayHit{Q} keeps hit::Bool, distance::Float32, UInt32
+instanceid/customindex/primitiveid/geometryid/kind, barycentrics::NTuple{2,Float32} and
+frontface::Bool. Index fields are one-based on a hit; miss has zero IDs/barycentrics,
+frontface=false and distance=tmax. Triangle barycentrics are (u,v), with weights
+(1-u-v,u,v). Equal-distance ties may pick either equivalent accepted primitive.
+customindex is the stable logical range slot; instanceid is the logical instance,
+independent of native split/packing. rangeoffset retains its within-range mapping. Native
+index conversions and actual width limits are checked internally. Preserve logical geometry
+IDs if a native lowering splits a logical structure; no scene-wide geometry concatenation
+is required.
 
-hitattributes(hit) returns the hit's concrete Q and checks hit=true; reading
-attributes on a miss signals an error rather than manufacturing zero(Q).
-Nothing is the default query result attribute type and consumes no attribute
-storage. Private optional attribute storage keeps validity separately from packed
-isbits bytes, so miss construction does not need zero(Q), an invalid Q value,
-a heap box or a scene-sized Union. Decode Q only after the validity check.
-For attributes=Q other than Nothing, capture(hit,ray,args...) -> Q explicitly
-projects each accepted candidate's typed attributes; omitting capture means use
-its attributes unchanged and requires that type to be Q for every reachable hit.
-A mixed table can normalize different group attributes through a typed capture,
-including deriving a triangle result from barycentrics. The shared compiler
-retains only the current accepted result Q; it never boxes heterogeneous payloads
-or introduces a Union-sized return tied to scene geometry count. capture is pure
-and may be called whenever the current closest result improves. Candidate and
-returned attributes are separate contracts; rejecting a candidate never changes
-the retained result. Scalar attribute types/layouts are checked at compile time. Without a table,
-attributes=Q also declares the shorthand procedural reporter schema. With a table,
-each group declares its own schema A independently of the query result Q. Triangles
-provide barycentric attributes. Every filter/capture receives the immutable world
-ray explicitly; closest_hit also receives that ray, not a hidden stage global.
+Attributes: attributes=Q is one concrete isbits type for the query, without GPU resource
+handles or pointers. intersect reports values of type Q and hitattributes(hit) returns the
+one of the accepted hit. Triangles only have barycentrics, so a query that can hit
+triangles and asks for a Q needs a capture. A missing capture is a compile error, not a
+zero(Q). hitattributes on a miss signals an error. The default Nothing uses no storage.
+Core keeps only the attributes of the current best hit, next to the native query, and
+checks the committed identity before returning them: a later triangle never gets the
+attributes of an earlier box. No heap box and no Union over the scene's geometry.
 
-### Logical hit functions and geometry selection
+### Transparent hits
 
-TriangleHitGroup(closest_hit=nothing;any_hit=nothing) and
-ProceduralHitGroup(intersection,closest_hit=nothing;any_hit=nothing,attributes=Nothing)
-are immutable typed function descriptions. Triangle candidate attributes are the
-two barycentrics; a procedural group's attributes=A declares a concrete isbits
-schema with no GPU resource handles/pointers. closest_hit=nothing is legal for
-query-only tables. A program that invokes shading requires the selected handler.
+A ray that passes through several see-through surfaces needs more than one hit, and a
+filter cannot collect them because it may not write. Raycore.transparent_hits(tlas, ray,
+mask, Val(N), limit) stays as it is today: it records the nearest N hits of instances that
+are not opaque and stops at the first opaque one. The caller shades them in order and
+traces again if there were more than N. push!(...; opaque=false) and opaque!(tlas, range,
+bool) set the flag. Core owns this loop on every device, hardware and software.
 
-HitFunctionTable(groups) is the common logical table, not a native handle.
-A flat tuple of groups is the one-ray-type form; a tuple of equal-length row tuples
-is group-major, ray-type-minor. Reject ragged/empty rows. Callable types represent
-the finite program set; geometry/instance counts, IDs and selectors are runtime
-values, never type parameters. The general program constructor is
-RayTracingPipeline(;raygen,hitgroups::HitFunctionTable,miss::Tuple,
-payload=Nothing,maxdepth=1), with one miss function per ray type and concrete
-isbits payload P. The closest_hit/miss/any_hit convenience form uses the same explicit callback
-signatures and normalizes to this table; both forms together reject. maxdepth bounds nested traceray calls.
+### Geometry
 
 TriangleGeometry(vertices,faces) and ProceduralGeometry(bounds) are typed source
 descriptions. BLAS(target,geometries::AbstractVector;scratch=false) retains a logical
@@ -702,132 +709,56 @@ or selects its shared traversal construction. Native restrictions cannot force
 backend-specific scene representations. The geometry list is an indexed value
 collection with typed emission barriers, not a tuple type encoding scene size.
 
-push!(tlas,blas,transforms;hitgroup=1) and hitgroup!(tlas,range,selector) accept:
-- One integer group ID, broadcast over all geometries/instances of the range.
-- A host tuple/vector with one ID per logical BLAS geometry, shared by its instances.
-- A device integer matrix with rows=geometry and columns=instance within the range.
+A TLAS does not depend on who traces it: no ray types, record strides or material tables.
+It has one native structure, the driver's or the shared software tree.
 
-The host selector is snapshotted; the device selector is a declared resource read
-at execution. One-based IDs choose table rows; raytype chooses columns. Group kind,
-shape/index bounds and active counts are validated before unsafe native indexing;
-GPU-invalid selections record failure and cannot become arbitrary function pointers.
-The finite table declares the complete allowed program/resource set. GPU-written
-selectors participate in prepare/barrier/version dependencies, not host downloads.
+### Procedural intersections
 
-TLAS has no public raytypes setting: logical scene data does not depend on a
-pipeline's record stride. Native binding views may depend on a table layout/ray-type
-count. Shared core caches/holds them by scene version and layout; geometry storage
-is shared and their build/update/retirement costs are measured. Updating one view
-cannot clear the dirty version of another view. A stable compatible binding reuses
-its recording; switching layout cannot patch a live native record. These are
-internal representations, not extra public TLAS/device families.
-
-For example, an eligible Vulkan SBT layout uses a slab per instance/geometry-group
-selection: record = instance_base + (geometryid-1)*R + (raytype-1). Record contents
-select the logical group for that geometry; identical slabs can share storage.
-The old fixed geometry stride zero is not the general layout. Check actual native
-offset/stride/attribute/recursion limits, alignment and all byte arithmetic.
-GPU-changing mappings use bounded prepared records or an eligible shared dispatch
-construction, with memory/traffic costs exposed. Core owns packing/deduplication,
-not a backend material manager. Metal intersection/visible-function constructions
-and shared typed dispatch use the same logical selection; neither API's table
-layout is the public contract. Native providers report enabled compiler/device
-facts and create/encode the chosen objects. No attribute or program truncation.
-
-### Streaming procedural intersections and callback ABI
-
-The one-returned-intersection sketch is replaced by a streaming reporter:
-intersection(report,candidate,args...) -> nothing. RayCandidate exposes logical
+intersect(report,candidate,args...) -> nothing. RayCandidate exposes logical
 IDs plus worldray and objectray (origin,direction,tmin,tmax,mask), and the instance
 transforms needed to convert geometry results. objectray already applies the
 inverse instance transform exactly once; its direction is not normalized, so t
 has the same meaning in both spaces, including nonuniform scale. Report distances
-in that parameterization; report attributes use the group's declared coordinate
-convention (not a silently transformed normal). Triangle/procedural attribute
-normal transformations remain explicit shader math.
+in that parameterization. Normals in the attributes stay in the space the function
+computed them in; transforming them is explicit shader math.
 
 report(t,attributes) -> Bool offers one candidate; report(t) uses Nothing
 attributes. The result means continue reporting: it is false only when an
-anyhit=true query has accepted a hit and is finished, otherwise true. It is not
-an acceptance/final-winner result. A callback can use report(t,a) || return nothing
-to avoid unnecessary root work. Ignoring the continuation flag remains correct;
-core ignores later reports after termination. Closest-hit reporting remains true
-even after an accepted root, since a later root may still be closer.
-A procedural function may call it repeatedly, in any order, with finite in-interval
-roots and the declared attribute schema. Core validates each report, runs the
-selected any_hit and global accept filters before commit, and retains the closest
-accepted t/result, or the first accepted result for anyhit=true. A rejected near sphere root must leave its far root eligible.
+anyhit=true query has accepted a hit and is finished, otherwise true. It does not say
+whether this hit was accepted. A callback can use report(t,a) || return nothing
+to avoid unnecessary root work. Ignoring the result remains correct;
+core ignores later reports after termination.
+A procedural function may call report repeatedly, in any order, with finite in-interval
+roots. Core validates each report, runs accept before it takes the hit, and retains the
+closest accepted one, or the first for anyhit=true. A rejected near sphere root must leave
+its far root eligible.
 Attributes are invocation-local values: they cannot retain report/candidate or
 hide GPU resources. Infinite procedural loops retain ordinary shader watchdog
 obligations; no per-hit allocation, root-count type specialization or host callback.
 
-All programmable paths use these explicit callback signatures:
-- raygen(args...); its return is ignored.
-- intersection(report,candidate,args...) -> nothing.
-- any_hit(hit,ray,args...) -> Bool; it is a pure filter, never payload mutation.
-- closest_hit(hit,ray,payload,args...) -> P.
-- miss(ray,payload,args...) -> P.
-
-The same intersection and alpha-filter function bodies serve inline queries,
-program execution and software traversal. Resources come from explicit args and
-callable captures. Query-only execution does not invoke closest_hit/miss. Existing
-implicit rayhit/raypayload/currentray convenience sketches are superseded by these
-explicit values; raw native KI stage builtins remain qualified low-level interfaces.
-traceray(origin,direction,payload;raytype=1,tmin=0f0,tmax=Inf32,mask=0xff) -> P inside
-a ray program uses its bound TLAS/table/args and invokes the selected handler.
-The same anyhit=false default/optional early-accept mode is available on traceray;
-its selected hit handler receives the accepted hit (not necessarily closest when
-anyhit=true). Omitting payload is legal only for P=Nothing. No user-managed native payload buffer
-or hit object is required. Metal may lower the logical program to query plus typed
-function dispatch; Vulkan may use native stages when eligible. Recursion/native
-restrictions select a semantics-preserving candidate or diagnose unsupported raw
-features; they never require a consumer backend branch. SER remains an optional
-semantics-preserving optimization, not different shading code.
-
-On both inline-query paths, generated intersections may not carry user attributes
-in native committed-hit storage. Shared core retains its typed best attributes
-beside the native query and verifies the committed identity before returning them;
-a later triangle cannot accidentally receive a previous box's attributes. Native
-Vulkan report/any-hit and Metal query/commit or intersection-function constructions
-encode the same filter-before-commit semantics. Their attribute packing is an
-adapter/compiler ABI matter under common layout rules. Native attribute limits
-filter eligibility; a larger A may use shared query-local state when legal rather
-than truncate. Native-only raw features can reject when no qualified candidate
-exists. The default BoxIntersection streams the finite in-interval entry/exit surface
+The default BoxIntersection streams the finite in-interval entry/exit surface
 roots of the box, deduplicating a tangent; it does not mistake a clipped tmin
 inside a box for a surface. Attributes are Nothing. AABB bounds are
 minimum/maximum Float32 triples; updating bounds is a refit,
 changing geometry kind/count is a build. Inactive padding is valid geometry/masks,
-never NaNs. These choices are design rulings informed by the native mechanisms:
-[Vulkan traversal and SBT](https://docs.vulkan.org/spec/latest/chapters/raytracing.html)
-and [Metal intersection queries and filters](https://developer.apple.com/videos/play/wwdc2021/10149/).
+never NaNs.
 
-Core computes resource uses from entry-point-reachable functions: a full program
-includes raygen, hit groups and miss; a query-only entry includes only its
-intersection/filter/capture functions. A buffer touched only in closest-hit still receives
-holds, readonly validation, placement and barriers. Native ray-pipeline support
-is optional; portable ray queries and ordinary shade-kernel candidates remain
-available when ray pipelines or procedural native stages are absent. Arbitrary
-native-only shader intrinsics are not promised software emulation. SER is a
-semantics-preserving hint: a no-op is correct; silently skipping an any-hit alpha
-test is not. Any future native-program candidate must match requested alpha/media/
-light semantics; an opaque-only result is not a reference for alpha-textured scenes.
+### One traversal for every device
 
-The refreshed baseline is Hikari 407f9b2, Makie 42e6355fb and Mantle 3e9943f.
-Hikari/RayMakie now use ray-query wavefront tracing; their old RT pipeline and
-_VP_RT_PIPELINES cache are historical evidence, not code to preserve or delete
-again. Mantle's pushed core query_record/query_transparent owns the traversal loop
-over thin Vulkan/Metal query verbs. Preserve current typed lobe/material queues,
-cut-set specialization and compile/cache improvements. A future programmable hit
-function path remains a separate capability profile; do not force current Hikari
-back to the deleted pipeline or claim it already qualifies that path.
+Native references: [Vulkan ray queries](https://docs.vulkan.org/spec/latest/chapters/raytraversal.html)
+and [Metal intersection queries](https://developer.apple.com/videos/play/wwdc2021/10149/).
+
+The baseline is Hikari 407f9b2, Makie 42e6355fb and Mantle 3e9943f. Mantle's core
+query_record/query_transparent owns the traversal loop over thin Vulkan/Metal query
+verbs. Preserve Hikari's typed lobe/material queues, cut-set specialization and
+compile/cache improvements.
 
 The pushed Metal query_begin specialization uses a single Metal.intersect call
 when no candidate processing is required. The target plan preserves that native
 construction but moves its eligibility/cost choice to the shared selector (§9).
 Core checks the complete query requirements: geometry kinds, closest/occlusion
 mode, opacity, filters, procedural reports and requested result attributes. A
-missing procedural payload alone must not bypass required alpha/filter work.
+missing intersect function alone must not bypass required alpha/filter work.
 Metal reports enabled native/compiler facts and encodes the selected intrinsic;
 Vulkan supplies its applicable native query operations. Shared core owns filter,
 report/commit, closest-hit/result and fallback policy once. Native call differences
@@ -1351,7 +1282,7 @@ unknown provenance; imported aliases are not counted as a second owning block.
 
 A native cache hit must return a live held object, not a raw handle whose last
 owner can retire it concurrently. The same core cache-publication machinery
-serves graphics/ray pipelines and samplers: per-key serialization, no compilation
+serves graphics pipelines and samplers: per-key serialization, no compilation
 or device allocation while the map lock is held, and explicit object holds for
 plans/bindings/submitted work. Keys contain code/config/layout/fixed state;
 GPU resource addresses and captured array objects are never cache-key roots.
@@ -1707,7 +1638,7 @@ Rules for the recording device:
 - Sizes are GPUInts as everywhere else. capacity(a) is an Int the CPU always knows. How
   library code deals with both: §9, "Library functions".
 - KA.get_backend(a) returns the Mantle device of the graph, or the recording device inside
-  call!. Launching a kernel on a MantleArray outside of call!, dispatch!, draw! or trace!
+  call!. Launching a kernel on a MantleArray outside of call!, dispatch! or draw!
   throws and names them. So do mul!, broadcasting and similar methods.
 
 Results: a function returns what its body returns. mul! gives back C itself. A CPU value,
@@ -1886,8 +1817,8 @@ Logical BLAS/TLAS lifetime, source-array backing, native AS bytes and operation
 workspace are different resources under one core allocator/retirement policy.
 Retain geometry/transform inputs for future builds/refits and shader reads; a
 native build having copied some inputs does not revoke logical resource holds.
-Native binding generations additionally retain the exact child BLAS objects,
-instance mapping, descriptors and table data they may traverse. Logical removal
+Native generations additionally retain the exact child BLAS objects, instance mapping
+and descriptors they may traverse. Logical removal
 alone cannot release a child still named by an old native TLAS/recording.
 
 | Change | Required action |
@@ -1895,7 +1826,7 @@ alone cannot release a child still named by an old native TLAS/recording.
 | Vertex/AABB coordinates or instance transforms change | Update/refit only if creation flags, topology/activity, source/destination size and native rules permit; otherwise Build. |
 | Primitive/geometry/instance counts, index topology, geometry kinds or deleted membership change | Revalidate the exact native build signature; use Build unless update legality is proved. Backing spare alone never authorizes Update. |
 | Logical instance count changes within a prequalified padded bound | Update can reuse builtcount only under the existing active/mask-zero/valid-geometry rules; otherwise Build. A zero logical count still has a valid native construction or skips traversal safely. |
-| Host input storage grows or a BLAS native address/object changes | Refresh prepared descriptors/instance records and invalidate every parent native TLAS binding that embeds the old child. Propagate transitively; bounds unchanged is insufficient. |
+| Host input storage grows or a BLAS native address/object changes | Refresh prepared descriptors/instance records and invalidate every parent native TLAS that embeds the old child. Propagate transitively; bounds unchanged is insufficient. |
 | Required native bytes exceed the current destination | Acquire a replacement from core before publication, build/copy by a legal native operation, then publish its generation/dependencies. Preserve logical handles/ranges. |
 | Logical shrink/deletion | Rebuild when needed, but retain usable capacity by default. No automatic shrink/compaction every frame. Removed members survive through old generation leases/uses. |
 
@@ -1914,7 +1845,7 @@ idle or host wait under locks. An eligible out-of-place build may overlap old
 readers when the shared budget/scheduler selects that construction. Preclaim
 allocation/preparation failure preserves the old usable generation and dirty
 versions. An accepted maintenance/build prefix publishes tokens/holds even if a
-later phase fails. Only the matching accepted binding build consumes its covered
+later phase fails. Only the matching accepted build consumes its covered
 versions; ambiguous native failures use existing quarantine rules. Publish no new
 address/member snapshot without its readiness token. A parent may keep using its
 old child generation until an ordered parent replacement is ready; never retarget
@@ -1922,7 +1853,7 @@ its embedded reference in flight. Idle recordings holding an old generation must
 be invalidated/rebound before that generation's hold is dropped.
 
 Build/refit scratch is operation workspace, not permanently reserved per BLAS or
-per native binding. A binding stores requirements; core places scratch from the
+TLAS. A structure stores requirements; core places scratch from the
 same run arena as other workspace. Alias it only after all
 build/update users finish; simultaneous builds need disjoint live workspace or
 explicit serialization. Use update-scratch requirements for an Update, build
@@ -1955,19 +1886,18 @@ later edit rebuilds/replaces it. Compaction is not promised to preserve cheap re
 No native compact path may silently memcpy an opaque representation.
 
 Pressure does not initiate compaction or a surprise size-download checkpoint.
-Release bounded idle binding/recording caches first. Reconstructible AS bindings
+Release bounded idle recording caches first. A reconstructible native AS
 can be discarded only after active uses/leases end and idle plans are invalidated;
 retain source/version metadata and rebuild before reuse. Native AS is not an array
 HostCopy blob: eviction/restore uses reconstruction or an explicitly qualified
-native serialization scheme. Report old/new overlap, scratch, pinned children and
-all live cached binding views. An acceleration structure belongs to its graph like an
+native serialization scheme. Report old/new overlap, scratch and pinned
+children. An acceleration structure belongs to its graph like an
 array: it goes when the last node or TLAS that uses it is deleted. That
-retires native objects, tables and residency after all tokens, not at host return.
+retires native objects and residency after all tokens, not at host return.
 
 Qualify the existing MWE-05 lifecycle profile with growth beyond a native bound,
 in-bound deformation, topology rebuild, shrinking/deletion, one BLAS in two TLASes,
-relocation/compaction while an old trace is pending, failed replacement and a second
-layout binding still dirty. MWE-03 supplies controlled accepted-prefix faults;
+relocation/compaction while an old query is pending and failed replacement. MWE-03 supplies controlled accepted-prefix faults;
 MWE-08/B5 supplies allocation/steady-state memory and frame cost. Check peak and
 post-retirement bytes, not just final object count. This is one core policy for
 Metal/Vulkan/software paths; native legality comes from the actual providers.
@@ -2046,19 +1976,21 @@ sampling/storage intrinsics belong in KI, not Mantle-to-each-compiler shims.
 gates; existing 2-D sampling cannot close them. Unsupported raw semantics reject;
 eligible high-level sampling can choose a core implementation with measured costs.
 
-### 16.8 Indirect streams and modern launch requirements
+### 16.8 Indirect draws and modern launch requirements
 
 DrawCommand is a typed semantic command, not user-authored native bytes. Core maps
 counts, first index/vertex, signed base vertex and base instance into native wire
 layouts and checks declared bounds. A GPU producer publishes live command count
-through normal array size metadata. ExecutionSet bounds all selectable programs,
-layouts and reachable resources; generated work cannot hide arbitrary pointers.
-Validate/fuse command checks before native execution where producer safety is not
-proved. Native multidraw, Metal ICB and generated-command candidates share those
-effects, dependency, lifetime and counter semantics.
+through normal array size metadata. Validate/fuse command checks before native execution
+where producer safety is not proved. Native multidraw and Metal ICB share those effects,
+dependency, lifetime and counter semantics
+([Metal GPU ICB encoding](https://developer.apple.com/documentation/metal/encoding-indirect-command-buffers-on-the-gpu)).
 
-References: [Vulkan generated commands](https://docs.vulkan.org/features/latest/features/proposals/VK_EXT_device_generated_commands.html),
-[Metal GPU ICB encoding](https://developer.apple.com/documentation/metal/encoding-indirect-command-buffers-on-the-gpu).
+A command changes counts and offsets, never the pipeline or the resources. Streams in
+which the GPU also picks the program (ExecutionSet, Vulkan's generated commands) are cut
+(user decision, 2026-12-16): nothing uses them. Work with several possible programs is one
+indirect dispatch or draw per program. One without work costs 0.3 us on the RX 7900 XTX and
+0.6 to 1.3 us on the RTX 4000 Ada.
 
 Reuse the vocabulary's (`Shaders`) matrix/tensor facts. Runtime requirements additionally describe cooperative/
 cluster launch geometry/residency, dynamic shared memory, asynchronous descriptor
@@ -2139,36 +2071,28 @@ this evidence; the eight specifications and this document are not runtime passes
 
 #### RT regression acceptance
 
-F124–F126 cannot close on expressibility/correctness alone. Compare against fetched
+F125 and F126 cannot close on expressibility/correctness alone. Compare against fetched
 Mantle 3e9943f / Hikari 407f9b2 / Makie 42e6355fb (or a recorded newer matched
 baseline), on the same actual device/compiler with identical completed work,
 precision, sample counts and alpha/media semantics. An incorrect opaque shortcut
 is never a filtered-render baseline. Source timing comments are not measurements.
 
 The cheap path is a structural requirement before timing:
-- Queries without hit tables allocate/upload/bind no function table or SBT. Query-
-  only/wavefront consumers create no program-layout-specific TLAS binding views.
-- Nothing result attributes occupy no result storage. Do not retain max-sized
-  attributes for every possible group or expand compact Hikari hit records into
+- Nothing result attributes occupy no result storage. Do not expand compact Hikari hit records into
   full surfaces. Candidate context/attribute packing must be eliminated when unused;
   inspect generated IR/native resource statistics rather than assume inlining.
 - Preserve eligible opaque closest/occlusion complete-result native constructions
   under the shared selector. Selection/requirements analysis is compile-time work;
-  no device-family tests, table interpretation or host callbacks per ray/replay.
-- Stable scene/program/selector versions reuse bindings/recordings. Group/type
-  changes affect only relevant entry-point code/resources; keep current lobe/cut-set
-  specialization and record method-instance/cache growth explicitly.
-- Native program tables deduplicate identical geometry/instance selection slabs.
-  Do not unconditionally allocate instance-count × geometry-count × ray-type-count
-  records. Dynamic mappings charge actual bounded storage/update traffic and can
-  select a qualified shared query/dispatch construction when native expansion costs
-  more. Native binding-view count/bytes are bounded/accounted by core caches.
+  no device-family tests or host callbacks per ray/replay.
+- Stable scene versions reuse recordings. Type changes affect only relevant
+  entry-point code/resources; keep current lobe/cut-set specialization and record
+  method-instance/cache growth explicitly.
 
 Use MWE-05 capability profiles and MWE-08 compile/resource measurements at their
 existing batch boundaries, then actual Hikari/RayMakie B5 gates. Cover opaque
 closest/occlusion, alpha camera/transparent shadow, procedural reports/attributes
-and animated refit/selector updates. Record cold/warm compile and cache footprint,
-GPU registers/private stack/spills where exposed, table/TLAS/scratch bytes, host
+and animated refits. Record cold/warm compile and cache footprint,
+GPU registers/private stack/spills where exposed, TLAS/scratch bytes, host
 allocation/submission work, steady-state latency and complete frame throughput.
 Do not start a full suite after each edit or replace end-to-end gates with a toy
 kernel score. Costs of newly requested features are reported separately; callers

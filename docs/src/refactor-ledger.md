@@ -345,8 +345,8 @@ Every comment and docstring checked against the code and the plan (plan,
 | P3.D32 | delete `emit_dispatch_indirect!` | 5 hits, 3 files | open | |
 | P3.D33 | delete `emit_barrier!` | 8 hits, 2 files | open | |
 | P3.D34 | delete `emit_draw!` | 6 hits, 1 files | open | |
-| P3.D35 | delete `emit_trace!` | 8 hits, 5 files | open | |
-| P3.D36 | delete `emit_trace_indirect!` | 4 hits, 3 files | open | |
+| P3.D35 | delete `emit_trace!` | 8 hits, 5 files | done | 2430663, 654ad9c |
+| P3.D36 | delete `emit_trace_indirect!` | 4 hits, 3 files | done | 2430663, 654ad9c |
 | P3.D37 | delete `emithead!` | 16 hits, 6 files | open | |
 | P3.D38 | delete `emitkernel!` | 17 hits, 8 files | open | |
 | P3.D39 | delete `emitinline!` | 9 hits, 4 files | open | |
@@ -582,11 +582,11 @@ Every comment and docstring checked against the code and the plan (plan,
 | P6.D28 | delete `end_pass!` | 15 hits, 9 files | open | |
 | P6.D29 | delete `set_viewport!` | 16 hits, 11 files | open | |
 | P6.D30 | delete `trace_rays!` | 20 hits, 11 files | open | |
-| P6.D31 | delete `trace_rays_indirect!` | 14 hits, 9 files | open | |
-| P6.D32 | delete `trace_closest_hits!` | 40 hits, 13 files | open | |
-| P6.D33 | delete `trace_closest_hits_indirect!` | 13 hits, 9 files | open | |
-| P6.D34 | delete `trace_closest_hits_anyhit!` | 9 hits, 5 files | open | |
-| P6.D35 | delete `trace_closest_hits_anyhit_indirect!` | 7 hits, 5 files | open | |
+| P6.D31 | delete `trace_rays_indirect!` | 14 hits, 9 files | done | 2430663, 654ad9c |
+| P6.D32 | delete `trace_closest_hits!` | 40 hits, 13 files | done | 2430663, 654ad9c |
+| P6.D33 | delete `trace_closest_hits_indirect!` | 13 hits, 9 files | done | 2430663, 654ad9c |
+| P6.D34 | delete `trace_closest_hits_anyhit!` | 9 hits, 5 files | done | 2430663, 654ad9c |
+| P6.D35 | delete `trace_closest_hits_anyhit_indirect!` | 7 hits, 5 files | done | 2430663, 654ad9c |
 | P6.D36 | delete `vulkan/array/gpuarrays.jl`'s duplicated paths and the eager `mapreduce.jl`/`accumulate.jl` implementations | - | open | |
 | P6.D37 | delete the Vulkan and Metal KernelInterface host copies | - | open | |
 | P6.D38 | delete the pass-level `dispatch!(p, …)`, `pass!`/`blit!`/`draw!` on a device | - | open | |
@@ -946,8 +946,8 @@ phase that needs it resolved.
 | F12 | vocabulary fates in `api.md` Appendix A reconciled with source disposition | phase 0 | doing | existing seven source audits and source-disposition.tsv supply ownership/deletion evidence; per-phase implementation deletions remain open |
 | F13 | fixed decisions 1–14 and native measurement gates | per phase | doing | plan Fixed decisions and remaining measurements; execution-contracts.md §§3–13; choices fixed, qualification remains |
 | F14 | per-frame draw-order changes use sort! and flat pass-list rewrite | before phase 7 | doing | plan Graphics/RayMakie; O(pieces), finite RM-06 gate; measure actual frame cost |
-| F16 | typed RT groups, core SBT layout, procedural geometry, stencil/MSAA/blend | before phase 6 | doing | execution-contracts.md §§7/8; historical Hikari closest-hit evidence superseded by pushed query/wavefront refactor; future programmable hit-group profile remains separate; HK-10/TL-43/PIECE-24 await applicable qualification |
-| F17 | bugs the survey found, to triage into the bug list: Metal `npipelines` counts draws; a resource-valued draw count has no Metal method; `trace!` has no Metal compile path; the Vulkan pipeline cache key holds only whether a descriptor layout exists and misses `tess_eval`; Vulkan `vsync` lost on resize; a hand-recorded window frame may lose its contents | phase 0 | open | |
+| F16 | ray queries, procedural geometry, stencil/MSAA/blend | before phase 6 | doing | execution-contracts.md §§7/8; typed RT groups and SBT layout cut (F140); TL-43/PIECE-24 await applicable qualification |
+| F17 | bugs the survey found, to triage into the bug list: Metal `npipelines` counts draws; a resource-valued draw count has no Metal method; the Vulkan pipeline cache key holds only whether a descriptor layout exists and misses `tess_eval`; Vulkan `vsync` lost on resize; a hand-recorded window frame may lose its contents | phase 0 | open | |
 
 | id | item | baseline at 5c2d4c6 | status | evidence |
 |---|---|---|---|---|
@@ -983,7 +983,7 @@ has not been executed. Detailed rationale: `experiments/review-2026-10-20/review
 | F43 | capture mutable pending/storage snapshots under resource locks and validate before apply; no unlocked iteration over a mutating Vector | phase 4 | open | resizing-and-raytracing.jl (resource sketch); changes_during_runs.jl/threads.jl |
 | F44 | accepted-prefix transitive AS geometry versions and same-segment writes-before-build-before-read; remove any blanket builtby(plan) suppression; actual native partial-failure qualification remains | phases 3/5 | open | execution-contracts.md §§1/16.5 and internals.jl; MR-02; same-segment deform/trace plus build-before-later-write and partial-prefix native tests remain open. |
 | F45 | test infrastructure: each device/area pass has isolated helpers; valid @case/@testset macro labels, no phase floor; graph-array show reads metadata only | phase 0 | doing | runsuite.jl/helpers.jl and DECL-04 changed; parsing verified, execution awaits the API |
-| F46 | complete native vocabulary without backend policy duplication | before phases 2/3 | doing | execution-contracts.md §§2–14 adds timestamp, SBT, memory-class, external/foreign/video verbs and typed failures; native implementations remain |
+| F46 | complete native vocabulary without backend policy duplication | before phases 2/3 | doing | execution-contracts.md §§2–14 adds timestamp, memory-class, external/foreign/video verbs and typed failures; native implementations remain |
 | F47 | freeze presentation completion/retirement, queue ownership and swapchain capability requirements; rendering tokens alone cannot release a generation | before phase 7 | doing | execution-contracts.md §4 fixes independent completion, surface/family rules and acquisition-history fallback; legacy shutdown lacks a formal native proof |
 | F48 | actual consumer paths and resource/callable coverage | before phase 11 | doing | existing consumer ports/baselines preserved; evidence-index.md and consumer-coverage.md map actual refactor deltas; DNN-12/RM-15/HK-10/TL-43/DECL-12/13; replacement integration checks remain |
 | F49 | prove the ordered-lock model; use a simpler per-device lock as an optional stress-test reference, not a second production policy; retain weak references until ownership/finalization proof allows a change | before phase 3 | doing | execution-contracts.md §1 gives linearization/lifetime arguments and retains weak ownership; host execution model has negative controls; native stress/qualification remain |
@@ -1001,7 +1001,7 @@ has not been executed. Detailed rationale: `experiments/review-2026-10-20/review
 | F61 | publish accepted-prefix tokens/reader updates per segment; preparation errors retry, postclaim native errors poison/quarantine; presentation is outside record locks | phases 3/7 | open | execution-contracts.md §§1/2; internals.jl submitstage!/submit!/finishpresent!; RUN-07/AP-05 now fault preparation and assert interception |
 | F62 | typed sampled-image device ABI, real sampling intrinsic and descriptor-indexing fallback; verify actual atlas content updates, not just index changes | phases 5/6 | open | api.md §2.6; RM-15 now samples before/after atlas growth and upload; textures.jl uses internal textureindex projection |
 | F63 | consumer decoder/DPB lifetime and external GL ownership/fence handoff; portable API must not erase foreign synchronization before replacement exists | phase 11 | open | consumer-coverage.md editor paths and execution-contracts.md native resource contract |
-| F64 | callable captures and all ray-program stages enter discovery, holds, access inference and ABI packing | phases 1/5/6 | doing | execution-contracts.md §7; DECL-12/13 and HK-10 cover hidden-only uses and foreign-device rejection; runtime/compiler qualification remains |
+| F64 | callable captures and the functions given to a ray query enter discovery, holds, access inference and ABI packing | phases 1/5/6 | doing | execution-contracts.md §7; DECL-12/13 cover hidden-only uses and foreign-device rejection; runtime/compiler qualification remains |
 | F65 | normalize budget headroom per heap; never double count mapped/reserved or used/free | phase 2 | doing | execution-contracts.md §12; corrected tryacquire and dynamic FaultDevice BudgetLimit; host 400/700/1200 allocation cases; native pressure qualification remains |
 | F66 | bounded pageable eviction freezes one source version, blocks native users, preserves queued changes and copies device length | phases 2/4 | doing | execution-contracts.md §12; HostCopyJob/transfer pseudocode; host interleaving model has torn-copy/lost-store negative controls; native copy/pressure race remains |
 | F67 | staged-read capacity failure escapes to host destination reallocation, never retries identical undersized storage | phases 3/4 | doing | internals.jl OwnWork/NeedDestination validation before claim; host growth negative control; actual Array race remains |
@@ -1010,7 +1010,7 @@ has not been executed. Detailed rationale: `experiments/review-2026-10-20/review
 | F70 | kernel-written TLAS totals use fixed-capacity build counts even on count-from-memory paths | phase 5 | doing | api.md and resizing pseudocode now agree with plan; valid mask-zero padding keeps Update count fixed; exact-count optimization needs separate legality proof |
 | F71 | defer native present until all stages are accepted; retry before resize/recompile without replaying kernels or skipping later stages | phase 7 | doing | execution-contracts.md §2; corrected run!/finishpresent! pseudocode; WIN-30 injects not-enqueued OOM, checks native calls/counter/no GPU submit on retry and preserves pending resize; native execution remains |
 | F72 | retain nested structured controls until core selects native region or shared portable expansion; internal command IDs/edges, reset/stop semantics, tail collectives and budget behavior; measure compile/plan/termination costs | phase 1 | doing | execution-contracts.md §§3/16.3–4; MR-10/11/23; no backend loop algorithm or early information-erasing expansion. Native/fallback implementation remains open. |
-| F73 | TraceNode retains its explicit acceleration structure; callable captures also contribute Bound slot dependencies | phases 1/5 | doing | internals.jl TraceNode.accel and kernel/program uses now agree with trace!/capture contracts; HK-10/DECL-12/13 and compiler-origin gates await runtime |
+| F73 | callable captures contribute Bound slot dependencies; a kernel that queries a TLAS declares that read like any argument | phases 1/5 | doing | kernel uses agree with capture contracts; TraceNode cut (F140); DECL-12/13 and compiler-origin gates await runtime |
 | F74 | qualify direct-host restores and enforce debugging before any fallback/design change | before closing phase 4 | doing | direct restore is specified in api.md §10 / execution-contracts.md §12; internals and resize steps use prepared direct copies or CPU initialization of an unpublished CPU-visible final allocation. User ruling: no staged restore without overwhelming evidence after debugging/exhausting direct-path fixes; existing importhost/importablehost and DNNKernels usage are reference evidence. experiments/direct-host-2026-10-21: 519 native assertions, zero validation errors; exact imports work for owned copies/cache sources on all four local Vulkan devices, mapped-final-destination copies cover protected file sources at tested extents. Vulkan.jl output-header bug fixed with regression controls. Replacement integration, capacity/performance and other OS/API qualification remain; no staged fallback justified |
 | F75 | AScanner consumer migration/qualification under canonical size/Cell/prepare model, now expressed by Base.length/size and inferred device resize!; no new public dynamic-view or general overflow abstraction | phases 4/6/11 | doing | execution-contracts.md §15, P4.G4/P6.A24/P6.G4/P11.G94 and preserved source fingerprints; metadata API spelling migrated, original consumer evidence unchanged. |
 
@@ -1036,7 +1036,7 @@ experiments/review-2026-10-29/plan-reconciliation.json.
 | F85 | nested structured control retained until native/core encoding choice, with lexical reset and bounded fallback costs | phases 1/9/10/11 | open | MR-10/11; §16.3; Newton/Krylov/line-search and decoder plan-size qualification open |
 | F86 | eligible closed library/communication recordings with explicit workspaces/resources/control limits | phases 1/6/9/10 | open | MR-13; §§3/16.3; no consumer stream-capture path; native adapter/allocator qualification open |
 | F87 | priority independent from share_scratch; logical queue lanes can map to same-kind independent endpoints | phases 2/3 | open | MR-14; plan Queues; overlap/budget/latency qualification open |
-| F88 | typed indirect DrawCommand/ExecutionSet streams with bounded resources and GPU command counts | phases 1/6/9/10 | open | MR-15; §16.8; shared wire/effects validation and actual GPU culling/generated-command qualification open |
+| F88 | typed indirect DrawCommand streams with GPU command counts | phases 1/6/9/10 | open | MR-15; §16.8; ExecutionSet cut (F140); shared wire/effects validation and actual GPU culling qualification open |
 | F89 | modern launch/async descriptor requirements reuse KI facts and shared compiler/selection/effects | phases 1/6/9/10 | open | MR-16; §16.8; retain F34 evidence, cooperative/cluster/tensor/device-launch native qualification open |
 | F90 | typed image subresource/storage/3-D/array/cube/mip API with per-format semantics | phases 5/6/9 | open | MR-18; §16.7; new KI intrinsic families and native format/feedback/atomic gates open |
 | F91 | explicit counter RNG state advances only executed work, survives recompile and is isolated from tuning | phases 1/6/11 | open | MR-19; §16.9; seed/replay/nesting/two-stream numerical qualification open |
@@ -1095,6 +1095,10 @@ array functions directly on MantleArray move to call! (F134).
   unsubmitted requests. Position-dependent snapshots use call!(target,Array,a);
   Array/copyto!(host,...) test standard eager accepted-work snapshots. Multiple
   graphs sharing operands never require re-adaptation or returned binding aliases.
+- TL-01, REP-05, WHEN-11 and HK-08 use trace! with a pipeline (F140). They become a
+  dispatch! whose kernel calls rayquery and keep their assertions. HK-10 (a hit group per
+  material) goes; a kernel that picks the material by hit.customindex replaces it. The
+  FaultDevice verb emittrace! goes.
 - Existing shader/capture/readonly/native/failure tests remain required. No test
   is weakened or labelled a native pass because new docs parse.
 
@@ -1211,29 +1215,27 @@ its author must prevalidate/clean up an incomplete contribution on failure.
 
 ### Ray-tracing coverage gaps (2026-10-30)
 
-The simple TLAS example is not the full ray API. execution-contracts §7 names
-inline rayquery filters/intersections, TriangleHitGroup/ProceduralHitGroup and
-pipeline groups/SBT, the original design gaps below are now specified in §7; implementation/native
-qualification remains open.
-The old fixed-layout/single-root/two-float restrictions are superseded, not final
-portable contracts. Existing MWE-05/Hikari/native profiles remain
+The simple TLAS example is not the full ray API. execution-contracts §7 specifies rayquery
+with filters, procedural intersections and typed attributes; implementation and native
+qualification remain open. The old fixed-layout/single-root/two-float restrictions are
+superseded, not final portable contracts. Existing MWE-05/Hikari/native profiles remain
 the qualification framework; no new MWE family or backend policy is introduced.
 
 | id | item | needed by | status | evidence |
 |---|---|---|---|---|
-| F124 | Define the complete callable-table/public callback contract, including per-geometry hit-group selection, exact general pipeline constructor and inline/procedural invocation/coordinate-space ABI | before B3/B5 RT contract implementation | open | Design specified: HitFunctionTable, explicit callback ABI, per-instance/geometry selectors and layout-specific native binding views. MWE-05 Metal/Vulkan/native/compiler qualification remains open; rt-gap-resolution.json. |
+| F124 | Callable-table/public callback contract, per-geometry hit groups, general pipeline constructor | - | n/a | Cut with the pipelines (F140). Behavior per instance or geometry is ordinary kernel code over hit.customindex and hit.geometryid |
 | F125 | Procedural intersection reporting must handle multiple candidates with any-hit rejection | before B3/B5 procedural/alpha qualification | open | Design specified: streaming report(t,attributes) with early-accept continuation, pure filter before commit, multiple roots in either order, typed accepted-result retention. Scalar reference checks pass; MWE-05/native qualification remains open. |
-| F126 | Procedural attribute payload must be typed and capability-bounded rather than permanently two Float32 values | before B3/B5 procedural ABI qualification | open | Design specified: per-group concrete isbits A, typed query result Q/capture, checked hitattributes, native limit-based eligibility and query-local storage. Scalar schema reference checked; native ABI/performance qualification remains open. |
+| F126 | Procedural attribute payload must be typed and capability-bounded rather than permanently two Float32 values | before B3/B5 procedural ABI qualification | open | Design specified: one concrete isbits type per query, capture for triangles, checked hitattributes and query-local storage. Scalar schema reference checked; native ABI/performance qualification remains open. |
 
 
 ### RT performance acceptance (2026-10-30)
 
-F124–F126 remain open through actual Metal/Vulkan compiler/native and workload
+F125 and F126 remain open through actual Metal/Vulkan compiler/native and workload
 qualification, including execution-contracts §16.11 RT regression acceptance.
 The initial source baseline is the refreshed pushed query/wavefront implementation,
 not the older deleted pipeline. Existing MWE-05/08 and B5 consumer gates measure
 unused-feature overhead, compact hit/attribute/codegen costs, opaque native paths,
-cache reuse, native binding/table growth and end-to-end latency/throughput. A
+cache reuse and end-to-end latency/throughput. A
 repeatable regression outside measured noise blocks its profile; no no-regression
 claim is justified by documentation checks or scalar models alone.
 
@@ -1300,6 +1302,25 @@ prototypes (experiments/recording-device, experiments/kernel-selection).
 | F137 | Still missing in this model: GPU error reports, compiling before the first run | B2 | open | findings.md P10, P29. Sort, scan and launch sizes from one entry moved to F138 |
 | F138 | Library functions in four steps: record as is; `capacity(a)` for scratch and no decision by the length; a launcher around its kernels, found by dispatch on recorded arrays; between two submits. Mantle's launchers for fill!, broadcast, map!, reverse!, scan and sort of arrays whose size the GPU writes | B2, F139 | open | User decision of 2026-12-16; execution-contracts §9. Prototype with AcceleratedKernels' scan and radix sort correct on two GPUs, with times. Open: reductions and min/max, more than one dimension, `by`/`lt`/`sort_by_key!`, other backends, upstream changes in KernelAbstractions and AcceleratedKernels |
 | F139 | `GPUInt <: Integer` as the result of length/size on every MantleArray, read by the CPU only when needed; `GPUInt(counts, i)`, `GPUInt(fetch result)`, `GPUValue(f, xs...)`. Replaces launchrange, FromGPU and `DeviceRange` (P4.D11) | B2 | open | User decision of 2026-12-16; execution-contracts §16.1. Prototype on two GPUs: 11 library calls record with it, GPUArrays unchanged, AcceleratedKernels with three signatures (scan_setup, merge_dims, reduced_dims_of). Not built: lazy read, old numbers kept after a run, recording again when a size changes. Not tested: CUDA, HIP, Metal, WebGPU, whole packages such as MantleBLAS or RayMakie |
+
+
+### Ray tracing pipelines and generated programs cut (2026-12-16)
+
+User decision. Both were in the plan without a user.
+
+- Ray tracing pipelines (raygen, closest-hit and miss shaders, hit groups, SBT, trace!,
+  thread reordering) were deleted from Mantle (2430663, 654ad9c), Lava (2eecc56) and
+  Hikari in October after measuring: ray queries with a queue per material reach them on
+  NVIDIA, are up to three times faster on AMD with heavy materials, and Metal has none.
+  Numbers: execution-contracts §7. The plan still described them.
+- ExecutionSet let the GPU pick a compute program per command. One indirect launch per
+  program does the same; one without work costs 0.3 to 1.3 us.
+
+Ray queries, transparent hits, procedural geometry and indirect draws stay.
+
+| id | item | needed by | status | evidence |
+|---|---|---|---|---|
+| F140 | No RayTracingPipeline, hit groups, HitFunctionTable, hitgroup!, trace!, traceray, SBT, TraceNode, compiletrace, emittrace!; no ExecutionSet, DispatchCommand, compileexecutionset, emitgenerated! | B3 | doing | Removed from all plan documents. KernelInterface 0.4.7 has no pipeline intrinsics left. Open: the suite cases listed under the required migrations |
 
 
 ### Numerical hookup (2026-10-30)

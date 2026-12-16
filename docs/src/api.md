@@ -59,7 +59,7 @@ Existing baseline evidence is indexed by the plan.
 |---|---|
 | `Device()`, `devices()` | Stable registered device objects. Platform hardware default is Vulkan on Linux/Windows, Metal on macOS; no silent software default. CUDA/HIP extensions add devices. A physical GPU through different drivers is different device domains. |
 | `adapt(g::Graph, x)` | Moves the arrays inside x, such as the weights of a model, into g, including callable fields. Arrays of g stay as they are. Arrays of other graphs become inputs. |
-| `KA.get_backend(a)` | The Mantle device of the array's graph; the recording device inside call!. Launching a kernel on a MantleArray any other way than dispatch!, draw!, trace! or call! throws. |
+| `KA.get_backend(a)` | The Mantle device of the array's graph; the recording device inside call!. Launching a kernel on a MantleArray any other way than dispatch!, draw! or call! throws. |
 
 Operands validate against the target graph, including callable captures. All Groups of a
 graph can use all of its arrays. An array of another graph rejects and names input(g, a);
@@ -296,38 +296,23 @@ This is distinct from promising rollback of arbitrary Julia effects.
 |---|---|
 | `BLAS(g,vertices,faces;scratch=false)`, `BLAS(g,bounds;scratch=false)` | Belongs to graph g like an array. One core structure over triangle or procedural geometry. Member holds, capacities, topology/position dirtiness and retirement are shared policy. |
 | `TLAS(g;hardware=nothing,scratch=false)` | Belongs to graph g like an array; input(other,tlas) uses it in another graph. The default selects hardware by enabled capabilities/eligibility, otherwise shared software traversal with equivalent logical conventions. Explicit hardware=true requires the hardware path; false selects the software reference path. Neither requires backend-specific consumer code. Host totals build exactly; GPU totals use capacity with valid mask-zero records. |
-| `push!(tlas,blas,transform_or_array;hitgroup=1,...)` | Add retained range, return stable range handle. Exact native representational/count limits are checked; no workstation constants. |
-| `delete!(tlas,range)`, `tlas[range]=transform`, `visible!(tlas,range,bool)`, `hitgroup!(tlas,range,index)` | Scheduled core range/member changes; delete changes activity (Build), hide changes mask (eligible Update), transforms/refits obey native legality. |
+| `push!(tlas,blas,transform_or_array;mask=0xff,opaque=true)` | Add retained range, return stable range handle. Exact native representational/count limits are checked; no workstation constants. |
+| `delete!(tlas,range)`, `tlas[range]=transform`, `visible!(tlas,range,bool)`, `opaque!(tlas,range,bool)` | Scheduled core range/member changes; delete changes activity (Build), hide changes mask (eligible Update), transforms/refits obey native legality. |
 | `build!(tlas)` | Schedule explicit full build. |
 | `compact!(as)` | Explicit scheduled AS storage compaction/rebuild maintenance; preserve logical scene/handles, native readiness and old in-flight generations. Charge peak memory and any size checkpoint; no automatic compaction under pressure. Does not promise cheap refit afterward. |
 | Lifetime | A BLAS lives while a TLAS or node uses it, a TLAS while a node uses it (execution-contracts §16.1). Retirement includes child objects, descriptors and residency after all uses. There is no free!(as). |
 | `build!(target,tlas)`, `refit!(target,tlas)` | Declare derived work in a Graph/Group. Region eligibility selects legal native or software construction; no backend-specific consumer branch. Automatic geometry-write -> AS-read updates require no manual refit. |
-| `RayTracingPipeline(;raygen,closest_hit,miss,any_hit=nothing,payload=Nothing,maxdepth=1)` | Immutable typed callable program; one-ray-type convenience form; it normalizes to the explicit hit-function table and callback ABI in §7. |
-| `trace!(target,pipeline,accel,args,ndrange)` | Recorded ray launch, including eligible conditional/repeated regions. |
-| `rayquery(tlas,origin,direction;tmin,tmax,mask,accept,intersect)`, `traceray(origin,direction,payload;...)` | KI/compiler device operations with the typed hit/filter/payload contracts in §7. |
-
-The logical table/query/reporter contracts below resolve F124–F126 at design level;
-implementation and independent Metal/Vulkan qualification remain open. The current
-Hikari query/wavefront path stays supported; a programmable table is optional.
-
-| Call/value | Contract |
-|---|---|
 | `TriangleGeometry(vertices,faces)`, `ProceduralGeometry(bounds)`, `BLAS(g,geometries::AbstractVector;scratch=false)` | Logical ordered geometry list; core handles native grouping/splitting and preserves logical IDs. Single-geometry forms normalize to it. |
-| `TriangleHitGroup(closest_hit=nothing;any_hit=nothing)` | Typed triangle handlers. Query-only tables may omit shading. |
-| `ProceduralHitGroup(intersection,closest_hit=nothing;any_hit=nothing,attributes=Nothing)` | Declared concrete isbits attribute schema and streaming intersection callback. |
-| `HitFunctionTable(groups)` | Flat group tuple for one ray type, or rectangular tuple of group rows × ray-type columns. Native layouts/handles stay internal. |
-| `RayTracingPipeline(;raygen,hitgroups::HitFunctionTable,miss::Tuple,payload=Nothing,maxdepth=1)` | General logical program; one miss function per ray type. Convenience form normalizes to this and cannot be combined with it. |
-| `hitgroup!(tlas,range,selector)` | Integer shared group, per-geometry host IDs, or device integer matrix [geometry,instance]. Selector resources/versions are explicit. No native record offsets. |
-| `rayquery(tlas,o,d,args::Tuple=();tmin=0f0,tmax=Inf32,mask=0xff,accept=AcceptAll(),intersect=BoxIntersection(),hitgroups=nothing,raytype=1,anyhit=false,attributes=Nothing,capture=nothing)` | Closest accepted inline hit, or any accepted hit with anyhit=true; table or shorthand intersection/filter. No shading handler invocation. Typed optional capture result; filters precede commits. |
+| `rayquery(tlas,o,d,args::Tuple=();tmin=0f0,tmax=Inf32,mask=0xff,accept=AcceptAll(),intersect=BoxIntersection(),anyhit=false,attributes=Nothing,capture=nothing)` | Device code in any kernel. Closest accepted hit, or any accepted hit with anyhit=true. accept(hit,ray,args...) filters before a hit is taken. |
 | `RayHit{Q}`, `hitattributes(hit)` | Common hit IDs/distance/barycentrics and concrete captured Q. Attribute access checks that a hit exists. |
-| `intersection(report,candidate,args...)`, `report(t,attributes)` | Callback protocol, not a global registration API. Emit zero/many roots; report returns a continue flag (false only after early-accept termination) and cannot escape the invocation. Candidate exposes already-transformed object ray and logical IDs. |
+| `intersect(report,candidate,args...)`, `report(t,attributes)` | Finds the hits in a procedural box. Emit zero/many roots; report returns a continue flag (false only after early-accept termination) and cannot escape the invocation. Candidate exposes already-transformed object ray and logical IDs. |
+| `Raycore.transparent_hits(tlas,ray,mask,Val(N),limit)` | Records the nearest N hits of instances that are not opaque, up to the first opaque hit. |
 
-Callback signatures, space conventions, attribute capture, per-geometry native
-mapping and failure/resource rules are normative in execution-contracts §7.
-TLAS has no public ray-type-count layout option; core owns any native binding
-views required by a program/table. Host selectors are snapshotted, device selectors
-are read at their execution point. All paths use the same handlers without device
-or backend tests in application code.
+There are no ray tracing pipelines, hit groups or shader binding tables (user decision,
+2026-12-16). A kernel traces with rayquery and fills a queue per material; each queue is
+shaded by its own dispatch. Measurements, callback signatures, coordinate spaces and
+attribute rules: execution-contracts §7. F125 and F126 stay open until Metal and Vulkan
+pass.
 
 A geometry write is followed by an internal build/refit before its first AS read,
 even in the same segment. Native representation-only builds may execute on a
@@ -352,7 +337,6 @@ them. Builds elsewhere in a plan and future failed stages cannot clear dirtiness
 | `clear!(target,attachment,value)` | Clear operation; normally a pass load, or a predicate-controlled clear draw in a conditional region. Disabled regions preserve attachments. |
 | `when!(target,attachments,flag,pipeline,args,count;...)` | Convenience one conditional draw. Use when!(group,flag) for a complete clear-and-draw region. |
 | `draw!(target,attachments,pipeline,args,commands::MantleArray{DrawCommand};count=length(commands),indices=nothing)` | Bounded indirect command stream. DrawCommand carries vertex/index count, instance count, first index/vertex, signed base vertex and base instance. Core validates layout/count/limits and derives resources. |
-| `dispatch!(target,execution_set::ExecutionSet,commands::MantleArray{DispatchCommand};count=length(commands))` | Bounded generated compute command region. Execution set declares all eligible programs/resource layouts; no dynamically hidden resources. Native generated-command and core predication candidates share one semantic representation. |
 | `attribute(a,i)` | Shader attribute access with the existing uniform/per-element convention: a[min(i,length(a))]. Empty attributes cannot be read; zero draws invoke no shader. Prepared extents allow one pipeline for uniform and per-element data; retain the existing numerical/performance gate. |
 | `copyto!(image_or_view,hostdata)`, `call!(target,copyto!,image_or_view,source)` | Upload from the host at any time, or a copy/transfer/supported resolve in the graph, returning the identical destination. Color MSAA -> matching single sample resolves explicitly; depth/stencil needs an explicitly qualified mode (§8), otherwise reject. |
 | `Array(image)`, `call!(target,Array,image)` | Blocking host read, or a snapshot future in the graph, using the same copy/hold protocol as arrays. Multisampled storage requires explicit resolve first. |
@@ -367,10 +351,7 @@ no implicit host bridge or fabricated derivative.
 DrawCommand is an isbits semantic record of UInt32 vertex/index count,
 instance count, first index/vertex and base instance plus Int32 base vertex.
 Indexedness comes from the draw's explicit indices binding, not a backend enum.
-ExecutionSet(g,programs;resources) retains the complete allowed program tuple,
-compatible argument layouts and reachable resource set. DispatchCommand is an isbits record with a bounded UInt32 program/argument-set
-index and three UInt32 workgroup counts; core owns their wire
-layout and validation. These planned value types do not expose native handles.
+It does not expose native handles, and it cannot change the pipeline or its resources.
 
 Core forms passes/pieces. Only dead scratch attachments can discard; persistent
 images/windows store. An inserted draw's new layout/storage/feedback requirements
@@ -469,7 +450,7 @@ Internal; listed because the verbs in section 4 receive or return them.
 
 | `Plan` | compiled state: stages, placement, argument block, tables, recordings, `lastrun`; the flags `stale`, `unmapped`, `restore`, `running`; `compiles`, the number of compiles of the graph so far, carried from each plan to the one that replaces it (for debugging and tests) | graph | graph lock; the flags are atomics (section 5) |
 | `CompileState` | the plan under construction; a copy of the nodes | compile | graph lock |
-| `Node` subtypes | `KernelNode`, `TraceNode`, `ClearNode`, `DrawNode`, `Group`, `InputNode`, `HostBlock` (a fetch block), `OutsideSubmit` (a call between two submits), `HeadNode`, `PrepareNode`, `CopyNode`, `LoopNode` (nested structured control, retained until core chooses native or portable encoding), `RenderNode` (a pass, formed by compile), `BuildNode`, `ForeignNode`, `RegionNode` (retained selectable-operation recipe or fused region, with stable output identities), `VideoDecodeNode`, `PresentNode` | plan (its own copies) | graph lock |
+| `Node` subtypes | `KernelNode`, `ClearNode`, `DrawNode`, `Group`, `InputNode`, `HostBlock` (a fetch block), `OutsideSubmit` (a call between two submits), `HeadNode`, `PrepareNode`, `CopyNode`, `LoopNode` (nested structured control, retained until core chooses native or portable encoding), `RenderNode` (a pass, formed by compile), `BuildNode`, `ForeignNode`, `RegionNode` (retained selectable-operation recipe or fused region, with stable output identities), `VideoDecodeNode`, `PresentNode` | plan (its own copies) | graph lock |
 | `CompiledNode` | queue, predecessors, barrier, command, cost, slots | node | graph lock |
 | `Origin` | the Julia call that launched a node | node | immutable |
 | `Kernel`, `DeviceKernel`, `KernelInfo` | one kernel: its function, the access per argument (declaration), its code (compile), and per device the native handle and `KernelInfo` (first use) | attached to the kernel's `CodeInstance` (`GPUCompiler.cached_results`), one per compiler configuration | the kernel's own lock; code/access immutable once filled; idle native entries may be dropped and recreated under §13 of execution-contracts.md |
@@ -489,8 +470,8 @@ Internal; listed because the verbs in section 4 receive or return them.
 | `Submission{T}` | a token and the command objects to recycle once it passed | channel | channel lock |
 | `Builder` | a device type's recording in progress; a value that never escapes the call that made it (`record!`, a submission's change prefix, the re-recording of a `BuildRecording` or a window-sized segment) | stack | — |
 | `Deps` | explicit predecessor command IDs and the derived barrier, including internal commands of one recipe | compiled node | immutable |
-| `CompiledDispatch`, `CompiledTrace`, `CompiledCopy`, `CompiledBuild`, `CompiledRender`, `CompiledDraw`, `CompiledLibrary`, `CompiledHead` | what compile decided for one command; `CompiledCopy(NoCopy())` is a barrier-only command (including the transition to presentation) | compiled node | immutable |
-| `TLAS{D}`, `BLAS`, `InstanceRange`, `RangeEntry` (`mask`, `active`), `MemberSet` | resizing-and-raytracing.jl (acceleration-structure sketch); per-native-binding `builtcount`, the count of its last Build, which that binding's Update uses | user | the structure's sync state |
+| `CompiledDispatch`, `CompiledCopy`, `CompiledBuild`, `CompiledRender`, `CompiledDraw`, `CompiledLibrary`, `CompiledHead` | what compile decided for one command; `CompiledCopy(NoCopy())` is a barrier-only command (including the transition to presentation) | compiled node | immutable |
+| `TLAS{D}`, `BLAS`, `InstanceRange`, `RangeEntry` (`mask`, `active`), `MemberSet` | resizing-and-raytracing.jl (acceleration-structure sketch); `builtcount`, the count of its last Build, which that binding's Update uses | user | the structure's sync state |
 | `BuildRecording` | a plan's TLAS or BLAS build or refit in its own command buffer, on every device type (Vulkan records the count, Metal the storage). A change that alters what it recorded, or a Build that sets a new `builtcount`, marks it; the run re-records the marked ones after the change prefix (nothing is detected at run) | segment parts | the structure's sync state, held by the run |
 | `Window`, swapchain generation | size, pending size, current generation with holds; the swapchain images acquired and not yet presented (the window is their one owner) | user | the window's lock |
 | `GPURef` | a value box: one slot in device memory with inferred shader read/write effects and scheduled host stores | user | the slot's sync state |
@@ -526,7 +507,7 @@ These have one shared implementation and are not consumer APIs or backend hooks.
 [Execution contracts](execution-contracts.md) are part of this API: §2 fixes
 prepare/claim/accept/publication and terminal failure; §3 completes factories,
 object destruction, foreign streams and video; §4 defines presentation retirement.
-Sections 6–16 complete capability, SBT, timestamp and memory-class verbs and their
+Sections 6–16 complete capability, timestamp and memory-class verbs and their
 ownership. These companion signatures are part of the same exclusive boundary.
 The submission and presentation operations are separate. Native calls can fail;
 a no-fail driver guarantee is not an API precondition.
@@ -602,7 +583,6 @@ ChannelState.next is core data, never a second backend counter.
 | `compilekernel(dev, kernel, config) -> (native, compiled::Bool)` | `kernel!` at compile, with no lock held other than the graph lock (compile runs under it) and the kernel's own | Fills the kernel's code if it is missing and its entry for `dev`; the `Kernel` is the only store, no device-type cache. `compiled` says whether this call compiled (core's per-device counter adds it up). |
 | `kernelinfo(dev, native) -> KernelInfo` | `kernel!` | Native register/shared-memory facts, group limits and occupancy where available, plus instruction/memory-operation counts from compiled IR. Unavailable native queries yield explicitly marked estimates or bounds, not invented measurements (execution-contracts.md §6). Stored in the device entry; per-argument access is in the `Kernel`. |
 | `compiledraw(dev, pipeline, argtypes, formats)` | core's pipeline cache on a render-pipeline miss | Creates the native pipeline for the supplied stages, device-side argument types, fixed state and formats. Cache lookup, invalidation and publication are core's, over device-owned storage. |
-| `compiletrace(dev, pipeline, argtypes)` | core's pipeline cache on a trace-pipeline miss | Creates a native ray-tracing pipeline and its shader binding table layout. The same core cache machinery handles its shader/argument key. |
 | `compilebindings(dev, spec)` | `bindings!` | Descriptor objects for the frozen binding layout core decided; spec contains no mutable Mantle plan/resource state. |
 
 Core's `pipeline!(compileverb, dev, pipeline, argtypes, formats...)` owns the
@@ -620,7 +600,6 @@ native pipeline per device. A device verb contains no second cache.
 |---|---|
 | `Builder(dev, kind)` | Command objects of the queue kind (Vulkan: its queue family) from the device's free list; any queue of that kind can run them. A value that never escapes the call that made it: `record!`, a submission's change prefix, or the re-recording of a `BuildRecording` or a window-sized segment. |
 | `emitdispatch!(b, node, cmd::CompiledDispatch, deps)` | The barrier in `deps`, then the launch as core decided: direct, indirect, or fixed-capacity with entry predication. A `when!` flag gates its indirect count/range or its entry predicate; no host flag read. |
-| `emittrace!(b, node, cmd::CompiledTrace, deps)` | As `emitdispatch!`. |
 | `emitcopy!(b, node, cmd::CompiledCopy, deps)` | As `emitdispatch!`. Also a change's copy (`node = nothing`, `deps = Deps((), ())`): an upload region to storage, a cell copy, a move, a restore. |
 | `emitstore!(b, dst, upload)` | An inline store within the `caps(dev)` limit in a change prefix: the bytes of the store's upload region (written at the store's call) written into `dst` inside the submission. Vulkan: `vkCmdUpdateBuffer` (at most 65536 bytes per call). Device types without an inline store report a limit of 0 and get a copy from the upload region (`emitcopy!`). Allocates nothing. |
 | `emitbuild!(b, node, cmd::CompiledBuild, deps)` | A TLAS or BLAS Build or Update with the count in `cmd` (Vulkan: recorded, `builtcount` for an Update) or from a cell (Metal). |
@@ -677,10 +656,10 @@ The links supply the full contracts, rather than alternative versions of them.
 | Queue construction/identity, prepared submission, native destruction, image requirements, foreign streams/views, video | [§3: native factories and destruction](execution-contracts.md#3-native-boundary-factories-recording-and-destruction) |
 | WSI requests, results and independent retirement | [§§2–4: presentation retirement](execution-contracts.md#4-presentation-retirement) |
 | Enabled capability schema, compiler configuration, host visibility and external bridges | [§6: capability schema](execution-contracts.md#6-capability-schema-and-qualification-matrix) |
-| Shader ABI, ray programs, groups and SBT | [§7: shader arguments](execution-contracts.md#7-shader-arguments-hits-and-ray-programs) |
+| Shader ABI and ray queries | [§7: shader arguments](execution-contracts.md#7-shader-arguments-and-ray-queries) |
 | Raster fixed state and timestamp instrumentation | [§8: raster state](execution-contracts.md#8-raster-state-without-duplicated-policy), [§10: profiling](execution-contracts.md#10-profiling-and-counters) |
 | Texture/sampler generations, reset, heap facts and native object accounting | [§11: texture/reset](execution-contracts.md#11-texture-restoration-samplers-and-device-reset), [§12: memory](execution-contracts.md#12-memory-classes-pageable-eviction-and-explicit-transfers), [§13: cache ownership](execution-contracts.md#13-cache-ownership-and-pressure) |
-| External allocation identity, closed library recordings, native regions/generated commands, transport and communicator facts | [§§3/16: composable native leaves](execution-contracts.md#16-composable-regions-resource-effects-and-review-corrections); foreignallocation, recordlibrary, recordregion, compileexecutionset, emitregion!, emitgenerated!, transfercaps, emittransfer!, communicatorfacts and recordcommunication |
+| External allocation identity, closed library recordings, native regions, transport and communicator facts | [§§3/16: composable native leaves](execution-contracts.md#16-composable-regions-resource-effects-and-review-corrections); foreignallocation, recordlibrary, recordregion, emitregion!, transfercaps, emittransfer!, communicatorfacts and recordcommunication |
 
 ## 5. Ownership and locks
 
@@ -704,7 +683,7 @@ The linearization and lifetime arguments are in [execution-contracts.md §1](exe
 | a TLAS's or BLAS's slots, members, storage, scratch, capacity, `builtcount` | `push!`, `delete!`, `resize!` of a source, geometry changes | like an array: the last node or TLAS that uses it | the structure's sync state (`change!`) |
 | a `BuildRecording`'s command buffer and its re-record mark | the run (marked ones); the change that alters what it recorded (the mark) | retired with its last token when replaced | the structure's sync state, held by the run |
 | compiled compute kernels | the `Kernel` at its `CodeInstance`, with one native entry per device | code metadata follows CodeInstance; idle native entries obey the bounded core cache (execution-contracts.md §13); reset creates a new device generation | the kernel's own lock |
-| graphics/ray pipelines | device-owned caches with the keys in section 4.4, including shader code identity and compiler configuration | code invalidation, bounded idle-cache pressure or device teardown; active/token holds retain native objects (execution-contracts.md §13) | cache bookkeeping under a short cache lock, native compilation outside it; publication serialized per key |
+| graphics pipelines | device-owned caches with the keys in section 4.4, including shader code identity and compiler configuration | code invalidation, bounded idle-cache pressure or device teardown; active/token holds retain native objects (execution-contracts.md §13) | cache bookkeeping under a short cache lock, native compilation outside it; publication serialized per key |
 | texture table entries | an Image storage generation on first compiled use (tableentry!) | that generation's final GPU uses; restored images get fresh indices | the table's lock (a leaf) |
 | sampler entries | core weak value cache; compiled users hold SamplerEntry (samplerentry!) | last active/cache/token hold, independently of Image lifetime (execution-contracts.md §§11/13) | table/cache leaf locks |
 | selection table | the device; entries published by tune! after verification | device lifetime or code/configuration invalidation | its own leaf lock; no compile, allocation or GPU wait inside |
@@ -888,7 +867,7 @@ obligation is identified explicitly below, rather than hidden as an open name.
   establishes overwhelming evidence of necessity for a required workload.
 
 - **Shader/raster implementation** (phases 5/6): execution-contracts.md §§7/8
-  fixes hit groups/SBT, typed hit results, sampling, stencil, resolves and blend
+  fixes ray queries, typed hit results, sampling, stencil, resolves and blend
   equations. Implement and qualify the shared paths; no native result is inferred
   from these contracts.
 - **Capability implementation/measurement** (phases 1/8): the required schema
@@ -1067,7 +1046,7 @@ of today's names.
 | `runscalls` | goes |
 | `Sampler` | user: a value in the device-wide sampler table |
 | `screenshot` | recorded window/image Array snapshot, run! and fetch |
-| `set_anyhit_pipeline!` | typed hit-group any-hit/intersection values and core SBT layout (execution-contracts.md §7) |
+| `set_anyhit_pipeline!` | goes: the accept function of a rayquery (execution-contracts.md §7) |
 | `set_viewport!` | goes: the begin_pass! family |
 | `setviewport!` | goes: the scene rectangle is a per-draw uniform |
 | `shadertouches` | stays: a shader's access at declaration |
@@ -1102,7 +1081,7 @@ of today's names.
 | `trace_closest_hits_anyhit!` | goes |
 | `trace_closest_hits_anyhit_indirect!` | goes |
 | `trace_closest_hits_indirect!` | goes |
-| `trace_rays!` | goes: `trace!(dev or g, …)` |
+| `trace_rays!` | goes: a dispatch! that calls rayquery |
 | `trace_rays_indirect!` | goes |
 | `upload!` | goes: stores are pending changes (`Store`; inline ones written by `emitstore!`) |
 | `use_bindings!` | goes: bindings compiled with the plan (`compilebindings`), textures through the device-wide table; draw-binding code whose last caller is the walked draw in `execute!` |
