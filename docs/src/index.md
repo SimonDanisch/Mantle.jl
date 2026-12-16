@@ -3,11 +3,7 @@
 Mantle is a Julia library for recording and running GPU compute and graphics
 work across device backends.
 
-- The [API guide](api-guide.md) introduces the target API for device arrays,
-  graph recording, and resource ownership.
-- The [API contracts](api.md) and [execution contracts](execution-contracts.md)
-  describe the intended behavior and backend responsibilities.
-- The [recording plan](recording-plan.md) and [refactor ledger](refactor-ledger.md)
-  track implementation and validation.
-
-The [Julia examples](examples.jl) illustrate the target API as pseudocode.
+- [Refactor plan](refactor/README.md): the next API. Not implemented yet.
+- [Material compilation reuse](material-compilation-reuse-plan.md) and
+  [Metal material validation](metal-material-validation.md): notes on how RayMakie's
+  materials compile.
