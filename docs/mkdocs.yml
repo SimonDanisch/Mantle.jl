@@ -7,6 +7,7 @@ nav:
       - Overview: refactor/README.md
       - API guide: refactor/api-guide.md
       - Architecture and order of work: refactor/recording-plan.md
+      - "Example: simulation to video": refactor/example-simulation-to-video.md
       - API contracts: refactor/api.md
       - Execution contracts: refactor/execution-contracts.md
       - Ledger: refactor/refactor-ledger.md

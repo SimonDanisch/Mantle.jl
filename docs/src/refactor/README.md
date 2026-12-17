@@ -9,6 +9,8 @@ Read in this order:
 1. [api-guide.md](api-guide.md): the whole API with short examples. Start here.
 2. [recording-plan.md](recording-plan.md): the architecture, the rules and the order of work.
 3. [examples.jl](examples.jl): longer use cases as pseudocode.
+4. [example-simulation-to-video.md](example-simulation-to-video.md): one example across three
+   packages, and what the plan is still missing for it.
 
 To look things up:
 
