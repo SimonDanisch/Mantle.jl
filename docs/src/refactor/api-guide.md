@@ -34,6 +34,8 @@ model = adapt(g, cpu_model)              # moves the arrays inside a struct into
 Persistent contents survive runs, edits and recompiles. An array is freed when the last
 node that uses it is deleted, without waiting for the garbage collector. There is no
 `free!(a)`. `free!(g)` or losing the last reference to `g` deletes all of its nodes.
+`free!(g)` also stops a run: nothing more is submitted, and it returns when the GPU is done with
+what it already has. Call `wait(g)` first to let the run finish.
 
 Scratch is undefined until initialized on each relevant run/path; scratch-with-data
 initializes at every owning region invocation. A helper may return a scratch
@@ -167,6 +169,10 @@ Default initialization overwrites it, including the empty sum identity.
 `init=false` reads/accumulates its initialized previous contents. The loop then stops
 without the CPU. If the decision needs the CPU, `while_nonzero` takes the result of a
 `fetch` block instead, at the price of a round trip.
+
+A flag on the GPU is tested before every trip, also the first, so set it before the loop in
+every run. The flag of a `fetch` block inside the loop has no value yet at the first trip, which
+therefore always runs. `while_nonzero=length(rays)` runs while an array is not empty.
 
 `repeat!` is bounded and nestable, resetting child control at the specified
 parent invocation. `iteration(group)` is a typed GPU-loop-index placeholder within
@@ -554,8 +560,8 @@ unsupported capability families need no dummy methods.
 completion. It prepares, claims, submits and publishes each accepted prefix. It updates
 resource tokens/dirty versions before unlocking, even if a later stage fails.
 Same-graph runs remain ordered across replacement; different graphs order shared
-roots while independent work may overlap. `priority` and `share_scratch` are
-independent choices. Unchanged baked replay walks no declaration nodes and does
+roots while independent work may overlap. Graphs of one priority share scratch and take turns;
+graphs of different priority do not. Unchanged baked replay walks no declaration nodes and does
 no per-node inference/selection. Host waits occur outside record locks;
 WaitTimeout preserves live work, native terminal failures quarantine unsafe state.
 
@@ -566,8 +572,8 @@ WaitTimeout preserves live work, native terminal failures quarantine unsafe stat
 - **Recording by running once:** `call!` takes existing code as it is, but fixes host
   branches at that moment. Code that decides on GPU values costs a round trip per run.
 - **Persistent default:** avoids accidental data loss; libraries must classify
-  scratch to gain arena reuse. Sharing scratch can serialize graphs; independent
-  arenas spend more memory for overlap.
+  scratch to gain arena reuse. Sharing scratch saves memory and makes graphs of the same
+  priority take turns. Different priorities cost the sum of their scratch.
 - **GPU sizes:** avoid host roundtrips but require capacity bounds, checked producers
   and prepared metadata. Capacity-sized work/transfers can waste bandwidth; measure
   qualified alternatives rather than conceal synchronization.

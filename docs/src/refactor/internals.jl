@@ -416,7 +416,9 @@ end
 # other graphs, through an input), composites, vendor leases and submitted futures/runs.
 # There is no creator hold and no array finalizer. An array without a node so far is kept by
 # its graph. Zero holds cannot resurrect. Data+Cell+descriptors retire against every last use.
-# free!(g) and the graph's finalizer delete all nodes.
+# free!(g) and the graph's finalizer delete all nodes. free!(g) first stops the core task that
+# submits the parts of a split run, then waits for submitted parts and their fetch blocks.
+# That task holds g, so the finalizer runs only after the last run.
 # Scratch metadata points only into its live plan/run; exports reject before mutation.
 # Imports hold the allocation owner and drop that hold, never rawfree foreign bytes.
 
@@ -431,8 +433,9 @@ end
 # Queue mapping:
 # schedule! assigns family/kind + logical lane, run maps lanes to native endpoints.
 # Endpoint aliases share ChannelState lock/timeline/counter/failure domain.
-# priority selects urgency, share_scratch selects arena sharing independently.
-# Independent placement can overlap equal-priority graphs; one graph stays serial.
+# Arenas are keyed by priority: equal priorities share one and take turns, others never share.
+# While a higher priority exists, lower compute lanes use the compute-only family and short
+# submissions, at most two queued (execution-contracts §3). One graph stays serial.
 # Proven disjoint spans may avoid data conflicts while metadata uses still order.
 
 # Lock order:

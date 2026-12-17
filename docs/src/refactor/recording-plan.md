@@ -123,7 +123,8 @@ adjoints retain their conjugation wrapper.
   replace the only node. Submitted runs keep the memory until they have finished. A
   variable that still names a freed array gives a clear error on use.
 - There is no free!(array), creator hold or array finalizer. free!(g), or the graph's
-  finalizer, deletes all of its nodes.
+  finalizer, deletes all of its nodes. free!(g) during a run submits nothing more and waits
+  for what the GPU already has.
 - adapt(g, x) moves the arrays inside a struct, such as a model, into the graph.
 
 #### Inputs, and outputs of other graphs
@@ -132,6 +133,8 @@ An array of one graph is used in another through an input: points = input(render
 No copy is made. Mantle orders the runs of both graphs on the GPU: a run of render sees
 the last submitted run of sim, and the next run of sim that writes pos waits for it.
 Dropping sim frees its recordings and scratch; pos stays while render uses it.
+A window that must not wait for a slow sim reads a copy of the last finished run, or images
+that take turns ([execution-contracts §16.1](execution-contracts.md#inputs-connect-graphs)).
 
 input(g, T, dims...; capacity) declares an input without a default. run!(g, points => x)
 fills it for one run, without a new bake; a call that decided something by the size is
@@ -369,7 +372,8 @@ to a region. A condition is sampled once at region entry and latched for its bod
 prepares, eligible libraries, copies, render work and derived builds participate
 in the same region. Futures, fetch blocks and calls between two submits are allowed in
 every region. Baking splits a loop where the GPU needs a result it does not have yet,
-and a core task submits the rest (execution-contracts §3).
+and a core task submits the rest. A loop around a split loop is split too
+(execution-contracts §3). Flags on the GPU are tested before every trip, also the first.
 
 Core retains structured control until choosing a qualified native construction
 or the portable expansion. Bounded fallback iterations have distinct command/
@@ -438,11 +442,19 @@ eligible native endpoints, including multiple endpoints of the SAME kind.
 Aliases share one ChannelState. Core selects placement from waits/load; test
 SpreadQueues changes placement only. A recording is family/kind compatible.
 
-priority is urgency. Graph(...;share_scratch=true), the default, permits shared
-scratch arenas and serialized tenants. share_scratch=false gives independent
-scratch placement so equal-priority graphs can overlap when resources permit.
-Persistent resources never arena-alias, and runs of one Graph remain ordered.
-Priority promises no preemption or overlap.
+Graph(dev; priority) says which graph is more urgent. It decides two things:
+
+- Scratch (user decision of 2026-10-26): graphs of the same priority share scratch memory, so
+  it is as large as the largest of them needs, and runs that use it take turns. Graphs of
+  different priority never share it, so a window does not wait for the scratch of background
+  work. There is no keyword for this.
+- Queues (user decision of 2026-12-17): while a graph with a higher priority exists, the
+  compute work of lower ones goes to a compute-only queue in submissions of about 10 ms, or
+  about 2 ms where the device has one queue. Details and measurements:
+  [execution-contracts §3](execution-contracts.md#long-work-next-to-a-window).
+
+Persistent resources never arena-alias, and runs of one Graph remain ordered. A launch
+that is running is never interrupted.
 
 ### Ordering across graphs and queues
 
@@ -554,8 +566,8 @@ One core pool owns blocks, regions, dedicated allocations, scratch arenas and
 retirement/pressure. Imported allocations retain external owners and count
 separately. Opaque native objects report unknown bytes honestly.
 
-All graphs on a device share this pool and, by default, scratch memory. Available
-memory comes from the driver, so other programs count.
+All graphs on a device share this pool. Graphs of the same priority also share scratch
+memory (see Queues). Available memory comes from the driver, so other programs count.
 
 Pressure only in acquire!, in this order: drop idle native caches, unmap idle scratch
 pages, trim empty blocks, wait for retiring storage, ask CUDA.jl, AMDGPU.jl and Metal.jl

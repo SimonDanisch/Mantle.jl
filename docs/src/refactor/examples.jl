@@ -142,7 +142,7 @@ run!(model_graph)                                  # one coherent shape change, 
 # Unchanged state prefix survives; shape-invalid calls report their origin.
 
 # 10. Conditional shadow updates include the clear and preserve skipped output.
-frame = Graph(dev; priority=1, share_scratch=false)
+frame = Graph(dev; priority=1)
 shadow = Image(frame, Float32, 1024, 1024)         # persistent depth image
 dirty = GPURef(frame, true)
 update_shadow = Group(frame, "shadow update")

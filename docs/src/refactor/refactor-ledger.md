@@ -244,7 +244,7 @@ Every comment and docstring checked against the code and the plan (plan,
 | P2.A5 | the release engine: last-use tokens, release at every `acquire!` and `run!` | - | open | |
 | P2.A6 | holds and `free!` | - | open | |
 | P2.A7 | graph finalizers | - | open | |
-| P2.A8 | scratch-arena tenancy by id, independent of priority; share_scratch=false uses independent placement under the same pool/budget | - | open | |
+| P2.A8 | one scratch arena per priority: graphs of equal priority are its tenants, other priorities have their own (F142) | - | open | |
 | P2.A9 | sparse arenas with queued mapping (Vulkan; `bindpages!`/`unbindpages!` through `sparsesubmit!`) | - | open | |
 | P2.A10 | the pressure policy in `acquire!` with `makeroom!` folded in: drop idle native cache entries (§13), unmap idle arena pages, trim empty blocks, collect garbage, wait for retiring storage, then throw `OutOfDeviceMemory` (the eviction step is P4.A13). Pressure never unmaps pages beyond an array's size and never compacts acceleration-structure storage | - | open | |
 | P2.A11 | distinct array capacity (usable allocation/backing requirement, resident before GPU use) and device budget (additional heap headroom); no overloaded budget/capacity terminology | - | open | |
@@ -399,7 +399,7 @@ Every comment and docstring checked against the code and the plan (plan,
 | P3.A22 | inbox per plan: pending a change or recording a non-run access pushes the resource into the inboxes of the plans naming it (and naming composites built from it); a stage locks only its inbox resources (expanded to the members their pending builds read), its arena parts (stage 1), and the sync locks of itself, the plans sharing what it writes and the plans naming its inbox resources; no per-resource walk at run | - | open | |
 | P3.A23 | plan sync lock in the lock order (after the window lock, before sync states); eager calls, evictions and storage release take the sync locks of the plans naming what they touch (`lockresources`) | - | open | |
 | P3.A24 | "old or new, never mixed" holds per STAGE: a change arriving between a run's stages goes into the next submission | - | open | |
-| P3.A25 | core endpoint selection per logical lane from waits/load/native facts; aliases share ChannelState; priority is urgency, share_scratch independently selects arena sharing; SpreadQueues changes placement only | - | open | |
+| P3.A25 | core endpoint selection per logical lane from waits/load/native facts; aliases share ChannelState; lanes of lower priority use the compute-only family and short submissions (F143); SpreadQueues changes placement only | - | open | |
 | P3.A26 | waitfor(Token;timeout=Inf) distinguishes host WaitTimeout from native DeviceLost; deadline expiry preserves pending holds/tokens and never poisons solely due to elapsed time; migrate SPLIT-08 | - | open | |
 | P3.G90 | gate: applicable phase coverage passes on joined device types; cite batch MWEs/affected tests, not a new full suite | - | open | |
 | P3.G91 | gate: completed-slice fixed MWE/representative fixture uses final API and separate frozen baseline; reuse mapped batch evidence | - | open | |
@@ -1035,7 +1035,7 @@ experiments/review-2026-10-29/plan-reconciliation.json.
 | F84 | one recorded-call frontend forwards explicit targets through shared broadcast/KA/library definitions; no array routing context or silent parent/eager fallback | phases 1/6/11 | open | **Changed by F134:** same entry, now with the recording device inside call!. Explicit-routing user ruling: experiments/review-2026-10-29/explicit-routing-ruling.json; original historical reports/archives preserved; implementation remains open. |
 | F85 | nested structured control retained until native/core encoding choice, with lexical reset and bounded fallback costs | phases 1/9/10/11 | open | MR-10/11; §16.3; Newton/Krylov/line-search and decoder plan-size qualification open |
 | F86 | eligible closed library/communication recordings with explicit workspaces/resources/control limits | phases 1/6/9/10 | open | MR-13; §§3/16.3; no consumer stream-capture path; native adapter/allocator qualification open |
-| F87 | priority independent from share_scratch; logical queue lanes can map to same-kind independent endpoints | phases 2/3 | open | MR-14; plan Queues; overlap/budget/latency qualification open |
+| F87 | logical queue lanes can map to same-kind independent endpoints | phases 2/3 | open | MR-14; plan Queues; overlap/budget/latency qualification open. **Changed by F142:** this item also made priority independent from scratch sharing, against the user decision of 2026-10-26 |
 | F88 | typed indirect DrawCommand streams with GPU command counts | phases 1/6/9/10 | open | MR-15; §16.8; ExecutionSet cut (F140); shared wire/effects validation and actual GPU culling qualification open |
 | F89 | modern launch/async descriptor requirements reuse KI facts and shared compiler/selection/effects | phases 1/6/9/10 | open | MR-16; §16.8; retain F34 evidence, cooperative/cluster/tensor/device-launch native qualification open |
 | F90 | typed image subresource/storage/3-D/array/cube/mip API with per-format semantics | phases 5/6/9 | open | MR-18; §16.7; new KI intrinsic families and native format/feedback/atomic gates open |
@@ -1097,6 +1097,8 @@ array functions directly on MantleArray move to call! (F134).
   graphs sharing operands never require re-adaptation or returned binding aliases.
 - ST-17 runs six times with the GPU behind and expects no wait in run!; it needs
   `Graph(dev; ahead=6)` (F141).
+- FR-10 calls free!(g) while a run waits in its host function and expects the run to finish. The
+  stage after the host function is now dropped, and the run! in the other task throws (F146).
 - TL-01, REP-05, WHEN-11 and HK-08 use trace! with a pipeline (F140). They become a
   dispatch! whose kernel calls rayquery and keep their assertions. HK-10 (a hit group per
   material) goes; a kernel that picks the material by hit.customindex replaces it. The
@@ -1313,6 +1315,26 @@ prototypes (experiments/recording-device, experiments/kernel-selection).
 | F139 | `GPUInt <: Integer` as the result of length/size on every MantleArray, read by the CPU only when needed; `GPUInt(counts, i)`, `GPUInt(ref)` for an integer GPURef, `GPUInt(n)` for `iteration`, `GPUValue(f, xs...)`. Replaces launchrange, FromGPU and `DeviceRange` (P4.D11) | B2 | open | User decision of 2026-12-16; execution-contracts §16.1. Prototype on two GPUs: 11 library calls record with it, GPUArrays unchanged, AcceleratedKernels with three signatures (scan_setup, merge_dims, reduced_dims_of). Not built: lazy read, old numbers kept after a run, recording again when a size changes. Not tested: CUDA, HIP, Metal, WebGPU, whole packages such as MantleBLAS or RayMakie |
 
 | F141 | Writes reach the next run: a run takes the changes made before its run! call, in order and for all its arrays, also in split runs; writes never wait and waiting data per array never exceeds the array; `Graph(dev; ahead=2)` bounds unfinished runs, and run! waits after submitting | B1/B2 | open | User decision of 2026-12-17; execution-contracts §16.1; measurements in VideoEdit/experiments/queued-writes. Today: writes are queued, 500 writes of 1 MB without a run hold 500 MB, one of 5000 runs saw the second of two writes without the first, nothing bounds runs on NVIDIA. Extends P4.A8, P4.A16, P4.A30, P5.A16. Open: the default of `ahead`, copying to the GPU during the previous run |
+
+
+### Several graphs, split loops and stopping a run (2026-12-17)
+
+User decisions, from the example in example-simulation-to-video.md:
+
+- Graphs of the same priority share scratch, others never do. This was decided on 2026-10-26.
+  The rewrite of 2026-11-02 replaced it with the keyword share_scratch without asking; the
+  keyword is gone again.
+- free!(g) stops all submissions and waits for the rest.
+- A fast graph reads a slow one through a copy or through images that take turns. input has
+  no `wait` keyword, and input and adapt take a Graph, not a Group.
+
+| id | item | needed by | status | evidence |
+|---|---|---|---|---|
+| F142 | Scratch arenas by priority, no `share_scratch` | B1 | open | recording-plan, Queues. Changes P2.A8, F87. The cases ORD-16 and ED-02 already assume it |
+| F143 | While a graph with a higher priority exists, lower ones run in submissions of about 10 ms on a compute-only queue, or about 2 ms on a shared one, at most two queued | B2/B4 | open | execution-contracts §3; VideoEdit/experiments/window-latency. Not measured: a real window, shared arrays between queue families, Metal. `find_graphics_compute_queue_family` must be fixed first: `(flags & BIT) != 0` is always true in Vulkan.jl, so it always returns family 0; `BIT in flags` works |
+| F144 | A loop around a split loop is split too | B2/B4 control | open | execution-contracts §3; VideoEdit/experiments/loop-scopes/nested.jl. Extends F128 |
+| F145 | A size as flag of repeat! and when!; GPU flags are tested before every trip, the flag of a fetch block inside the loop from the second trip on | B2 | open | execution-contracts §16.3. Today Hikari uses `while_nonzero = a.size`, and PrintSim's solver relies on zero trips |
+| F146 | free!(g) submits nothing more, waits for submitted parts and their fetch blocks, then frees; waits in other tasks throw | B1/B2 | open | execution-contracts §16.1. Extends F132 |
 
 
 ### Ray tracing pipelines and generated programs cut (2026-12-16)

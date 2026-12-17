@@ -5,9 +5,8 @@ draws axes over it, VideoEditor cuts the result together with a filmed clip and 
 video. It tests on paper whether the parts of this plan fit together. Nothing here runs.
 `app_*` functions are left out, as in [examples.jl](examples.jl).
 
-**Status:** the code uses the plan as written, except where a comment says NEW. Those places
-and everything else that is missing are listed [at the end](#what-the-plan-is-missing).
-None of that is decided.
+**Status:** the code uses the plan as written. What the example changed in the plan, and what
+is still missing, is listed [at the end](#what-this-example-changed-in-the-plan).
 
 The packages do not know each other. Each one has functions that add work to a Graph or
 Group. The application decides how many graphs there are:
@@ -104,7 +103,7 @@ function render!(target, picture, scene, frameno; samples)
     for (material, queue) in pairs(queues)                               # writes the next rays
         dispatch!(bounce, app_shade!, (film, rays, queue, material, scene.camera), length(queue))
     end
-    repeat!(bounce, 12; while_nonzero = length(rays))                    # NEW: a GPUInt as flag
+    repeat!(bounce, 12; while_nonzero = length(rays))                    # stops when no ray is left
     repeat!(sample, samples)
 
     clean = MantleArray(target, RGBA{Float16}, w, h; scratch = true)
@@ -263,47 +262,65 @@ A Makie `record` callback may add or remove plots, because nodes can change betw
 ## Editor: three graphs
 
 The same functions, with a graph each. The window shows the timeline at 60 Hz, the picture of
-the scene gets better with every run, and the simulation works ahead in the background.
+the scene is rendered as often as the GPU manages, and the simulation works ahead in the
+background. A fourth, small graph owns what a faster graph reads from a slower one.
 
 ```julia
-simgraph  = Graph(dev; priority = -1, ahead = 1)
-viewgraph = Graph(dev; share_scratch = false, ahead = 1)
-editgraph = Graph(dev; priority = 1, share_scratch = false)
+simgraph  = Graph(dev; priority = -1)
+viewgraph = Graph(dev)
+editgraph = Graph(dev; priority = 1)
+shared    = Graph(dev)
 
 water = app_water(simgraph, basin)
 until = GPURef(simgraph, 0f0)
 simulate!(simgraph, water, until)
 
-seen      = adapt(viewgraph, water; wait = false)        # NEW: never waits for the simulation
+# The last finished water. One run copies all of it, so it belongs to one film frame.
+shown = app_shown_water(shared, water)                   # boxes, slots, level, foam: 200 MB
+for name in (:boxes, :slots, :level, :foam)
+    from = input(shared, getproperty(water, name))
+    call!(shared, copy!, getproperty(shown, name), from)                 # also the length
+end
+
+# Pictures are written completely, so three of them take turns instead of being copied.
+pictures  = [app_black(shared, 1920, 1080) for _ in 1:3]
+latest    = Threads.Atomic{Int}(1)
+picture   = input(viewgraph, pictures[2])
 viewframe = GPURef(viewgraph, Int32(0))
-picture   = Image(viewgraph, RGBA{Float16}, 1920, 1080)
-viewscene = app_scene(viewgraph, sceneclip, seen)
+viewscene = app_scene(viewgraph, sceneclip, adapt(viewgraph, shown))
 render!(viewgraph, picture, viewscene, viewframe; samples = 2)
 
 canvas = MantleArray(editgraph, RGBA{Float16}, 1920, 1080)
-shown  = ScenePicture(input(editgraph, picture; wait = false))           # NEW
-shots  = app_clips(editgraph, clips, sceneclip => shown)
+newest = input(editgraph, pictures[1])
+shots  = app_clips(editgraph, clips, sceneclip => ScenePicture(newest))
 compose!(editgraph, canvas, shots)
 draw!(editgraph, window, app_show_pipeline, (canvas,), 3)
 
 Threads.@spawn while isopen(window)
     until[] = app_next_time(editor)
-    run!(simgraph)
+    run!(simgraph); wait(simgraph)                       # can take seconds
+    run!(shared)                                         # about 1 ms
 end
 Threads.@spawn while isopen(window)
+    next = mod1(latest[] + 1, 3)
     k = viewframe[] = editor.frame
     poll!(viewscene, k)
-    run!(viewgraph)
+    run!(viewgraph, picture => pictures[next]); wait(viewgraph)
+    latest[] = next
 end
 while isopen(window)
-    k = editor.frame
-    foreach(clip -> poll!(clip, k), shots)
-    run!(editgraph)
+    foreach(clip -> poll!(clip, editor.frame), shots)
+    run!(editgraph, newest => pictures[latest[]])
 end
 ```
 
 Each loop takes the newest state right before its `run!`, so nothing piles up while the user
 drags a slider.
+
+The priorities do the rest. The simulation and the path tracer run on the compute-only queue in
+submissions of about 10 ms, so the window does not wait for them; only the axes are drawn on
+the window's queue. The three priorities share no scratch, so the 4.3 GB of the solver and the
+0.4 GB of the path tracer add up here. In the export they share.
 
 A simulation cannot run backwards, so scrubbing needs stored frames. Writing them replaces
 `simulate!`; RayMakie does not notice the difference:
@@ -349,39 +366,27 @@ wait(exportgraph)
 - The simulation's blocks go into the acceleration structure without a copy or a readback.
 - Growing a buffer needs no new mechanism: `resize!` between two runs.
 
-## What the plan is missing
+## What this example changed in the plan
 
-Proposals, none of them decided.
+User decisions of 2026-12-17, not implemented. Rules and measurements are in
+[execution-contracts.md](execution-contracts.md), section numbers in brackets.
 
-1. **A fast reader of a slow graph.** Today's rule: a run sees the last *submitted* run of
-   the producer. The picture would wait for the simulation frame being computed, which can
-   take seconds, and the window for the picture. Proposal: `input(g, a; wait = false)` sees the last
-   *finished* run. Mantle keeps a spare copy (about 200 MB here) and all such inputs from one
-   producer come from the same run. What is shown then depends on timing, so it is only for
-   windows, never for an export.
-2. **Loops in loops.** The contract describes one loop at a time. Writing every possible trip
-   into the command buffer would be 1.9 million launches for one film frame: 64 steps with
-   1000 launches and two solves of 200 trips with 70 launches. Proposal: a loop that contains a
-   split loop is split too, one trip per submission.
-3. **Background work next to a window.** `priority` promises nothing today. A submission of
-   100 ms costs the window six frames. Proposal: while a graph with higher priority is in
-   use, Mantle cuts lower ones into submissions of a few ms. A single launch that takes
-   longer stays whole.
-4. **Scratch sharing can stop the window.** By default graphs share scratch and then run one
-   after the other. Without `share_scratch = false` the window waits for a whole simulation
-   frame. Proposal: graphs of different priority never share, and the keyword goes.
-5. **Functions that take a Graph or a Group.** `input(target, a)` and `adapt(target, x)` must
-   take both, return an array of the same graph unchanged, and work for images, acceleration
-   structures and GPURefs. Outputs are passed in, because only the caller knows whether they
-   may be scratch.
-6. **A length as flag.** `while_nonzero = length(rays)` saves a kernel and a GPURef per loop.
+1. **A fast graph reads a slow one** through a copy of the last finished run, or through images
+   that take turns. No new API; `input(g, a; wait = false)` was dropped (§16.1).
+2. **Loops in loops.** A loop around a split loop is split too. Writing out every possible trip
+   would be 1.9 million launches for one film frame: 64 steps with 1000 launches and two solves
+   of 200 trips with 70 launches (§3).
+3. **Long work next to a window.** Graphs with a lower priority run in short submissions, on a
+   compute-only queue where the device has one (§3).
+4. **Scratch** is shared by graphs of the same priority and never by others. The keyword
+   `share_scratch` is gone.
+5. **A length as flag:** `while_nonzero = length(rays)` (§16.3). `input` and `adapt` still take only
+   a Graph. Persistent data is set up there once, and the functions that add nodes get a Group.
+6. **The first trip:** flags on the GPU are tested before it, the flag of a fetch block inside the
+   loop cannot be (§16.3).
+7. **`free!(g)` during a run** submits nothing more and waits for what the GPU already has (§16.1).
 
-Unclear or wrong in the contracts:
-
-- A flag computed inside the loop has no value before the first trip. Proposal: the first
-  trip always runs, the flag decides about the next one.
-- `free!(g)` during a long run. Proposal: it drops what was not submitted yet. This is also
-  the way to stop after an interrupted `wait(g)`.
+## Still missing
 
 Known before, and needed here as well: a depth image filled from an array, adding to an array
 past its length, many textures in one kernel, compiling before the first run, errors found on

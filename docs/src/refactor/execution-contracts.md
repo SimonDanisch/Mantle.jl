@@ -343,6 +343,58 @@ submissions, estimated costs and their provenance. No arbitrary-kernel watchdog
 guarantee follows. See the native distinction between
 [VK_TIMEOUT and device loss](https://docs.vulkan.org/refpages/latest/refpages/source/vkWaitSemaphores.html).
 
+#### Loops in loops
+
+User decision (2026-12-17). A loop that contains a split loop is split too. The same core
+task submits one trip of the outer loop after the other and reads its flag in between; the
+inner loop runs in batches as described above. A when! region around a split loop keeps the
+answer it had at its start for all parts. If it is skipped, its loops count as stopped.
+
+A loop is split only where skipping its unused launches costs more than the round trips.
+Short loops such as Hikari's 12 bounces per sample stay written out, and then the loop around
+them is not split because of them.
+
+Measured on 2026-12-17 (VideoEdit/experiments/loop-scopes/nested.jl): at most 64 x 200
+trips with 10 small launches each, 5 x 80 of them needed, same result in all rows.
+
+| Nest | RX 7900 XTX | RTX 4000 Ada |
+|---|---|---|
+| written out in full, 140,800 launches | 101 ms | 238 ms |
+| outer loop split, inner one in batches of 8 | 10.7 ms | 42 ms |
+| exactly the needed trips | 8.0 ms | 20 ms |
+
+The price is a round trip per outer trip, and the GPU idles while no Julia thread is free to
+submit the next part.
+
+#### Long work next to a window
+
+User decision (2026-12-17). While a graph with a higher priority exists on the device, core
+bakes the graphs with a lower one so that they do not block it for long:
+
+1. Their compute work goes to a compute-only queue in submissions of about 10 ms. Draws
+   cannot run there. They stay on the graphics queue, in submissions of about 2 ms.
+2. Where the device has one queue, as in WebGPU, all of their submissions take about 2 ms.
+3. At most two of their submissions are queued at a time. The core task that continues
+   split loops submits the next one.
+4. A single launch is not cut, unless the caller allows it with split=true. On its own queue a
+   long launch delays the window by a few ms, on a shared queue by its whole length.
+5. Only the priorities of the existing graphs decide this, never timing. If creating or freeing
+   a graph changes the answer for another one, that one is baked again at its next run!.
+
+Median time from submit to done of a compute job of about 1 ms, once per 16 ms, while two
+pieces of long work are always queued (2026-12-17, VideoEdit/experiments/window-latency).
+Alone it takes 3.0 ms on the RX 7900 XTX and 1.3 ms on the RTX 4000 Ada:
+
+| Long work runs on | pieces of 100 ms | 10 ms | 2 ms |
+|---|---|---|---|
+| the same queue | 105 / 195 ms | 9 / 21 ms | 4 / 5 ms |
+| a second queue of the graphics family | 182 / 7 ms | 12 / 2 ms | 4 / 2 ms |
+| a compute-only queue | 11 / 7 ms | 3 / 2 ms | 2 / 2 ms |
+
+The long work on the Ada kept 96 to 100 % of its speed on the same queue and 83 to 94 % on
+a second one. Not measured: a window that draws and presents, arrays shared between the two
+queues, and Metal.
+
 ### Baking without the device, and export to a browser
 
 Decided by the user (2026-12-16): WebGPU is a full device like the others. Mantle bakes a graph
@@ -1527,8 +1579,23 @@ not confirmed that it replaces the ban of 2026-10-29.
    deleted node, on any use.
 5. free!(g) and the finalizer of g delete all nodes of g. There is no free!(array) and no
    array finalizer. Arrays that another graph uses through an input survive.
-6. The memory of a deleted array retires against the tokens of its last uses. No caller
+6. The memory of a deleted array retires against the tokens of its last uses. Only free!(g)
    waits for the GPU.
+
+free!(g) during a run (user decision, 2026-12-17):
+
+1. It stops all further submissions of g, waits until the GPU has finished what was submitted
+   and the fetch blocks that got results from it have returned, and then deletes the nodes.
+   When it returns, nothing of g runs any more.
+2. The wait is short for a run that is split, and as long as the launch for one long launch.
+   wait(g) before free!(g) finishes the run first.
+3. If a run was cut short, the arrays hold what its submitted parts wrote. That includes arrays
+   that other graphs use, so their contents may belong to an unfinished step.
+4. A run! or wait(g) in another task, and the fetch of a result that was not computed, then
+   throw that g was freed. An error of g that no wait has shown yet is thrown by free!(g),
+   after everything is freed.
+5. An unfinished run keeps its graph alive. A graph whose last variable is gone finishes its
+   run, and the finalizer never has to wait.
 
 Persistent creation data initializes once. Host data is copied at construction unless
 readonly=true, which keeps the caller's array or memory-mapped file as the source.
@@ -1560,8 +1627,9 @@ run!(render, frame => cached[17], points => cached_pos)
    for an input that has no default throws before submission.
 3. Another value needs no new bake. Another size repeats only the recordings that looked at
    it (see "Sizes are GPUInts"); diagnostics count them. Kernels read the address, size and
-   strides from argument slots that belong to the run. Vendor libraries and acceleration
-   structures that fix an address are rerecorded or given a copy; diagnostics report it.
+   strides from argument slots that belong to the run. Vendor libraries, acceleration
+   structures and render targets that fix an address are rerecorded or given a copy;
+   diagnostics report it.
 4. A run sees the output of another graph as of the producer's last submitted run. Later
    runs of the producer that write it wait for the reader. This is the normal hazard
    order of §1, also for runs that are split into several submissions.
@@ -1571,6 +1639,29 @@ run!(render, frame => cached[17], points => cached_pos)
    two is written. Overlap is judged by allocation, not by object identity.
 7. length and size of the input, in kernels and as launch sizes, follow the array given to
    that run.
+
+A fast graph that reads a slow one, such as a window that shows a simulation, would wait for
+the run being computed (rule 4). It reads a finished result instead (user decision,
+2026-12-17). This needs nothing new:
+
+```julia
+shared = Graph(dev)                                # owns what the window reads
+shown  = MantleArray(shared, Float32, n)
+call!(shared, copyto!, shown, input(shared, level))
+while isopen(window)                               # in the task of the simulation
+    run!(simulation); wait(simulation)
+    run!(shared)                                   # the window waits for this copy at most
+end
+```
+
+- All arrays copied by one run of `shared` belong to the same step. Copying 200 MB took 0.6 ms
+  on the RX 7900 XTX and 1.3 ms on the RTX 4000 Ada. It costs the memory of the copy.
+- An image that is written completely in every run needs no copy. It is an input of the writer
+  and of the reader, and three images take turns with run!(g, picture => images[i]). After
+  wait(g) the writer publishes the index. With three, the image being shown is never the one
+  being written.
+- There is no input(g, a; wait=false). Its result would depend on timing, and its spare
+  copies would be hidden.
 
 #### Data from the CPU: write, then run
 
@@ -1806,6 +1897,20 @@ References: [CUDA conditional/device graph constraints](https://docs.nvidia.com/
 These establish available native mechanisms, not universal eligibility or a HIP
 equivalent. Measure expanded/native compile time, executable/slot bytes, stop cost
 and full workload time; a native region that cannot meet budget semantics declines.
+
+#### Flags of repeat! and when!
+
+User decisions (2026-12-17). A flag is a GPURef, a one-element array, a size such as
+length(rays), or the result of a fetch block.
+
+1. A flag on the GPU is tested before every trip, also before the first one. A loop can run
+   zero times. PrintSim's conjugate gradient needs this when the start is already good enough.
+2. The result of a fetch block inside the loop has no value before the first trip, so that trip
+   always runs. Put the loop into a when! region to skip it.
+3. A flag on the GPU keeps its value between runs. Set it again before the loop, as all loops in
+   PrintSim and Hikari do. Otherwise the loop that stopped in one run is skipped in the next.
+4. A size as flag means "run while not empty", without a kernel and a GPURef for it. Hikari's
+   three loops over ray queues work like this today. Other conditions need a flag of their own.
 
 #### Results to the CPU: fetch blocks
 

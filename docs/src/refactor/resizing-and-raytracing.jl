@@ -274,9 +274,9 @@ solver_state = (state, velocity)
 app_declare_solver!(solver, solver_state)
 repeat!(solver, 4)
 
-frame = Graph(dev; priority=1, share_scratch=false)
+frame = Graph(dev; priority=1)
 # A renderer's root uses order against simulation, while independent frame work can
-# overlap subject to budget/hazards. Priority does not secretly choose arena sharing.
+# overlap subject to budget/hazards. The two priorities differ, so they share no scratch.
 app_declare_render!(frame, state)
 run!(simulation)
 run!(frame)

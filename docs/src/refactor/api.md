@@ -86,7 +86,7 @@ prepared backing validation, not spare storage outside their view.
 | `MantleArray(g, data; readonly=true)` | Keeps data as the source instead of a copy; it may be a memory-mapped file. The caller must not change it while the array lives. Writes and resize reject from inferred effects. Mantle may drop the GPU copy and load it again, also within a run, so a graph's weights may exceed the card (execution-contracts §12). |
 | `MantleArray(g, T, dims...; scratch=true)` | Temporary memory of one run, or of one trip if its Group repeats. Undefined entry contents; requires a dominating initialization before read. No host read, no use as an input of another graph, no persistent composite membership. A helper may return it for further declarations in the same graph. Zero-sized/unused scratch is legal and needs no native allocation; metadata/count publishers still execute when required. call!(g,Array,a) or a copy into a persistent array keeps its contents. |
 | `MantleArray(g,T,win; scratch=false)` | Tracks window dimensions/capacity. Native resize invalidates contents unless an explicit preserving operation is specified. Lifetime still comes only from scratch. |
-| `input(g, a)` | An array of another graph, of another device or of a KernelAbstractions backend, as an array of g. The same device needs no copy. Used in every run unless run! names something else. A CPU array rejects: create a MantleArray and write it with a[:] = data. |
+| `input(g, a)` | An array, Image, GPURef, BLAS or TLAS of another graph, or an array of another device or of a KernelAbstractions backend, as one of g. g is the Graph, not a Group. The same device needs no copy. Used in every run unless run! names something else. A CPU array rejects: create a MantleArray and write it with a[:] = data. |
 | `input(g, T, dims...; capacity)` | An input without a default: every run!(g, input => x) must give it. dims is its size until a run brings another one, capacity the largest size a run may bring (default: dims). |
 | `similar(a, ...)` | Inside call!: scratch of the recording, persistent if f returns it. On a graph's array elsewhere: a new persistent array of the same graph. |
 
@@ -138,15 +138,15 @@ is deferred until a concrete consumer justifies its portable contract.
 
 | Call | Contract |
 |---|---|
-| `Graph(dev; rewrites=(), profile=false, priority=0, share_scratch=true, ahead=2)` | Explicit device owner and declaration tree. ahead is how many runs may be unfinished when run! returns. Rewriters/profile opt in. Priority is urgency; scratch sharing is a separate memory choice. Shared tenants serialize, independent placement can overlap equal-priority graphs subject to budget/hazards. |
+| `Graph(dev; rewrites=(), profile=false, priority=0, ahead=2)` | Explicit device owner and declaration tree. ahead is how many runs may be unfinished when run! returns. Rewriters/profile opt in. Graphs of the same priority share scratch memory, so runs that use it take turns; graphs of different priority never share it. While a graph with a higher priority exists, lower ones run in short submissions and on a compute-only queue where the device has one (execution-contracts §3). |
 | `Group(parent,name)` | Structured operation-node container at a stable parent position, supporting nested Groups. Its explicit recorded-call/node arguments determine membership; arrays are never adapted/bound to it. |
-| `repeat!(group,maxiters; while_nonzero=count)` | Bounded, nestable region. Reset each enclosing invocation; latch GPU stop until reset. Internal prepares, eligible libraries/copies/renders/derived builds are part of the body. Reject negative bounds before mutation. |
-| `when!(group,flag)` | flag is a GPURef, a one-element array or the result of a fetch block. Evaluate the condition once at region entry and latch it for the complete body, including reset/clear/render work. A false branch preserves outputs and does not advance RNG; changing the source flag inside the body affects later region entries only. |
+| `repeat!(group,maxiters; while_nonzero=count)` | Bounded, nestable region. Reset each enclosing invocation; latch GPU stop until reset. The flag is a GPURef, a one-element array, a size such as length(a), or the result of a fetch block. A GPU flag is tested before every trip, also the first; the flag of a fetch block inside the loop from the second trip on (execution-contracts §16.3). Internal prepares, eligible libraries/copies/renders/derived builds are part of the body. Reject negative bounds before mutation. |
+| `when!(group,flag)` | flag is a GPURef, a one-element array, a size such as length(a), or the result of a fetch block. Evaluate the condition once at region entry and latch it for the complete body, including reset/clear/render work. A false branch preserves outputs and does not advance RNG; changing the source flag inside the body affects later region entries only. |
 | `iteration(group)` | Typed placeholder for that enclosing loop's one-based iteration, available only within its lexical descendant regions. |
 | `delete!(g,group)`, `sort!(group;by,lt,rev)` | Delete/reorder region Groups. Compatible draw pieces update locally; other structural changes rebuild plan. Retire removed holds/recordings after actual uses. |
 | `run!(g)`, `run!(g, input => x, ...)` | Compile/record if needed, then accept work and return Submitted/Skipped. The run uses exactly what the CPU wrote before the call. run! waits for no result; after submitting it waits only while more than `ahead` runs of g are unfinished. The pairs give inputs for this run only, without a new bake; invalid ones reject before submission. Every root follows the graph's previous-run tokens. The same stateful graph's runs never overlap. |
 | `wait(g)` | Wait for all submitted runs of g and their fetch blocks. Throws the first error of a block, a call or the device. |
-| `free!(g)` | Idempotently delete all nodes and retire the plan. Arrays that other graphs use through inputs survive. The finalizer of g does the same. From a fetch block of g it throws before marking freed. |
+| `free!(g)` | Submit nothing more of g, wait for what the GPU already has and its fetch blocks, then delete all nodes and retire the plan. Idempotent. Arrays that other graphs use through inputs survive; after a run that was cut short they hold what its submitted parts wrote. Losing the last reference to g lets its runs finish and then frees the same. From a fetch block of g it throws before marking freed. Rules: execution-contracts §16.1. |
 | `submissions(g)`, `timings(g)` | Stages/segments including queue lane, predecessors, estimates/host cuts; bounded nonblocking sampled timings under §10. |
 | `naivebytes(g)`, `peakbytes(g)` | Explicit scratch placement bytes without/with aliasing; persistent/imported accounting is separate. |
 
@@ -534,7 +534,8 @@ failure contract. Normal WSI status is a structured result, not device loss.
 | `instancerecordtype(dev)` | the TLAS records kernel | `VkAccelerationStructureInstanceKHR` or `MTLIndirectAccelerationStructureInstanceDescriptor`. |
 
 Not device-type verbs: `submissionbudget(dev)` (the GPU time one submission
-may take), `sparsethreshold(dev)` (the bytes below which a resizable array
+may take; shorter for a graph while one with a higher priority exists, execution-contracts §3),
+`sparsethreshold(dev)` (the bytes below which a resizable array
 doubles in the pool instead of moving into a reserve) and `reservesize(dev,
 need)` (the address space of one reserve) are core functions computed from
 `caps(dev)` fields; a device type reports facts and core decides (plan,
@@ -755,6 +756,8 @@ Old tests pinning changed signatures/limitations migrate as recorded in the ledg
 | A write reaches the next run | Write a, then b, while another task runs the graph: no run sees b without the a before it, and no run sees a write made after its run! call, also in split loops and while earlier runs are unfinished. |
 | Writes and runs do not pile up | 10^4 full and 10^4 overlapping partial writes without a run hold at most the size of the array; with a slow graph at most `ahead` runs are unfinished when run! returns; a write never waits for a run. |
 | Fetch blocks | The calls of one block keep the order of trips and runs, a slow one delays only what needs its flag and, through `ahead`, run!. An error stops further submissions and blocks and reaches wait(g). The result of a block in a kernel rejects at declaration. |
+| free!(g) stops a run | With a loop that would run for seconds, free!(g) returns after the submitted parts, nothing of g is submitted later, an array used by another graph stays readable, and a wait(g) in another task throws. |
+| A window next to long work | A graph of priority 1 beside one of priority 0 with 10 s of small launches: no frame waits for more than two submissions of the other graph, the two share no scratch, and both give the results they give alone. |
 | Memory pressure follows the next use | Two graphs and one graph larger than the memory limit give the same results as at full residency; bytes moved match the next-use order. |
 | One resource per allocation | Root/view/import alias hazards, readonly checks, allocation-generation ownership and proven-span qualification. |
 | One size query and inferred mutation effects | Base.length/size and device resize! through captures, loops and library kernels; KL-01–16 migrated/extended, checked producer scatter and live scratch blocks. |
@@ -765,7 +768,7 @@ Old tests pinning changed signatures/limitations migrate as recorded in the ledg
 | Geometry reads use a matching build | Same-segment deform -> query/trace, build -> deform, and failure before a later build; transitive dirty versions survive. |
 | Resource lifetime follows actual uses | Holds/free/GC, retired plans/native tables, imported leases and snapshots; memory returns after wait/sweep/trim. |
 | Native loss differs from deadline | Long legal cross-queue dependency chain yields WaitTimeout without poisoning; actual disposable-context loss quarantines. |
-| Control composes | Nested Newton/Krylov/line-search and model loops, metadata refresh, conditional clear/draw and proper collective tails. |
+| Control composes | Nested Newton/Krylov/line-search and model loops, also when the inner one is split; zero trips for a GPU flag that is 0 at the start and for an empty array as flag; one trip for the flag of a fetch block inside the loop; metadata refresh, conditional clear/draw and proper collective tails. |
 | Candidate growth re-emits the operation | Change candidate command count/workspace while keeping output roots; reference matches fresh declaration. |
 | Steady recorded replay stays cheap | No unreported compile/record/device allocation; all temporary prefix encoding is counted; compile/plan-byte scaling is measured separately. |
 | Image/presentation correctness | Actual sampled/storage texels, subresources/resolve, conditional shadow reset, swapchain resize and independent present retirement. |
