@@ -255,7 +255,7 @@ front, back = Graph(first_gpu), Graph(second_gpu)
 hidden = app_layers!(front, front_layers)         # graph builder, returns its last array
 passed = input(back, hidden)                      # other device: Mantle copies after each run of front
 app_layers!(back, back_layers, passed)
-run!(front); run!(back)                           # both return at once
+run!(front); run!(back)                           # neither waits for the other
 # call!(graph, copyto!, dst, src) is the explicit form of the same copy. Arithmetic on
 # arrays of two devices is an error.
 
@@ -271,43 +271,44 @@ frame_pixels = fetch(frame_snapshot)               # no future-frame wait or new
 # Resize within capacity refreshes native generations/recordings. Beyond it
 # recompiles while persistent resources survive. Rendering tokens are not WSI fences.
 
-# 19. Training on 192 GB of vectors with a 24 GB card: one graph, one run!.
+# 19. Training on 192 GB of vectors with a 24 GB card: one graph, one run! per window.
 training = Graph(dev)
 centers = MantleArray(training, start_centers)
 labels  = MantleArray(training, Int32, nvectors)
 changed = MantleArray(training, Int32, nvectors)
+rows    = MantleArray(training, Float32, 96, 0; capacity = 96 * 8192)
+first_row   = GPURef(training, Int32(1))
+last_window = GPURef(training, false)
 
-pass  = Group(training, "pass")
-order = fetch(iteration(pass)) do p
-    shuffle(windows)                              # a Vector, only other blocks can use it
+dispatch!(training, app_assign_kernel!, (labels, changed, rows, centers, first_row), size(rows, 2))
+finish = Group(training, "finish")                # after the last window of a pass
+when!(finish, last_window)
+app_update_centers!(finish, centers)              # graph builder
+moved = Ref(1)
+fetch(n -> moved[] = n, call!(finish, sum, changed))
+
+for pass in 1:20
+    order = shuffle(windows)                      # a window is a range of columns
+    for window in order
+        copy!(rows, view(vectors, :, window))     # any CPU array, here part of a mapped file
+        first_row[] = first(window)
+        last_window[] = window == last(order)
+        run!(training)                            # waits only if more than two runs are unfinished
+    end
+    wait(training)                                # once per pass; throws if a block failed
+    (moved[] == 0 || time() > deadline) && break
 end
-
-win   = Group(pass, "window")
-rows  = MantleArray(win, Float32, 96, 8192; scratch=true)   # one instance per trip
-first_row = fetch(order, iteration(win); writes=rows) do order, i, rows
-    app_read_rows!(file, rows, order[i])          # rows is a CPU Array in here
-    first(order[i])                               # an integer, usable by kernels
-end
-dispatch!(win, app_assign_kernel!, (labels, changed, rows, centers, first_row), size(rows, 2))
-app_update_centers!(win, centers, rows, labels)   # graph builder, its Group under when!
-repeat!(win, length(windows))
-
-again = fetch(call!(pass, sum, changed)) do n
-    n > 0 && time() < deadline
-end
-repeat!(pass, 20; while_nonzero=again)
-
-run!(training)                                    # returns at once
-wait(training)                                    # throws if a block failed
 result_labels = Array(labels)
 
-# 20. Writing results to disk while the simulation goes on.
+# 20. Writing results to disk while the simulation goes on. No new CPU data: one run!.
 sim = Graph(dev)
 pos = MantleArray(sim, initial_positions)
-onestep = Group(sim, "step")
+burst   = Group(sim, "ten steps")                 # nothing is copied in between
+onestep = Group(burst, "step")
 app_step!(onestep, pos)
-fetch(call!(onestep, Array, pos), iteration(onestep)) do data, i
-    i % 10 == 0 && app_write(file, i, data)       # copies every step; put it in a when! Group to copy less
+repeat!(onestep, 10)
+fetch(call!(burst, Array, pos), iteration(burst)) do data, i
+    app_write(file, 10i, data)
 end
-repeat!(onestep, 10_000)
+repeat!(burst, 1_000)
 run!(sim); wait(sim)

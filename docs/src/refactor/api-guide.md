@@ -54,8 +54,8 @@ points = input(render, positions)                 # positions belongs to the gra
 frame  = input(render, RGBA{N0f8}, 1920, 1080)    # given to every run
 
 run!(sim)
-run!(render, frame => decoded)                    # sees the result of this run of sim
-run!(render, frame => cached[17], points => old)  # no new bake
+run!(render, frame => cached[17])                 # sees the result of this run of sim
+run!(render, frame => cached[18], points => old)  # other arrays, no new bake
 ```
 
 Mantle orders the runs on the GPU and copies only between devices. If `sim` is freed,
@@ -104,31 +104,49 @@ builder is not implicitly a transaction; it prevalidates/cleans up its contribut
 on failure. `delete!(g,group)` and `sort!(group;...)` edit containers. A failed
 compile never permits execution of stale incompatible bindings.
 
-### CPU work inside a graph
+### Data from the CPU: write, then run
+
+Write an array or a `GPURef` at any time. The next `run!` uses it. Runs that were submitted
+before do not see it.
 
 ```julia
-fetch(call!(step, sum, energy), iteration(step)) do e, i
-    push!(log, (i, e))
+positions = MantleArray(g, Point3f, n)
+camera    = GPURef(g, firstcamera)
+for k in frames
+    positions[:] = newpositions(k)          # copied at the call, so reuse your own array
+    camera[] = newcamera(k)
+    run!(g)                                 # does not wait for this frame
 end
+wait(g)
 ```
 
-`fetch(values...) do` runs a block on the CPU in every run, once its values are ready.
-Only what uses its result waits. The result can be a number for a kernel, a launch size,
-or the flag of `when!` and `repeat!`. `writes=rows` lets the block fill arrays.
+- Take the newest state right before `run!`, in the task that calls it. RayMakie asks Makie's
+  ComputePipeline what changed and writes only that, so updates do not pile up and
+  everything in a frame belongs together.
+- A write never waits. If nothing runs, a new write replaces the waiting ones it covers.
+- `run!` waits when the CPU is too far ahead. `Graph(dev; ahead=2)` allows two unfinished runs.
+- A loop that needs new CPU data in every trip is a Julia loop like this one. This is also how
+  you train on a dataset that does not fit on the card. Everything else is a `repeat!`
+  inside the graph. A list of numbers known in advance, such as step sizes, is an array that
+  the kernel indexes with `iteration(group)`.
 
-Reading a dataset that does not fit on the card is the same thing:
+### Results to the CPU: fetch blocks
 
 ```julia
-win  = Group(g, "window")
-rows = MantleArray(win, Float32, 96, 8192; scratch=true)
-fetch(iteration(win); writes=rows) do i, rows
-    read_rows!(file, rows, i)               # runs ahead of the GPU by itself
+fetch(call!(g, Array, picture), frameno) do picture, k     # frameno is a GPURef
+    encode(writer, picture, k)              # on another thread, does not stop the GPU
 end
-app_train!(win, weights, rows)
-repeat!(win, nwindows)
-run!(g)                                     # returns at once
-wait(g)                                     # throws if a block failed
+again = fetch(call!(solve, sum, residual)) do r
+    r > tolerance                           # decides about the next trip
+end
+repeat!(solve, 200; while_nonzero=again)
 ```
+
+Mantle calls the function once per run, or once per trip of the loop its values come from,
+when the results have arrived. It can return a flag for `when!` and `repeat!` and nothing
+else, so nothing travels to the CPU and back by accident. What the GPU computes and needs
+again, such as the next token of a language model, stays on the GPU. `wait(g)` throws if a
+block failed.
 
 ## 3. GPU control, parameters and reductions
 
@@ -213,7 +231,7 @@ deferred/evicted storage must be backed before publishing a GPU descriptor.
 ## 5. Inputs, snapshots and output lifetime
 
 ```julia
-tokens[:] = next_tokens_cpu              # or run!(g, tokens => next) for an input
+tokens[:] = next_tokens_cpu              # queued, the next run uses it
 request = call!(g, Array, output)          # declare position + arm next run
 run!(g)
 value = fetch(request)                   # submits no work

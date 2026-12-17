@@ -315,7 +315,7 @@ Measured on 2026-12-16 with today's Vulkan path: 25 of at most 80 trips, 80 laun
 Barriers of skipped trips still execute, about 0.4 us per skipped launch on both, so
 splitting is a candidate on every device and not only where the others are missing.
 
-Decided (2026-12-16): run! returns at once for a split loop too. A core task waits for
+Decided (2026-12-16): run! does not wait for a split loop. A core task waits for
 the stop flag of a finished part and submits the next one. It keeps a second part in
 flight where an idle GPU would cost more than a few skipped trips. Later runs that use the
 same arrays are held back until the last part is in; the run's token completes with it,
@@ -358,7 +358,7 @@ export!("flux/", (; denoise = g, decode = h);
 
 ```js
 const flux = await loadGraphs("flux/", gpu)
-flux.denoise.run({tokens, step: 3})        // returns at once, like run!
+flux.denoise.run({tokens, step: 3})        // writes both, then runs
 const image = await flux.decode.fetch("image")
 ```
 
@@ -370,17 +370,17 @@ const image = await flux.decode.fetch("image")
    case for the browser. The export stores the facts each bake needs. It may hold bakes for
    several records; the page takes the first one its GPU satisfies, else reports what is missing.
 4. Without Julia in the page, everything that would need the host during replay fails at export
-   and names the node: `fetch` blocks, calls that run between two submits, growth past the
-   capacity, baking a new size. `repeat!` and `when!` work, because baking already reduced them
+   and names the node: `fetch` blocks, calls that run between two submits, growth past the capacity, baking a new size. `repeat!` and `when!` work, because baking already reduced them
    to launches the device has. A loop split into several submissions (§3) is resubmitted by the
    JavaScript side.
 5. Weights are separate files. The page can load them piece by piece and show progress.
 6. Julia driving a WebGPU device live and the exported graph use the same baked form, so one
    test can compare them.
 
-The names are the same inputs that `run!(g, input => x)` fills in Julia (§16.1).
+A named input is an array or a GPURef of the graph. `run` is what `tokens[:] = x; step[] = 3;
+run!(g)` is in Julia (§16.1).
 
-Open: the page could supply a `fetch` block by name as a JavaScript function.
+Open: the page could supply a `fetch` block by name, in JavaScript.
 
 ## 4. Presentation retirement
 
@@ -1548,37 +1548,92 @@ arrays are persistent; conflicting options reject atomically.
 ```julia
 points = input(render, pos)                        # an array of another graph
 frame  = input(render, RGBA{N0f8}, 1920, 1080)     # must be given to every run
-tokens = input(step, Int32, 512; capacity = 4096)  # 512 until a run brings another size
-run!(render, frame => decoded, points => cached_pos)
+keys   = input(chat, Float16, 64, 0; capacity = 64 * 4096)  # a run may bring another size
+run!(render, frame => cached[17], points => cached_pos)
 ```
 
-1. An input is a node of its graph and a MantleArray to everything else. It may stand for
-   an array of another graph, a KernelAbstractions array, or CPU data. CPU data and arrays
-   of other devices are copied in; the others are used in place.
+1. An input is a node of its graph and a MantleArray to everything else. It stands for an
+   array of another graph or another device, or for a KernelAbstractions array. Arrays of
+   other devices are copied in, the others are used in place. A CPU array is rejected and
+   the error names `a[:] = data` (next part).
 2. An input with a default uses it whenever run! names nothing else. A run without a value
    for an input that has no default throws before submission.
 3. Another value needs no new bake. Another size repeats only the recordings that looked at
-   it (see the next part); diagnostics count them. Kernels read the address, size and strides from
-   argument slots that belong to the run. Vendor libraries and acceleration structures
-   that fix an address are rerecorded or given a copy; diagnostics report it.
+   it (see "Sizes are GPUInts"); diagnostics count them. Kernels read the address, size and
+   strides from argument slots that belong to the run. Vendor libraries and acceleration
+   structures that fix an address are rerecorded or given a copy; diagnostics report it.
 4. A run sees the output of another graph as of the producer's last submitted run. Later
    runs of the producer that write it wait for the reader. This is the normal hazard
    order of §1, also for runs that are split into several submissions.
-5. The array given to a run is held until the run's token passes. CPU data is copied before
-   run! returns and may be changed afterwards. Large data that changes per run belongs in a
-   fetch block, which writes it straight into the staging memory (§16.3).
+5. The array given to a run is held until the run's token passes.
 6. Rejected before submission: more elements than the capacity, another element type, rank
    or device, and an array that overlaps another argument of the same run when one of the
    two is written. Overlap is judged by allocation, not by object identity.
 7. length and size of the input, in kernels and as launch sizes, follow the array given to
    that run.
 
+#### Data from the CPU: write, then run
+
+User decision (2026-12-17). It replaces inputs with a function and inputs without dims.
+
+```julia
+positions = MantleArray(render, Point3f, n)
+camera    = GPURef(render, firstcamera)
+for k in frames
+    positions[:] = newpositions(k)                 # queued, the data is copied at the call
+    camera[] = newcamera(k)
+    run!(render)                                   # uses everything written above
+end
+```
+
+1. `a[r] = data`, `copy!(a, data)`, `copyto!(a, data)`, `ref[] = x` and `resize!` from the
+   CPU queue a change. Any task may do it at any time. Nothing is submitted at the call.
+2. A run takes exactly the changes made before its run! was called, in the order in which
+   they were made, for all of its arrays. run! notes the current number of the device-wide
+   order, and all parts of a split run stop there. A change made later waits for the next
+   run, also if the run before it has not started on the GPU.
+3. Take the newest state right before run!, in the task that calls it. RayMakie does this:
+   its render loop asks ComputePipeline which nodes are dirty, writes those arrays and runs.
+   However often the state changed since the last frame, each array is written once, and
+   everything in a frame belongs together. Writes of another task are safe, but a run may
+   start between two of them.
+4. A write never waits for a run. With a minimized window no run comes, so it would wait
+   forever. Instead the waiting data is bounded: a change replaces waiting ones that it
+   covers, and the waiting data of one array never takes more memory than the array. Partial
+   writes that would exceed this are merged into one.
+5. run! waits when the CPU is too fast. Graph(dev; ahead=2) allows that many unfinished runs,
+   one on the GPU and one behind it. run! submits first and then waits until the limit holds
+   again, so the state that the caller takes next is as new as possible. A run is unfinished
+   until its fetch blocks have returned (§16.3), so a slow encoder slows the loop down too.
+   The wait lets other Julia tasks run. `ahead` is larger for a loop whose reads take an
+   uneven time. The default of 2 is not measured.
+6. A loop that needs new data from the CPU in every trip is a Julia loop with one run! per
+   trip. repeat! is for loops that have their data on the GPU. Numbers known in advance, such
+   as a step size per trip, are an array that kernels index with iteration(group).
+7. CPU work for several frames at once is ordinary Julia: Threads.@spawn and fetch(task).
+
+Costs on 2026-12-17 with today's Vulkan path (VideoEdit/experiments/queued-writes):
+
+| | RX 7900 XTX | RTX 4000 Ada, PCIe x4 |
+|---|---|---|
+| a run with a small write per trip, against repeat! | +6 us | +14 us |
+| GPU time for a 12 MB write, one 4K video frame | 0.6 ms | 2.1 ms |
+| GPU time for a 200 MB write | 8 ms | 31 ms |
+| 60 runs queued without a limit | 242 ms in run! | 0.5 ms in run!, 1.2 s left to do |
+
+The copy to the GPU runs after the previous run of the graph, and the GPU does nothing else
+meanwhile. Core may start it earlier, into a spare copy of the array, without a change of the
+API. This is not part of the first version.
+
+Centroids streams its vectors this way today, with windows of about 1 ms, and reports the
+RX 7900 XTX as 98 to 99 % busy.
+
 #### Sizes are GPUInts
 
 User decision (2026-12-16). The size of an array lives on the GPU (§15), and kernels may
 change it. length(a) returns a GPUInt and size(a) a tuple of them, for every MantleArray and
 everywhere. GPUInt <: Integer. GPUInt(counts, 3) is the third entry of an integer array,
-GPUInt(n) an integer result of a fetch block.
+GPUInt(ref) the value of an integer GPURef, GPUInt(n) that of iteration(group).
 
 1. +, -, *, div, cld, fld, rem, min and max give another GPUInt and read nothing.
 2. A node that gets a GPUInt, as a launch size, an argument or inside an argument (a struct,
@@ -1595,7 +1650,7 @@ GPUInt(n) an integer result of a fetch block.
 6. While call! records, every size the CPU sets can be read. Mantle notes that the recording
    depends on it and records again when it changes: after a resize!, or when a run brings an
    input of another size. Only a size that a kernel writes cannot be read while recording;
-   way 3 below is used. capacity makes no difference here.
+   way 3 below is used. capacity alone makes no difference here.
 7. GPUValue(f, xs...) is f(xs...) for other isbits types, such as a small struct that holds a
    length. f runs on the GPU once. Only launchers need it.
 
@@ -1633,8 +1688,7 @@ Rules for the recording device:
 - It exists only while call! runs f. Returned arrays are ordinary arrays of the graph, and
   an array f stored somewhere else throws on the next use.
 - f runs once. Host branches on values that were known while recording are fixed, as for
-  any code that builds a graph. CPU values that change per run enter as inputs or through
-  a fetch block.
+  any code that builds a graph. CPU values that change per run are written before run!.
 - Sizes are GPUInts as everywhere else. capacity(a) is an Int the CPU always knows. How
   library code deals with both: §9, "Library functions".
 - KA.get_backend(a) returns the Mantle device of the graph, or the recording device inside
@@ -1651,8 +1705,7 @@ directly with a Graph or Group. They add nodes during construction and need no c
 function that submits runs or waits is host code and belongs in neither.
 
 A host-to-device copy in a graph, call!(target,copyto!,a,data), takes its data at
-declaration and replays it. Data that changes per run is an input or comes from a fetch
-block.
+declaration and replays it. Data that changes per run is written with a[:] = data before run!.
 
 For GPU-sized operands, operation providers keep shape dependencies
 before generic host axis instantiation and prepare/validate descriptors on device.
@@ -1742,8 +1795,9 @@ Nested Group/Loop/condition trees remain structured until core selects an enable
 encoding. Native candidates report supported node families/nesting/update limits;
 portable expansion is one shared core algorithm. Control resets follow lexical
 invocation, not just top-level run. Internal prepare/build/library work participates
-in region predicates and exit frontiers. Fetch blocks and calls between two submits are
-allowed at any depth; they make core choose a split loop (§3). Library eligibility is
+in region predicates and exit frontiers. Fetch blocks and calls
+between two submits are allowed at any depth; core splits the loop where the GPU has to
+wait for the CPU (§3). Library eligibility is
 actual recordability, effects, caller workspace and control support, not a blanket
 kernel-only rule. Private-stream closed capture can supply a library subgraph.
 
@@ -1753,28 +1807,49 @@ These establish available native mechanisms, not universal eligibility or a HIP
 equivalent. Measure expanded/native compile time, executable/slot bytes, stop cost
 and full workload time; a native region that cannot meet budget semantics declines.
 
-#### CPU work: fetch blocks
+#### Results to the CPU: fetch blocks
 
-result = fetch(values...; writes) do ... end adds one node. Its values are futures, results
-of other blocks, or iteration(group). Its region is the innermost Group among them.
+User decisions (2026-12-16 and 2026-12-17). The CPU writes data before a run (§16.1), and a run
+gives its results to fetch blocks. What a block returns is only a flag, so inside a run
+nothing goes to the CPU and back.
 
-| Part | Rule |
+```julia
+fetch(call!(frame, Array, yuv), frameno) do yuv, k
+    app_encode!(writer, yuv, k)                  # the GPU works on the next frame meanwhile
+end
+again = fetch(call!(solve, sum, residual)) do r
+    r > tolerance && !cancelled[]
+end
+repeat!(solve, 200; while_nonzero = again)
+```
+
+| | fetch(f, values...) |
 |---|---|
-| Start | When all its values are ready. Core copies GPU values to the host together with the part that computes them. |
-| Waiting | Only nodes that use the result or a written array wait. Everything else is submitted as usual. |
-| Where a submission ends | Before the first GPU node that needs a result which itself needs GPU work of this run. A device that can wait for a host signal may get the later part early; otherwise a core task submits it. |
-| Order | One block's calls never overlap and follow the trips. Different blocks may run at the same time. |
-| Ahead of time | A block that needs no GPU value may run for later trips. Each trip then has its own instance of trip-local scratch. Core picks the number of instances from memory and measured times; one is always enough. |
-| A trip that does not happen | A block that uses GPU values of a skipped trip is not called. A block without GPU values may have been called for it; its writes are dropped. |
-| writes | The block gets a CPU Array per written array, in staging memory or in the array itself where memory is shared. Its contents are undefined on entry. All of it counts as written. |
-| Result | If its inferred type is isbits, kernels, when! and repeat! can use it; an integer can be a launch size, and GPUInt(result) can be calculated with (§16.1). Any other type can only go to other blocks; a kernel that uses it rejects at declaration. |
-| Errors | No later trip starts. Work already submitted finishes. The next run!(g), wait(g) or fetch throws the error with the name of the block. The arrays hold the last complete trip. |
-| Not allowed inside | run!, free! and wait on the same graph, and Array(a) of an array the running graph writes: they would wait for the block itself. They throw. |
+| Values | At least one future from call!. iteration(group) and GPURefs may come with it; f gets the value they had in that trip. Without a future it throws and names `a[:] = data`. |
+| Result | A Bool or integer, usable only as the flag of when! and repeat!. Any other use throws at declaration. Blocks that only write a file or a log return what they like. |
+| Called | Once per trip of the innermost Group among its values, if all its futures were computed in that trip. |
+| When | When its futures have reached the CPU. Core copies them together with the part that computes them. |
+| Who waits | Only what depends on the flag, and run! if too many runs are unfinished (§16.1). |
 
-Blocks run without any graph, plan, resource or channel lock. A run is complete, for
-wait(g) and for fetch, when its last submission and its last block are done. run! does not
-wait for blocks. Later runs that need an array of an unfinished run are held back until its
-last part is submitted, as for split loops.
+1. The calls of one block never overlap and follow the order of trips and runs. Different
+   blocks may run at the same time. They run on another thread, without any graph, plan,
+   resource or channel lock.
+2. A submission ends before the first GPU node that needs the flag of a block which waits for
+   GPU work of this run. A device that can wait for a host signal may get the later part
+   early; otherwise a core task submits it.
+3. run!, free! and wait on the same graph throw inside a block. So does Array(a) if the
+   running graph writes a. A write is allowed and reaches the next run, like any other.
+4. After an error nothing of the run that is not submitted yet will be, and no further block
+   of the graph is called. Submitted work finishes, and the arrays hold its results. The next
+   run!(g), wait(g) or fetch throws the error with the name of the block.
+5. A run is finished, for wait(g), fetch and the limit of §16.1, when its last submission and
+   its last block are done. Later runs that need an array of an unfinished run are held back
+   until its last part is submitted, as for split loops.
+
+What the GPU computes and the GPU needs again stays there. A language model picks its next
+token on the GPU, and a fetch block shows the text or stops the loop. An application that has
+to choose on the CPU writes its choice and runs the graph again, so the round trip is visible
+in its own code.
 
 ### 16.4 One command DAG and complete alias frontiers
 

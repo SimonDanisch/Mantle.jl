@@ -63,10 +63,11 @@ batches/eight MWEs; it does not create another recursive validation cycle.
 13. One application has one graph where its algorithm allows it; phases are Groups,
     selected by when!. A second graph is for work that must overlap in time, another
     GPU, or another package.
-14. CPU work during a run is a fetch block in the graph. Its result can be a value, a
-    predicate or data for later nodes.
+14. The CPU writes data between runs, and the next run! uses it. Results reach the CPU
+    through fetch blocks. Inside a run nothing goes to the CPU and back: a fetch block can
+    only write files and logs or decide whether a Group runs again.
 
-Rules 3 and 11 to 14 are user decisions of 2026-12-16. They replace the ruling of
+Rules 3 and 11 to 14 are user decisions of 2026-12-16, rule 14 as changed on 2026-12-17. They replace the ruling of
 2026-10-29 that arrays belong to a device and not to a graph.
 
 
@@ -134,9 +135,10 @@ Dropping sim frees its recordings and scratch; pos stays while render uses it.
 
 input(g, T, dims...; capacity) declares an input without a default. run!(g, points => x)
 fills it for one run, without a new bake; a call that decided something by the size is
-recorded again when a run brings another size. x is an array of another graph, a
-KernelAbstractions array, or CPU data. Cached video frames, several chats with their
-own cache, the graphs of different GPUs and the browser's named inputs all use this.
+recorded again when a run brings another size. x is an array of another graph or a
+KernelAbstractions array. Cached video frames, several chats with their own cache and the
+graphs of different GPUs use this. CPU data is written instead, see
+[Data from the CPU](#data-from-the-cpu-and-results).
 Protocol: [execution-contracts §16.1](execution-contracts.md#161-graph-ownership-inputs-and-calls).
 
 Images have the same persistent default and explicit scratch=true option.
@@ -265,49 +267,54 @@ Closed native-library capture is eligible only for a complete recipe with explic
 resources/workspace, compatible controls and qualified recording/handoff behavior.
 Foreign/native host stages disclose their costs.
 
-### CPU work in a graph
+### Data from the CPU, and results
 
-fetch(values...; writes) do ... end runs CPU code as part of the graph. The values are
-futures from call!, the results of other blocks, or iteration(group). Every run calls it.
+Write an array or a GPURef at any time; the next run! uses it. Results go to fetch blocks.
 
 ```julia
-pass  = Group(g, "pass")
-order = fetch(iteration(pass)) do p
-    shuffle(windows)                             # stays on the CPU
-end
+rows   = MantleArray(g, Float32, 96, 0; capacity = 96 * 8192)
+first_row, last_window = GPURef(g, Int32(1)), GPURef(g, false)
+dispatch!(g, assign!, (labels, changed, rows, centers, first_row), size(rows, 2))
 
-win   = Group(pass, "window")
-rows  = MantleArray(win, Float32, 96, 8192; scratch = true)
-start = fetch(order, iteration(win); writes = rows) do order, i, rows
-    read_rows!(file, rows, order[i])             # rows is a CPU Array here
-    first(order[i])                              # a value in the graph
-end
-dispatch!(win, assign!, (labels, changed, rows, centers, start), size(rows, 2))
-repeat!(win, length(windows))
+finish = Group(g, "finish")                      # after the last window of a pass
+when!(finish, last_window)
+app_update_centers!(finish, centers)
+moved = Ref(1)
+fetch(n -> moved[] = n, call!(finish, sum, changed))
 
-go = fetch(call!(pass, sum, changed)) do n
-    n > 0 && time() < deadline                   # a decision, used as a predicate
+for pass in 1:maxpasses
+    order = shuffle(windows)
+    for window in order
+        copy!(rows, view(file, :, window))       # sets the size too
+        first_row[] = first(window)
+        last_window[] = window == last(order)
+        run!(g)                                  # the next window loads meanwhile
+    end
+    wait(g)                                      # once per pass
+    (moved[] == 0 || time() > deadline) && break
 end
-repeat!(pass, maxpasses; while_nonzero = go)
-run!(g)
 ```
 
-- A block starts when its values are ready, on another thread. Only nodes that use its
-  result or its writes wait for it. iteration(group) is known without the GPU, so here
-  Mantle reads windows ahead while the GPU works on an earlier one.
-- The result is a plain number, Bool or isbits struct to the graph: a kernel argument, a
-  launch size, or the flag of when! and repeat!. Any other result can only go to blocks.
-- Mantle decides how many trips run ahead, from memory and measured times. A slow disk
-  makes the GPU wait, a slow GPU makes the blocks wait for free memory.
-- Calls of one block never overlap and follow the order of the trips. A block that
-  depends on no GPU result may run for a trip that then does not happen.
-- An error ends the loop after the last complete trip and is thrown by the next
-  run!(g), wait(g) or fetch.
+- A write is queued and copied at the call. A run uses exactly what was written before its
+  run! call.
+- The task that calls run! takes the newest state right before it. RayMakie does this with
+  ComputePipeline, which knows what changed. So updates do not pile up, and everything in a
+  frame belongs together.
+- A write never waits for a run. A new one replaces the waiting ones it covers, and the
+  waiting data of an array never exceeds the array.
+- run! waits only when more than `ahead` runs of the graph are unfinished (2 by default).
+  This bounds the memory of queued data and the delay until an update is visible.
+- A loop that needs new CPU data in every trip is a Julia loop. All other loops are repeat!
+  inside the graph.
+- A fetch block gets futures from call!. It writes files and logs, or returns the flag of
+  when! and repeat!. Its result cannot become a kernel argument or an array, because that
+  would send data to the CPU and back.
+- After an error nothing more is submitted, and the next run!(g), wait(g) or fetch throws it.
 
-There is no separate streaming API. Data that does not fit on the card is read by a
-block, results are written by a block, and weights larger than the card are covered by
-the memory rules below. User decision of 2026-12-16; not tested yet. Protocol:
-[execution-contracts §16.3](execution-contracts.md#163-regions-recipes-and-native-control).
+There is no separate streaming API. Weights larger than the card are covered by the memory
+rules below. User decisions of 2026-12-16 and 2026-12-17. Protocol and measurements:
+[execution-contracts §16.1](execution-contracts.md#data-from-the-cpu-write-then-run) and
+[§16.3](execution-contracts.md#results-to-the-cpu-fetch-blocks).
 
 ### Kernels: Mantle.Kernel
 
@@ -333,8 +340,8 @@ Classify a function by its actual body and contract, never by its name or ! suff
 |---|---|---|
 | Target-aware graph builder, e.g. PrintSim.step!(group,...) or DNN emitgraph!(group,...) | Direct Julia call composes declarations into its explicit target. No call! wrapper/registration is required. | The emitted nodes execute; the builder body is not replayed. |
 | Function that runs GPU code, e.g. mul!(C,A,B) | call!(group,mul!,C,A,B) adds it as an operation, as recorded kernels, or as a call between two submits. | Its GPU commands execute, or Mantle calls it between two submits. |
-| Host controller, e.g. Bonsai step!(session,token) | Updates inputs and runs a plan; it is ordinary host orchestration. Do not wrap the controller in call!. | Only the submitted plan's work is replayed. |
-| CPU work, fetch(values...) do ... end | Adds the block as a node, with its values and writes. | The block runs on the CPU once its values are ready. |
+| Host controller, e.g. Bonsai step!(session,token) | Writes arrays and runs a plan; it is ordinary host orchestration. Do not wrap the controller in call!. | Only the submitted plan's work is replayed. |
+| CPU work on results, fetch(values...) do ... end | Adds the function as a node, with its values. | The function runs on the CPU once its values are there. |
 
 These are semantic roles, not new public wrapper types or a function-name registry.
 Current consumer Graph-only helpers still need explicit Group support; showing a
@@ -592,8 +599,9 @@ One semantic call declares one graph with reusable structured regions.
 Outputs of one graph are inputs of the next, without copies. CPU work, calls that cannot
 be recorded, native library regions and weights larger than the card do not require
 consumer-owned graph partitioning.
-Autoregressive decode is one region, also when a fetch block samples on the CPU. Prompt
-and token steps are two Groups of the same graph.
+Autoregressive decode is one region that also picks the next token on the GPU; a fetch
+block shows the text and may stop the loop. Prompt and token steps are two Groups of the
+same graph.
 
 Explicit RNG resources carry seed/counter state through replay/nesting.
 Recompilation preserves state; reseeding is explicit; tuning uses private state.
@@ -601,7 +609,7 @@ Scheduling does not select an ambient RNG.
 
 Work on two GPUs uses one graph per GPU. An output of the first that is an input of the
 second is copied by Mantle in the background, through system memory where the cards share
-none; run! still returns at once. call!(target,copyto!,dst,src) is the explicit form.
+none; run! does not wait for it. call!(target,copyto!,dst,src) is the explicit form.
 Qualified peer/external/collective candidates use
 the same holds/effects/tokens. A portable bridge preserves source snapshot and
 destination publication and discloses host cuts and transfer costs. Mixed-device
@@ -738,7 +746,7 @@ queue overlap. Native fault interception must be observed, never silently skippe
 | ID | Small fixed input and reference result | Key failure detected / ledger |
 |---|---|---|
 | MWE-01 | 17 Int32 values 1:17 initialized once; three in-place +1 replays give 4:20, then grow to 33. Check the unchanged prefix 4:20 before any further update; initialize the new tail explicitly. Add a read-only checksum node to force plan replacement; the next +1 replay has prefix 5:21. Uninitialized bytes have no expected value. Use the leaf as input(graph two, leaf); free graph one and retain contents. Delete the leaf's last node: the next run! frees its memory without a GC, a kept variable then gives the clear error. Fill a declared input with two different arrays in two runs: no new bake, and an overlapping or too large argument rejects before submission. A helper may return a scratch handle/view for more declarations in the same graph; copying its data out requires a persistent destination or an owner-local recorded Array conversion. input of scratch in another graph and host reads of scratch reject. Fetch prior and zero/nonzero snapshots after later runs. A pending request survives compatible recompile; two snapshots around a write retain distinct positions before/after compilation. Owner-local scratch snapshots survive arena reuse; unrequested outputs copy zero payload bytes. Scratch-with-data initializes on every run and every repeated owner-region entry. | Implicit resets/lifetime, stale snapshots, early release; F81/94/96. |
-| MWE-02 | Capacity 257, source integers 1:257, odd-element compact into logical length zero; test input lengths 0, 1, 255, 256, 257. Poison tails. Compare count/list/sum to host filter. Nest two outer iterations with at most three inner iterations, active counts 2 then 1, early stops and a condition whose source is changed inside its body; check reset/latching. Repeat the same loop with its condition from a fetch block, and with a block that fills trip-local scratch: same result, reads ahead of the GPU are observed, a throwing block ends the loop after the last complete trip. An isolated invalid resize above capacity leaves prior dimensions unchanged and performs no out-of-bounds write. After compaction at 257 inputs, host-grow to capacity(active)+2 to force backing growth and verify the preserved 129-element odd prefix (the host's earlier requested length was zero); initialize the new tail explicitly. | Size publication/prepare, empty identities, partial-group collectives, bounded producers and lexical controls; F78/85. |
+| MWE-02 | Capacity 257, source integers 1:257, odd-element compact into logical length zero; test input lengths 0, 1, 255, 256, 257. Poison tails. Compare count/list/sum to host filter. Nest two outer iterations with at most three inner iterations, active counts 2 then 1, early stops and a condition whose source is changed inside its body; check reset/latching. Repeat the same loop with its condition from a fetch block, and as a Julia loop that writes the data of each trip before its run!: same result, each run sees only the writes made before its run! call, at most `ahead` runs are unfinished when run! returns, and after a throwing block nothing more is submitted. An isolated invalid resize above capacity leaves prior dimensions unchanged and performs no out-of-bounds write. After compaction at 257 inputs, host-grow to capacity(active)+2 to force backing growth and verify the preserved 129-element odd prefix (the host's earlier requested length was zero); initialize the new tail explicitly. | Size publication/prepare, empty identities, partial-group collectives, bounded producers and lexical controls; F78/85. |
 | MWE-03 | Two readers of a 17-element scratch root on separate logical lanes, delay the earlier-listed reader, then alias/reuse. Compare reader checksums. FaultDevice injects a known-not-enqueued later submission after one accepted writer; inspect accepted tokens/holds/AS dirtiness. A short host wait times out on a controlled unresolved dependency, then completes normally. | Missing DAG/frontier edges, lost accepted prefix, timeout poisoning; F76/77/79/87/95. A private missing-edge variant must fail the reference check; it is never a production option. |
 | MWE-04 | Two deterministic test-only eligible candidates for one operation, threshold 32 elements, different command/workspace counts; grow 17 -> 65, preserve output identity and compare with fresh declaration. Recorded call!(group,broadcast!,...) -> call!(group,mul!,...) -> call!(group,sum!,identity,reduction,C) with exact small integer-valued Float32 reference result. Assert the mul! definition returns the identical destination, carries no recording device, and the same operands work in a sibling Group. A plain mul! on them throws and names call!. One recordable function without a definition becomes kernel nodes; one that reads a GPU value on the CPU runs between two submits in every run, with the same result. Reset a qualified counter RNG and compare replay/conditional consumption with its reference stream. | Frozen candidate lists, target loss, argument boxing/state reset; F80/84/86/91. Test candidates implement the shared capability/selection protocol, not a second selector. A recording that stops halfway leaves no node behind; an ! suffix never determines result handling. A test-only known definition with an ! name and a different declared return checks this, without guessing aliases or forcing every result into a future. The B4 library profile uses the same numeric input with an eligible real library candidate and observed native encoding. |
 | MWE-05 | One triangle, one ray: deform its depth from 1 to 2, then trace in the same graph; compare hit distance with analytic geometry. Build -> later deform -> separate trace must also report 2. Inject failure before the required build; next trace still updates. Empty/masked instance case checks legal capacity padding. | Derived AS versions/build ordering/conditional validity; F77/85. Native and portable paths qualify separately. |

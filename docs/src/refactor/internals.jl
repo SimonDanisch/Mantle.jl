@@ -160,17 +160,14 @@ operation(::typeof(copyto!), dst::MantleArray, bc::Broadcast.Broadcasted) = Broa
 # The known broadcast!(f,dst,args...) frontend shares this implementation too.
 # A library helper emits call!(target,f,args...) and raw dispatch! explicitly.
 
-# CPU work in the graph. The values decide the region: the innermost Group among them.
-function Base.fetch(f, values::GraphValue...; writes = ())
+# Results on the CPU. The values decide the region: the innermost Group among them.
+# Futures, iteration(group) and GPURefs are GraphValues.
+function Base.fetch(f, values::GraphValue...)
+    any(isfuture, values) || throw(ArgumentError("fetch needs a result of the GPU; write CPU data with a[:] = data before run!"))
     target = innermost(map(groupof, values))
-    result = graphvalue(target, Base.promote_op(f, map(hosttype, values)..., map(hosttype, tuple(writes...))...))
-    addnode!(target, HostBlock(f, values, tuple(writes...), result))
-    result                                                 # isbits: usable by kernels and controls
+    addnode!(target, HostBlock(f, values, Flag(target)))   # returns the Flag
 end
-# A HostBlock is an ordinary node of the DAG: predecessors are the producers of its
-# values, successors the users of its result and writes. iteration(group) has no producer,
-# so blocks of later trips start early; each trip has its own instance of trip-local
-# scratch, and the instances in flight are bounded by the memory Mantle grants.
+# Only when! and repeat! have methods for a Flag, so a result cannot go back to a kernel.
 
 Base.Array(a::MantleArray) = hostsnapshot(a)               # blocking read, never runs the graph
 call!(target::Union{Graph,Group}, ::Type{Array}, a::MantleArray) =
@@ -355,7 +352,8 @@ end
 # A write after that build, or before an unsubmitted later build, remains dirty.
 
 function run!(g::Graph, inputs::Pair{<:MantleArray}...)
-    lockgraph(g) do
+    cut = currentsequence(g.dev)      # changes made later wait for the next run
+    outcome = lockgraph(g) do
         checklive(g)
         freeunused!(g)                # arrays whose last node was deleted since the last run
         bindinputs!(g, inputs)        # checked against overlap, type, size; held until the run is done
@@ -363,9 +361,14 @@ function run!(g::Graph, inputs::Pair{<:MantleArray}...)
         applywindows!(g)
         planinvalid(g) && replaceplan!(g)
         updatepieces!(g)
-        runplan!(g.plan)
+        runplan!(g.plan, cut)
     end
+    # After submitting and outside the lock, so the caller takes its next state after the wait.
+    waituntil(() -> unfinishedruns(g) <= g.ahead)
+    outcome
 end
+# Every part of a split run applies changes up to cut only. A run is unfinished until its
+# last submission and its last fetch block are done. The wait lets other tasks run.
 # runplan! is core's prepare/lock/validate/claim/accept/publish stage loop.
 # It preserves earlier accepted stages on failure. Retry waits release complete
 # lock sets; WaitFor releases graph/arena holds before waiting/restarting stage 1.

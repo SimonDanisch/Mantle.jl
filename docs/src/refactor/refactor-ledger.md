@@ -1070,8 +1070,8 @@ Evidence: experiments/review-2026-10-29/api-ergonomics-audit.json.
 
 ### Required suite expectation migrations
 
-Changed on 2026-12-16: fetch blocks and calls between two submits are allowed under device
-control (F135), arrays are shared between graphs through inputs (F133), and tests that call
+Changed on 2026-12-16: fetch blocks and calls between two submits are allowed
+under device control (F135), arrays are shared between graphs through inputs (F133), and tests that call
 array functions directly on MantleArray move to call! (F134).
 
 - Existing size tests retain their logical-length/capacity/snapshot invariants;
@@ -1095,6 +1095,8 @@ array functions directly on MantleArray move to call! (F134).
   unsubmitted requests. Position-dependent snapshots use call!(target,Array,a);
   Array/copyto!(host,...) test standard eager accepted-work snapshots. Multiple
   graphs sharing operands never require re-adaptation or returned binding aliases.
+- ST-17 runs six times with the GPU behind and expects no wait in run!; it needs
+  `Graph(dev; ahead=6)` (F141).
 - TL-01, REP-05, WHEN-11 and HK-08 use trace! with a pipeline (F140). They become a
   dispatch! whose kernel calls rayquery and keep their assertions. HK-10 (a hit group per
   material) goes; a kernel that picks the material by hit.customindex replaces it. The
@@ -1252,7 +1254,7 @@ driver offers. Baking rewrites the graph from the device's facts; recording deci
 
 | id | item | needed by | status | evidence |
 |---|---|---|---|---|
-| F128 | `rewrite_loops` in baking (native loop, skipped, empty, gated, split and batch), chosen from facts and measured costs; every allowed rewrite forced in the same tests | B2/B4 control | open | Design in execution-contracts §3 with RTX 4000 Ada and RX 7900 XTX numbers. Metal, CUDA, HIP and WebGPU costs not measured. A core task submits later parts, run! returns at once (user decision). Extends F120 |
+| F128 | `rewrite_loops` in baking (native loop, skipped, empty, gated, split and batch), chosen from facts and measured costs; every allowed rewrite forced in the same tests | B2/B4 control | open | Design in execution-contracts §3 with RTX 4000 Ada and RX 7900 XTX numbers. Metal, CUDA, HIP and WebGPU costs not measured. A core task submits later parts, run! does not wait for them (user decision). Extends F120 |
 
 
 ### Kernel variants and tuning for all packages (2026-12-16)
@@ -1273,7 +1275,7 @@ exports graphs with named inputs and outputs; JavaScript calls a whole graph by 
 | id | item | needed by | status | evidence |
 |---|---|---|---|---|
 | F130 | WebGPU device on the same contracts (compute, graphics, window), replacing `ext/MantleWebGPUExt`. P8.D23 removes only the name `WebGPUAPI`, not the device | phase 8 | open | The extension (5,867 lines) was added on 2026-11-27, after this plan. RayMakie and MantleToolbox use it |
-| F131 | bake from a stored facts record without a GPU; `export!` with named inputs and outputs, shared arrays, separate weight files, and errors at export for work that needs the host | F130, F128, F129 | open | Inputs per run are F133. Design in execution-contracts §3. Replaces MantleToolbox's `DemoApp/web/capture.jl` and the host loops rewritten by hand in JavaScript. Open: fetch blocks supplied by the page |
+| F131 | bake from a stored facts record without a GPU; `export!` with named inputs and outputs, shared arrays, separate weight files, and errors at export for work that needs the host | F130, F128, F129 | open | Named inputs are arrays and GPURefs that the page writes before a run (F141). Design in execution-contracts §3. Replaces MantleToolbox's `DemoApp/web/capture.jl` and the host loops rewritten by hand in JavaScript. Open: fetch blocks supplied by the page |
 
 
 ### Graphs own arrays, inputs connect graphs, CPU work in the graph (2026-12-16)
@@ -1285,9 +1287,16 @@ User rulings, from the review against the real use cases
   has a finalizer.
 - Outputs of a graph are inputs of other graphs. Code without a graph uses
   KernelAbstractions arrays and not Mantle.
-- call! is for Julia functions that run GPU code. CPU work, and decisions made on the CPU,
-  are fetch blocks. The name hostcall! goes.
-- Streaming is one graph with one run!. Memory is shared between graphs by a global rule.
+- call! is for Julia functions that run GPU code. The name hostcall! goes.
+- Data from the CPU is written with a[:] = data or ref[] = x at any time, and the next run!
+  uses it (2026-12-17). This replaces input functions and single values as inputs. Streaming
+  is one graph with one run! per window.
+- The task that runs takes the newest state right before run!, as RayMakie does with
+  ComputePipeline. Waiting updates and unfinished runs are bounded (2026-12-17).
+- fetch brings results to the CPU, for files, logs and the flag of a loop. Downloading
+  something and uploading it again must be hard, so fetch blocks have no `writes` and their
+  results are no kernel arguments or launch sizes.
+- Memory is shared between graphs by a global rule.
 
 Nothing here is implemented. Only the recording device and the launch variants have
 prototypes (experiments/recording-device, experiments/kernel-selection).
@@ -1295,13 +1304,15 @@ prototypes (experiments/recording-device, experiments/kernel-selection).
 | id | item | needed by | status | evidence |
 |---|---|---|---|---|
 | F132 | Arrays, GPURef, RNG, images, BLAS and TLAS belong to a graph; freed at the next run! after their last node is deleted; no creator hold, free!(a), do-block form or array finalizer; clear error on a freed array | B1 | open | execution-contracts §16.1; MWE-01. Replaces about 200 lines of manual frees in the packages, half of them temporaries of one-shot graphs in GPUMeshing and Trellis2 |
-| F133 | `input(g, a)`, `input(g, T, dims...; capacity)`, `run!(g, input => x)`, `wait(g)`; ordering between graphs; copies between devices; overlap/size/type checks before submission | B1, devices in B4 | open | execution-contracts §16.1; MWE-01/07. Used by cached video frames, several sessions of one model, two GPUs, preview and export, named browser inputs. Open: cost of address slots per run against one plan per array is not measured |
+| F133 | `input(g, a)`, `input(g, T, dims...; capacity)` and `run!(g, input => x)` for GPU arrays, `wait(g)`; ordering between graphs; copies between devices; overlap/size/type checks before submission | B1, devices in B4 | open | execution-contracts §16.1; MWE-01/07. Used by cached video frames, several sessions of one model, two GPUs, preview and export. Open: cost of address slots per run against one plan per array is not measured |
 | F134 | `call!` three ways: operation, recording device inside call! only, between two submits; submissions(g) shows the last; direct calls on MantleArray throw | B2 | open | execution-contracts §16.1; MWE-04. Prototype: mul!, sort, scan, reduction and broadcast recorded on two GPUs. Not tried: libraries that branch on GPU values in the middle |
-| F135 | `fetch(values...; writes) do` as a graph node: results as kernel arguments, sizes and flags; runs ahead for later trips; several instances of trip-local scratch; futures inside loops | B2, with F128's split loops | open | execution-contracts §16.3; MWE-02. The Centroids k-means was written against this on paper; the same two-slot ring exists nine times by hand today |
+| F135 | `fetch(values...) do` gets futures, also inside loops, and can return a flag; every way to send a result back rejects at declaration | B2, with F128's split loops | open | execution-contracts §16.3; MWE-02 |
 | F136 | Memory between and inside runs: needed again last goes first, then priority and last use, data with a source first among equals; copies out and in are baked; vendor pools are asked to release memory. `streamed=true` goes, `readonly=true` accepts memory-mapped files | B2 | open | execution-contracts §12. Extends the eviction rows of phase 2. Not measured |
 | F137 | Still missing in this model: GPU error reports, compiling before the first run | B2 | open | findings.md P10, P29. Sort, scan and launch sizes from one entry moved to F138 |
 | F138 | Library functions in four steps: record as is; `capacity(a)` for scratch and no decision by the length; a launcher around its kernels, found by dispatch on recorded arrays; between two submits. Mantle's launchers for fill!, broadcast, map!, reverse!, scan and sort of arrays whose size the GPU writes | B2, F139 | open | User decision of 2026-12-16; execution-contracts §9. Prototype with AcceleratedKernels' scan and radix sort correct on two GPUs, with times. Open: reductions and min/max, more than one dimension, `by`/`lt`/`sort_by_key!`, other backends, upstream changes in KernelAbstractions and AcceleratedKernels |
-| F139 | `GPUInt <: Integer` as the result of length/size on every MantleArray, read by the CPU only when needed; `GPUInt(counts, i)`, `GPUInt(fetch result)`, `GPUValue(f, xs...)`. Replaces launchrange, FromGPU and `DeviceRange` (P4.D11) | B2 | open | User decision of 2026-12-16; execution-contracts §16.1. Prototype on two GPUs: 11 library calls record with it, GPUArrays unchanged, AcceleratedKernels with three signatures (scan_setup, merge_dims, reduced_dims_of). Not built: lazy read, old numbers kept after a run, recording again when a size changes. Not tested: CUDA, HIP, Metal, WebGPU, whole packages such as MantleBLAS or RayMakie |
+| F139 | `GPUInt <: Integer` as the result of length/size on every MantleArray, read by the CPU only when needed; `GPUInt(counts, i)`, `GPUInt(ref)` for an integer GPURef, `GPUInt(n)` for `iteration`, `GPUValue(f, xs...)`. Replaces launchrange, FromGPU and `DeviceRange` (P4.D11) | B2 | open | User decision of 2026-12-16; execution-contracts §16.1. Prototype on two GPUs: 11 library calls record with it, GPUArrays unchanged, AcceleratedKernels with three signatures (scan_setup, merge_dims, reduced_dims_of). Not built: lazy read, old numbers kept after a run, recording again when a size changes. Not tested: CUDA, HIP, Metal, WebGPU, whole packages such as MantleBLAS or RayMakie |
+
+| F141 | Writes reach the next run: a run takes the changes made before its run! call, in order and for all its arrays, also in split runs; writes never wait and waiting data per array never exceeds the array; `Graph(dev; ahead=2)` bounds unfinished runs, and run! waits after submitting | B1/B2 | open | User decision of 2026-12-17; execution-contracts §16.1; measurements in VideoEdit/experiments/queued-writes. Today: writes are queued, 500 writes of 1 MB without a run hold 500 MB, one of 5000 runs saw the second of two writes without the first, nothing bounds runs on NVIDIA. Extends P4.A8, P4.A16, P4.A30, P5.A16. Open: the default of `ahead`, copying to the GPU during the previous run |
 
 
 ### Ray tracing pipelines and generated programs cut (2026-12-16)
