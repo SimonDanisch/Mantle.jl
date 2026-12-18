@@ -668,10 +668,11 @@ end
 
 # The WebGPU device runs in a hidden Electron window, in a child with a deadline
 # for the same reason as the windows above: a page that never answers blocks.
-if Sys.islinux() && !haskey(ENV, "DISPLAY") && !haskey(ENV, "WAYLAND_DISPLAY")
-    @info "WebGPU tests skipped: no display for Electron"
-else
-@testset "WebGPU (separate process)" begin
+# It needs a display on Linux; `MANTLE_TEST_WEBGPU=0` skips it where Electron
+# cannot start.
+webgpu_electron = get(ENV, "MANTLE_TEST_WEBGPU", "1") != "0" &&
+                  !(Sys.islinux() && !haskey(ENV, "DISPLAY") && !haskey(ENV, "WAYLAND_DISPLAY"))
+test_capability("WebGPU (separate process)", webgpu_electron, "WebGPU in an Electron window") do
     log = joinpath(mktempdir(), "webgpu.log")
     child = """using Test
         @testset "test_webgpu.jl" begin
@@ -689,7 +690,6 @@ else
     ok = !blocked && success(proc)
     ok || println(read(log, String))
     @test ok
-end
 end
 
 save_test_inventory("suite"; check_unrecorded = TEST_LAVAPIPE || TEST_METAL)

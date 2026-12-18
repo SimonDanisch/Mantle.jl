@@ -71,6 +71,8 @@ jobs:
           JULIA_NUM_THREADS: '4'
           JULIA_TEST_RECORD_PASSES: ${{ matrix.julia == '1.13' && 'true' || 'false' }}
           MANTLE_TEST_INVENTORY: ${{ matrix.julia == '1.13' && format('{0}/mantle-tests', runner.temp) || '' }}
+          # Electron aborts on the Ubuntu runners: its SUID sandbox helper is not set up there.
+          MANTLE_TEST_WEBGPU: ${{ matrix.backend == 'vulkan' && '0' || '1' }}
         run: |
           set --
           if [ "${{ matrix.backend }}" = vulkan ]; then
