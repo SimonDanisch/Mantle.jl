@@ -355,6 +355,7 @@ function run!(g::Graph, inputs::Pair{<:MantleArray}...)
     cut = currentsequence(g.dev)      # changes made later wait for the next run
     outcome = lockgraph(g) do
         checklive(g)
+        throwerror!(g)                # a kernel or fetch block of an earlier run failed
         freeunused!(g)                # arrays whose last node was deleted since the last run
         bindinputs!(g, inputs)        # checked against overlap, type, size; held until the run is done
         retrycompletedpresent!(g) && return Submitted()
@@ -381,12 +382,31 @@ function replaceplan!(g)
     registervalidated!(new)
     old = g.plan
     inheritlastrun!(new, old)
-    rebindpendingoutputs!(g, new)      # Graph owns requests; old-plan retirement cannot cancel them
+    rebindoutputs!(g, new)             # outputs keep their ID; old-plan retirement cannot cancel them
     g.plan = new
     retireoldplan!(old, new)
 end
 # If compile/record/register fails, discard only the unaccepted NEW plan and
 # leave g marked for retry. Persistent output arrays and RNG state never reset.
+
+# Public: everything run! does before it submits. Any task; submits nothing.
+function compile!(g::Graph)
+    lockgraph(g) do
+        checklive(g)
+        planinvalid(g) && replaceplan!(g)
+        updatepieces!(g)
+    end
+    g
+end
+
+# A kernel error: the failing invocation claims the graph's record and returns.
+#     claim!(record, site, index)    # one compare-and-swap; site numbers a throw site
+# Core reads the record when a submission of the graph is done:
+function finished!(g::Graph, submission)
+    site, index = errorrecord(g)
+    site == 0 || fail!(g, KernelError(g.plan.throwsites[site], index))   # node, line, message
+end
+# fail!(g, err) also takes errors of fetch blocks. After it nothing of g is submitted.
 
 function waitfor(t::Token; timeout=Inf)
     checkhealthy(t.state.domain)

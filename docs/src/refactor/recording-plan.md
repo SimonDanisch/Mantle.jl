@@ -176,6 +176,11 @@ other invocations retain entry snapshots until a dependent dispatch is prepared.
 resize! is not grid-wide synchronization. Views cannot be resized. Cells are
 internal and ordinary numerical kernels cannot read them.
 
+Many invocations append with push!(a, x), or with i = reserve!(a, n), which takes n slots
+with one atomic addition and returns 0 when they do not fit into capacity(a). push! into
+a full array is a kernel error. The size after the launch counts the reservations that
+fit; the order of the elements is not specified (execution-contracts §16.2).
+
 Capacity is the usable allocation bound, excluding unbacked virtual address space.
 For deferred/evicted storage this is a retained backing requirement, not evidence of
 resident memory; core backs it before publishing any GPU descriptor. Device-visible
@@ -392,6 +397,8 @@ How baking rewrites a loop for a device is in
 ### The graph and its plan
 
 run!(g) compiles/records when needed and submits; Plan is internal.
+compile!(g) does the compiling and recording without submitting, in any task and while
+other graphs run (execution-contracts §16.1).
 Edits preserve Graph identity and persistent contents. Replacement plans inherit
 previous-run tokens even for disjoint old/new resource sets. Old plans retire
 by actual last-use tokens.
@@ -502,6 +509,10 @@ dirtiness per accepted segment, including partial runs. Submission is not comple
 
 wait(g) waits for all submitted runs of g and their fetch blocks, and throws their
 errors. run!(g, input => x, ...) fills inputs for one run.
+A kernel that fails writes its place and index into the error record of its graph. Core
+reads the record when a submission is done; the next wait(g), fetch or run!(g) throws
+with node, source line, message and index, and nothing more of the graph is submitted
+(execution-contracts §16.3).
 Readbacks capture a graph position/run token and preserve a snapshot that a fetch
 waits for before staging reuse. The last submitted snapshot remains fetchable after
 Graph teardown. Outputs survive compatible plan replacement by output ID.

@@ -1784,6 +1784,48 @@ For GPU-sized operands, operation providers keep shape dependencies
 before generic host axis instantiation and prepare/validate descriptors on device.
 Two sizes that come from the same array are equal without reading them.
 
+#### Compiling before the first run
+
+User decision (2026-12-18). `compile!(g)` does everything the first run! does before it
+submits: inference of every kernel, baking, native code and recording.
+
+```julia
+g = Graph(dev)
+app_declare_tracer!(g, scene)             # arrays and nodes; nothing is submitted
+ready = Threads.@spawn compile!(g)        # the window's graph keeps running meanwhile
+```
+
+1. compile!(g) submits nothing and changes no array. Afterwards peakbytes(g) is known, and
+   run!(g) compiles nothing until the graph is edited or a run brings an input of another
+   size.
+2. It may run in any task, also on another thread while other graphs of the device run.
+   A run!(g) of the same graph waits for it. A second call does nothing.
+3. Creating arrays and declaring nodes submits nothing either and needs no channel, as for
+   writes (above). So the task that compiles a graph can also build it. This matters: more
+   than half of the cost of a new kernel is paid when its node is declared, because the
+   declaration infers its reads and writes.
+4. A kernel is compiled once per device. Another graph with the same kernels bakes without
+   compiling them.
+5. Errors of inference and baking throw at compile!(g), as they do at the first run!.
+
+Costs on 2026-12-18 with today's Mantle (VideoEdit/experiments/missing-points), in ms:
+
+| | RX 7900 XTX | RTX 4000 Ada |
+|---|---|---|
+| new small kernel: declare / bake / record / first run | 54 to 55 / 38 to 44 / 0.3 / 0.1 | 53 to 56 / 44 to 46 / 0.3 / 0.1 |
+| the same kernel in a new graph: declare / bake | 1.1 / 0.1 | 0.4 to 1.1 / 0.1 |
+| worst frame of a 1 ms job every 16 ms, alone | 2.2 | 1.3 |
+| the same while 40 new kernels are baked in a task of its thread | 35.7 | 49.2 |
+| the same with the bake in a task of another thread | 6.5 | 15.0 |
+
+Today only the bake can move to another thread: creating a Buffer there fails with
+"SubmitChannel is single-writer". The first graph of a session also pays for Julia compiling
+Mantle itself, 944 ms to bake and 649 ms to record here.
+
+Open: on the RTX 4000 Ada, 40 baked plans that are alive slow the 1 ms job of another plan
+to 10 ms, also after the bake has ended, and it is 1.1 ms again once they are collected.
+The RX 7900 XTX does not show it. Not explained (ledger F160).
+
 #### Without a graph
 
 Code that wants to run something once, directly, uses the arrays of a KernelAbstractions
@@ -1817,6 +1859,50 @@ consumer descriptors follow both payload and metadata. Empty input still execute
 a single count publisher. Scratch partials track their actual live block count,
 not their allocation capacity. This is the implementation protocol for the settled
 size model, not another public array type or capacity-overflow policy.
+
+Appending (user decision 2026-12-18). `i = reserve!(a, n)` takes n slots after the end of a
+and returns the index of the first one, or 0 when they do not fit into capacity(a).
+`push!(a, x)` is reserve!(a, 1) and a store; with a full array it is a kernel error (§16.3).
+reserve! is a provisional name.
+
+```julia
+function app_collide!(contacts, bodies)
+    i = KI.get_global_id().x
+    for j in app_neighbours(bodies, i)
+        app_touch(bodies, i, j) && push!(contacts, Contact(i, j))
+    end
+end
+dispatch!(g, app_collide!, (contacts, bodies), length(bodies))
+dispatch!(g, app_resolve!, (bodies, contacts), length(contacts))   # follows the appended size
+```
+
+1. It is a size write like resize!, found by inference. Later dispatches get the new size,
+   and a launch over length(a) reads it on the GPU.
+2. A reservation that fits is one atomic addition to the size, without a lock or a loop.
+3. A reservation that does not fit takes nothing. From then on every reservation of that
+   launch returns 0, also a smaller one. The size after the launch counts exactly the
+   reservations that fit. For this a failed reservation writes the size it saw into a
+   second cell with an atomic minimum, and the next prepare publishes the smaller of both.
+4. Inside the kernel length(a) stays the size at entry, for every invocation. Indexing a is
+   checked against capacity(a), because the reserved slots lie behind the size at entry.
+5. The order of the elements is not specified and may differ between runs. A kernel that
+   needs the order of its input uses flags, scan and scatter (above).
+6. Not on views. reserve! and resize! of the same array in one kernel reject at declaration.
+7. Several lists in one array, such as Hikari's queues per material, keep their counter
+   array and launch with GPUInt(counts, i).
+
+2^25 invocations of which a share appends one Int32, on 2026-12-18 with today's Mantle
+(VideoEdit/experiments/missing-points), in ms for the RX 7900 XTX / RTX 4000 Ada:
+
+| | 1 % append | 50 % | 100 % |
+|---|---|---|---|
+| each writes its own slot, no list | 0.19 / 0.22 | 0.20 / 0.86 | 0.20 / 0.42 |
+| one atomic addition per element | 0.26 / 0.24 | 0.50 / 0.69 | 0.52 / 0.72 |
+| one atomic addition per subgroup (Hikari today) | 0.27 / 0.24 | 0.51 / 0.69 | 0.52 / 0.95 |
+| per element, list already full | 0.25 / 0.22 | 0.41 / 0.57 | 0.41 / 0.57 |
+
+Not measured: several lists in one kernel, reservations of more than one slot, the second
+cell of rule 3, WebGPU, where the size cell has to be declared atomic.
 
 The authoritative applied dimensions live in the Cell once a GPU writer exists;
 host requested dimensions describe only ordered pending host changes. Never restore
@@ -1937,6 +2023,53 @@ What the GPU computes and the GPU needs again stays there. A language model pick
 token on the GPU, and a fetch block shows the text or stops the loop. An application that has
 to choose on the CPU writes its choice and runs the graph again, so the round trip is visible
 in its own code.
+
+#### Errors in kernels
+
+User decision (2026-12-18). A kernel reports an error as other Julia code does: `error(...)`,
+`throw`, a failed check, push! into a full array.
+
+```julia
+function app_step!(x, dt)
+    i = KI.get_global_id().x
+    isfinite(x[i]) || error("the simulation broke")
+    x[i] += dt
+end
+# wait(g): KernelError in solver/app_step! (app.jl:3), element 4711: the simulation broke
+```
+
+1. Every graph has one error record on the device. Each place of a kernel that can throw
+   gets a number when the kernel is compiled, and the graph keeps a table from that number
+   to node, source line and message.
+2. An invocation that fails writes its number and its index into the record with one
+   compare-and-swap, if the record is still empty, and ends. Without an error a kernel pays
+   nothing.
+3. Core reads the record when a submission of the graph is done. Then rule 4 of the fetch
+   blocks holds: nothing more of the graph is submitted, no further block is called, and the
+   next run!(g), wait(g) or fetch throws a KernelError with node, source line, message and
+   index. KernelError is a provisional name.
+4. Other invocations and the nodes that are already submitted still run, and the arrays
+   hold what they wrote.
+5. Only the first error of a graph is kept. If several invocations fail, which one is first
+   is not specified.
+6. Other graphs of the device are not affected.
+7. The message is the constant text of the call. Values that the kernel computed are not
+   part of it in the first version.
+
+Today (both GPUs of §9, VideoEdit/experiments/missing-points): `error("list full")` in a
+kernel makes the wait throw a LavaError that names the device only, from one flag for the
+whole device. Lava's device array checks no bounds: a write through a view of 1000
+elements, launched over 1024, writes 1024 elements of the parent and reports nothing.
+
+Open:
+
+- Whether indexing checks bounds by default, as Julia's arrays do. The cost is not measured.
+- Whether a graph may run again after its error was thrown. The same question holds for
+  errors of fetch blocks.
+- Stopping a repeat! loop on the GPU at the trip after an error. Its test would read one
+  more flag.
+- A device whose memory the CPU cannot read directly (WebGPU) has to copy the record with
+  every submission. Not measured.
 
 ### 16.4 One command DAG and complete alias frontiers
 

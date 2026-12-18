@@ -150,6 +150,29 @@ else, so nothing travels to the CPU and back by accident. What the GPU computes 
 again, such as the next token of a language model, stays on the GPU. `wait(g)` throws if a
 block failed.
 
+### Compiling ahead, and errors in kernels
+
+```julia
+tracer = Graph(dev)
+app_declare_tracer!(tracer, scene)          # nothing is submitted
+ready = Threads.@spawn compile!(tracer)     # the window's graph keeps its frame rate
+
+function app_step!(x, dt)
+    i = KI.get_global_id().x
+    isfinite(x[i]) || error("the simulation broke")
+    x[i] += dt
+end
+```
+
+`compile!(g)` does everything the first `run!` does before it submits, in any task. After
+it `peakbytes(g)` is known and `run!(g)` starts at once. Build the graph in the same task:
+more than half of the cost of a new kernel is paid when its node is declared.
+
+An `error(...)` in a kernel ends that invocation. The next `wait(g)`, `fetch` or `run!(g)`
+throws with the node, the source line, the message and the index of the element, and
+nothing more of that graph is submitted. Other graphs go on. Only the first error of a
+graph is kept.
+
 ## 3. GPU control, parameters and reductions
 
 ```julia
@@ -225,6 +248,26 @@ invocation's local root descriptor and supplies later dependent dispatches. Othe
 invocations retain entry snapshots; it is not a grid barrier. Views cannot resize.
 The application compaction builder emits flags → scan → checked scatter → count
 publication, including zero; this is not an additional Mantle operation.
+
+A kernel in which every invocation may add elements uses `push!`:
+
+```julia
+contacts = MantleArray(g, Contact, 0; capacity=4n)
+function app_collide!(contacts, bodies)
+    i = KI.get_global_id().x
+    for j in app_neighbours(bodies, i)
+        app_touch(bodies, i, j) && push!(contacts, Contact(i, j))
+    end
+end
+dispatch!(g, app_collide!, (contacts, bodies), length(bodies))
+dispatch!(g, app_resolve!, (bodies, contacts), length(contacts))
+```
+
+`push!` into a full array is a kernel error, so nothing is dropped silently.
+`i = reserve!(a, n)` takes `n` slots at once and returns 0 when they do not fit; the kernel
+then decides itself. The order of the elements is not specified. Use the compaction above
+when the order matters. Several lists in one array keep a counter array and launch with
+`GPUInt(counts, i)`.
 
 Host `resize!` can grow storage; it preserves the ordered old logical prefix,
 including a GPU-written extent, not stale host-requested dimensions. New elements
