@@ -1814,17 +1814,22 @@ Costs on 2026-12-18 with today's Mantle (VideoEdit/experiments/missing-points), 
 |---|---|---|
 | new small kernel: declare / bake / record / first run | 54 to 55 / 38 to 44 / 0.3 / 0.1 | 53 to 56 / 44 to 46 / 0.3 / 0.1 |
 | the same kernel in a new graph: declare / bake | 1.1 / 0.1 | 0.4 to 1.1 / 0.1 |
-| worst frame of a 1 ms job every 16 ms, alone | 2.2 | 1.3 |
-| the same while 40 new kernels are baked in a task of its thread | 35.7 | 49.2 |
-| the same with the bake in a task of another thread | 6.5 | 15.0 |
+| worst frame of a 1 ms job every 16 ms, alone | 2.2 | 11.2 |
+| the same while 40 new kernels are baked in a task of its thread | 35.7 | 61.6 |
+| the same with the bake in a task of another thread | 6.5 | 12.9 |
 
 Today only the bake can move to another thread: creating a Buffer there fails with
 "SubmitChannel is single-writer". The first graph of a session also pays for Julia compiling
 Mantle itself, 944 ms to bake and 649 ms to record here.
 
-Open: on the RTX 4000 Ada, 40 baked plans that are alive slow the 1 ms job of another plan
-to 10 ms, also after the bake has ended, and it is 1.1 ms again once they are collected.
-The RX 7900 XTX does not show it. Not explained (ledger F160).
+The three frame times of the RTX 4000 Ada are at its idle clock. The card lowers its clock
+when it has little to do: 2280 MHz under continuous work, 435 MHz with 50 ms between runs,
+210 MHz after seconds without work. The job's time follows the clock, 1.05 ms at 2280 MHz and
+11 ms at 210 MHz, and a job of 1 ms every 16 ms does not raise it again. Work back to back has
+the full clock after about 100 runs. So a paced measurement on this card depends on what ran
+before it. This first looked like a slowdown by baked plans, because the card has no work
+while Julia compiles (ledger F160; VideoEdit/experiments/ada-slowdown). The RX 7900 XTX
+takes 0.9 ms back to back and 1.9 ms with any pause.
 
 #### Without a graph
 
