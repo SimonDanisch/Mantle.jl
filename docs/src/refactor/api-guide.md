@@ -171,7 +171,11 @@ more than half of the cost of a new kernel is paid when its node is declared.
 An `error(...)` in a kernel ends that invocation. The next `wait(g)`, `fetch` or `run!(g)`
 throws with the node, the source line, the message and the index of the element, and
 nothing more of that graph is submitted. Other graphs go on. Only the first error of a
-graph is kept.
+graph is kept. A `repeat!` loop on the GPU stops at the trip after it. The error is thrown
+once; then the graph runs again, for example after a `resize!` of a list that was full.
+
+Indexing checks bounds, as on the CPU, and a failed check is such an error. Write
+`@inbounds`, or `@kernel inbounds=true`, where a kernel must not pay for it.
 
 ## 3. GPU control, parameters and reductions
 
@@ -517,6 +521,7 @@ call!(g, rand!, rng, noise)                # explicit stream advances per execut
 Random.seed!(rng, 1234)                   # explicit reset
 submissions(g); timings(g)                # graph/queue/host-cut/sample information
 naivebytes(g); peakbytes(g)               # scratch before/after aliasing
+# Graph(dev; policy=Compact())            # another node order; smaller peak for some graphs
 reserved(dev); mapped(dev); budget(dev)
 # tune!(dev, mul!, C, A, B; check=app_reference)  # private trial state, not live data
 ```

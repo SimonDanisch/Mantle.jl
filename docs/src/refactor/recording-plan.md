@@ -427,6 +427,22 @@ rebuild the plan. Core owns the draw walk and use registration/retirement.
 Any command-list rewrite rebuilds affected edges, costs, lifetimes and summaries
 before record. A native emitter never infers sequencing from a barrier mask.
 
+schedule! orders the nodes by the policy of the graph: Graph(dev; policy=Overlap()),
+Compact() or InOrder(), the three of today's Mantle (user decision 2026-12-18). The package
+picks one for its graph, once; baking does not try several. Which one is smaller depends on
+the graph. Scratch peak on the RX 7900 XTX (VideoEdit/experiments/missing-points):
+
+| Plan | Overlap and InOrder | Compact |
+|---|---|---|
+| RIFE | 472.5 MB | 603.5 MB |
+| SAM 2 image encoder | 180.0 MB | 144.0 MB |
+| DepthAnything | 32.8 MB | 32.8 MB |
+| SAM 2 decoder | 16.1 MB | 17.2 MB |
+
+SAM 2 runs as fast with its encoder baked with Compact (48.6 against 48.8 ms) and gives
+the same mask. Baking 8000 launches takes 481 ms with Overlap, 522 ms with Compact and
+365 ms with InOrder.
+
 Every stage is a plain function on the compile state (ledger P1.R1). A rewrite is a
 plain function from nodes to nodes: `rewrite_operations` and `rewrite_loops`
 (execution-contracts.md §9, §3). A Graph takes no rewriters from outside (user decision
@@ -511,8 +527,10 @@ wait(g) waits for all submitted runs of g and their fetch blocks, and throws the
 errors. run!(g, input => x, ...) fills inputs for one run.
 A kernel that fails writes its place and index into the error record of its graph. Core
 reads the record when a submission is done; the next wait(g), fetch or run!(g) throws
-with node, source line, message and index, and nothing more of the graph is submitted
-(execution-contracts §16.3).
+with node, source line, message and index, once, and nothing more of the graph is submitted
+until then.
+A repeat! loop on the GPU reads the record in its test and stops. Indexing checks bounds
+unless the code says @inbounds (execution-contracts §16.3).
 Readbacks capture a graph position/run token and preserve a snapshot that a fetch
 waits for before staging reuse. The last submitted snapshot remains fetchable after
 Graph teardown. Outputs survive compatible plan replacement by output ID.

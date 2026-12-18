@@ -2014,7 +2014,8 @@ repeat!(solve, 200; while_nonzero = again)
    running graph writes a. A write is allowed and reaches the next run, like any other.
 4. After an error nothing of the run that is not submitted yet will be, and no further block
    of the graph is called. Submitted work finishes, and the arrays hold its results. The next
-   run!(g), wait(g) or fetch throws the error with the name of the block.
+   run!(g), wait(g) or fetch throws the error with the name of the block. It is thrown once;
+   after that the graph runs again (Errors in kernels, rule 3).
 5. A run is finished, for wait(g), fetch and the limit of §16.1, when its last submission and
    its last block are done. Later runs that need an array of an unfinished run are held back
    until its last part is submitted, as for split loops.
@@ -2040,7 +2041,8 @@ end
 
 1. Every graph has one error record on the device. Each place of a kernel that can throw
    gets a number when the kernel is compiled, and the graph keeps a table from that number
-   to node, source line and message.
+   to node, source line and message. GPUCompiler makes this table already (ExceptionSite),
+   and Metal.jl reports with it.
 2. An invocation that fails writes its number and its index into the record with one
    compare-and-swap, if the record is still empty, and ends. Without an error a kernel pays
    nothing.
@@ -2048,6 +2050,11 @@ end
    blocks holds: nothing more of the graph is submitted, no further block is called, and the
    next run!(g), wait(g) or fetch throws a KernelError with node, source line, message and
    index. KernelError is a provisional name.
+   The error is thrown once. A run!(g) that throws it submits nothing. Afterwards the graph
+   runs again, with the arrays as the failed run left them, for example after the
+   application made a full list larger. If the cause is still there, the next run fails in
+   the same way. Metal.jl and today's Mantle do the same: they clear the record when they
+   throw.
 4. Other invocations and the nodes that are already submitted still run, and the arrays
    hold what they wrote.
 5. Only the first error of a graph is kept. If several invocations fail, which one is first
@@ -2055,21 +2062,32 @@ end
 6. Other graphs of the device are not affected.
 7. The message is the constant text of the call. Values that the kernel computed are not
    part of it in the first version.
+8. Indexing checks bounds by default, as Julia's arrays, Metal.jl and CUDA.jl do. `@inbounds`,
+   or `@kernel inbounds=true` for a whole kernel, removes the check. A failed check is an
+   error like any other.
+9. A repeat! loop on the GPU stops at the trip after an error, because its test also reads
+   the record. Nodes behind the loop in the same submission still run (rule 4).
 
 Today (both GPUs of §9, VideoEdit/experiments/missing-points): `error("list full")` in a
 kernel makes the wait throw a LavaError that names the device only, from one flag for the
 whole device. Lava's device array checks no bounds: a write through a view of 1000
 elements, launched over 1024, writes 1024 elements of the parent and reports nothing.
 
-Open:
+Costs on 2026-12-18 with today's Mantle (VideoEdit/experiments/missing-points/bounds.jl).
+Bounds checks written by hand for every access, 2^24 Float32 elements, kernels that are
+limited by memory:
 
-- Whether indexing checks bounds by default, as Julia's arrays do. The cost is not measured.
-- Whether a graph may run again after its error was thrown. The same question holds for
-  errors of fetch blocks.
-- Stopping a repeat! loop on the GPU at the trip after an error. Its test would read one
-  more flag.
-- A device whose memory the CPU cannot read directly (WebGPU) has to copy the record with
-  every submission. Not measured.
+| | checks per element | RX 7900 XTX | RTX 4000 Ada |
+|---|---|---|---|
+| saxpy | 3 | +1 to +3 % | +1 to +2 % |
+| gather, `y[j] = x[index[j]]` | 3 | 0 % | 0 % |
+| 5-point stencil with clamped neighbours | 6 | +16 to +18 % | 0 to +2 % |
+
+The test of a repeat! loop that reads one more cell costs 0.15 us per trip on both GPUs
+(2000 trips of one small launch: 9.1 against 9.4 ms and 33.6 against 33.9 ms). On Mantle's
+WebGPU device a run with its wait takes 1.64 ms at best, and the same with 16 bytes read
+back, so copying the record with every submission costs nothing next to the round trip to
+the page. Not measured: kernels with much arithmetic per element, Metal.
 
 ### 16.4 One command DAG and complete alias frontiers
 

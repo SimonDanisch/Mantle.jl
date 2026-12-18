@@ -191,7 +191,7 @@ function compile(g::Graph)
     prepare_metadata!(s)               # inferred resize! writes -> subsequent descriptors
     dependencies!(s)
     costs!(s)
-    schedule!(s)                      # kind/family and logical lane
+    schedule!(s)                      # order by the graph's policy; kind/family and logical lane
     hostcuts!(s)
     presentspan!(s)
     revalidate_command_dag!(s)         # inserted/split/moved commands participate
@@ -355,7 +355,7 @@ function run!(g::Graph, inputs::Pair{<:MantleArray}...)
     cut = currentsequence(g.dev)      # changes made later wait for the next run
     outcome = lockgraph(g) do
         checklive(g)
-        throwerror!(g)                # a kernel or fetch block of an earlier run failed
+        throwerror!(g)                # a kernel or fetch block of an earlier run failed: throw once, clear
         freeunused!(g)                # arrays whose last node was deleted since the last run
         bindinputs!(g, inputs)        # checked against overlap, type, size; held until the run is done
         retrycompletedpresent!(g) && return Submitted()
