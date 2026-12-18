@@ -222,7 +222,7 @@ Every comment and docstring checked against the code and the plan (plan,
 | P1.A21 | a group size the caller gives (KA's `kernel(backend, workgroupsize)`, `dispatch!(…; group)`) is kept as given; `config(dev, f)` picks one only where none is given (plan, Kernels; the 2-D default is F32) | - | open | GPUFiltering launches 2-D image kernels with (16, 16) because the default for a 2-D range is one row of 64 |
 | P1.A22 | access per argument stored in the `Kernel` at declaration; `AccessCache`/`accesscache` go | 2 (`accesscache` in api.md Appendix A) | open | |
 | P1.D26 | delete `workgroupsize` as a vocabulary hook (`KernelInfo`'s group size; api.md Appendix A) | 110 hits (KA's `workgroupsize` included), 31 files | open | |
-| P1.D27 | delete the `do`-block body forms of `repeat!` and `when!` (`repeat!(f, g, n…)`, `when!(f, g, …)`); `repeat!(g, kernel, args, ndrange; max, while_nonzero)` stays | 40 hits of `repeat!(…) do`/`repeat!(g…`, 11 files at f6e359a | open | |
+| P1.D27 | delete the `do`-block body forms of `repeat!` and `when!` (`repeat!(f, g, n…)`, `when!(f, g, …)`); the one-launch forms `repeat!(g, kernel, args, ndrange; max, while_nonzero)`, `when!(target, flag, kernel, args, ndrange)` and `when!(target, attachments, flag, pipeline, args, count)` go too (F148) | 40 hits of `repeat!(…) do`/`repeat!(g…`, 11 files at f6e359a | open | |
 
 | id | item | baseline at 5c2d4c6 | status | evidence |
 |---|---|---|---|---|
@@ -546,9 +546,8 @@ Every comment and docstring checked against the code and the plan (plan,
 | P6.A2 | core's KA backend and GPUArrays interface (`storage`, `copy`, `derive`, `mapreducedim!`) | - | open | |
 | P6.A3 | one shared operation definition/recipe with ordinary eager frontend and thin call!(Graph/Group,f,args...) frontend; capability selection/materialization is shared, graph choices retained for replay | - | open | **Changed by F134:** no direct frontend on MantleArray. |
 | P6.A4 | the selection table (the Vulkan GEMM/GEMV selection out of `vulkan/array/gemm.jl`, `basealignment` in the key) | - | open | |
-| P6.A5 | optional rewriters | - | open | |
 | P6.A6 | `devicearg` | - | open | |
-| P6.A7 | scoped vendor views: core's `withview` and the foreign channel (G11; each device type's constructor with its phase, P9.A9, P10.A7); `withview` takes a hold, applies pending changes and restores first (the stream waits on that submission) and drops the hold at the end with the stream's token | - | open | |
+| P6.A7 | scoped vendor views: core's internal `withview` (not public, F148; packages use `call!`) and the foreign channel (G11; each device type's constructor with its phase, P9.A9, P10.A7); `withview` takes a hold, applies pending changes and restores first (the stream waits on that submission) and drops the hold at the end with the stream's token | - | open | |
 
 | id | item | baseline at 5c2d4c6 | status | evidence |
 |---|---|---|---|---|
@@ -828,6 +827,9 @@ Every comment and docstring checked against the code and the plan (plan,
 
 ## Phase 10. CUDA and HIP
 
+After phase 11 (user decision 2026-12-18, F149): both cards run through Vulkan, so the
+packages are ported first. Until then Metal and WebGPU check that core assumes no Vulkan.
+
 | id | item | baseline at 5c2d4c6 | status | evidence |
 |---|---|---|---|---|
 | P10.A1 | CUDA device type new; ROCm rebuilt on the core model: graphs built node by node | - | open | |
@@ -880,7 +882,7 @@ Every comment and docstring checked against the code and the plan (plan,
 | P11.A1 | VideoEditor: the engine's device passed everywhere | - | open | |
 | P11.A2 | Hikari: `fill_aux_buffers!` and `postprocess!` become methods; builds and refits are operations; one `VolPath` rendered by one task at a time through its graph's lock | - | open | |
 | P11.A3 | RayMakie: frame graphs recorded; overlay compositing through the one path | - | open | |
-| P11.A4 | MantleToolbox: one graph per call; DNNKernels' GEMM, attention and convolution as `mul!`, `conv!`, `attention!` on graph arrays; `call`, `replay!`, `planfor`, `recordedplan`'s hooks go | - | open | |
+| P11.A4 | MantleToolbox: one graph per call; DNNKernels' GEMM, attention and convolution as `mul!`, `conv!`, `attention!` on graph arrays, and its fused forms as Operations with variants (F151); `call`, `replay!`, `planfor`, `recordedplan`'s hooks go | - | open | |
 | P11.A5 | comments contradicting Mantle corrected in the commit that makes them wrong | - | open | |
 | P11.G1 | green: each consumer suite with two devices open; each runner's per-call assertion (one run per call, no bytes copied outside the graph, host waits only for outputs and at host nodes) | - | open | |
 
@@ -946,7 +948,7 @@ phase that needs it resolved.
 | F12 | vocabulary fates in `api.md` Appendix A reconciled with source disposition | phase 0 | doing | existing seven source audits and source-disposition.tsv supply ownership/deletion evidence; per-phase implementation deletions remain open |
 | F13 | fixed decisions 1–14 and native measurement gates | per phase | doing | plan Fixed decisions and remaining measurements; execution-contracts.md §§3–13; choices fixed, qualification remains |
 | F14 | per-frame draw-order changes use sort! and flat pass-list rewrite | before phase 7 | doing | plan Graphics/RayMakie; O(pieces), finite RM-06 gate; measure actual frame cost |
-| F16 | ray queries, procedural geometry, stencil/MSAA/blend | before phase 6 | doing | execution-contracts.md §§7/8; typed RT groups and SBT layout cut (F140); TL-43/PIECE-24 await applicable qualification |
+| F16 | ray queries, procedural geometry, stencil/MSAA/blend | before phase 6 | doing | **Later by F155:** stencil and MSAA. execution-contracts.md §§7/8; typed RT groups and SBT layout cut (F140); TL-43/PIECE-24 await applicable qualification |
 | F17 | bugs the survey found, to triage into the bug list: Metal `npipelines` counts draws; a resource-valued draw count has no Metal method; the Vulkan pipeline cache key holds only whether a descriptor layout exists and misses `tess_eval`; Vulkan `vsync` lost on resize; a hand-recorded window frame may lose its contents | phase 0 | open | |
 
 | id | item | baseline at 5c2d4c6 | status | evidence |
@@ -1037,11 +1039,11 @@ experiments/review-2026-10-29/plan-reconciliation.json.
 | F86 | eligible closed library/communication recordings with explicit workspaces/resources/control limits | phases 1/6/9/10 | open | MR-13; §§3/16.3; no consumer stream-capture path; native adapter/allocator qualification open |
 | F87 | logical queue lanes can map to same-kind independent endpoints | phases 2/3 | open | MR-14; plan Queues; overlap/budget/latency qualification open. **Changed by F142:** this item also made priority independent from scratch sharing, against the user decision of 2026-10-26 |
 | F88 | typed indirect DrawCommand streams with GPU command counts | phases 1/6/9/10 | open | MR-15; §16.8; ExecutionSet cut (F140); shared wire/effects validation and actual GPU culling qualification open |
-| F89 | modern launch/async descriptor requirements reuse KI facts and shared compiler/selection/effects | phases 1/6/9/10 | open | MR-16; §16.8; retain F34 evidence, cooperative/cluster/tensor/device-launch native qualification open |
-| F90 | typed image subresource/storage/3-D/array/cube/mip API with per-format semantics | phases 5/6/9 | open | MR-18; §16.7; new KI intrinsic families and native format/feedback/atomic gates open |
-| F91 | explicit counter RNG state advances only executed work, survives recompile and is isolated from tuning | phases 1/6/11 | open | MR-19; §16.9; seed/replay/nesting/two-stream numerical qualification open |
+| F89 | modern launch/async descriptor requirements reuse KI facts and shared compiler/selection/effects | phases 1/6/9/10 | open | **Later by F155:** cooperative, cluster and device launches. MR-16; §16.8; retain F34 evidence, cooperative/cluster/tensor/device-launch native qualification open |
+| F90 | typed image subresource/storage/3-D/array/cube/mip API with per-format semantics | phases 5/6/9 | open | **Split by F154/F155:** mips and anisotropic sampling exist and stay in phase 5/6; 3-D, array and cube images, stores and atomics are later. MR-18; §16.7; new KI intrinsic families and native format/feedback/atomic gates open |
+| F91 | explicit counter RNG state advances only executed work, survives recompile and is isolated from tuning | phases 1/6/11 | open | **Later by F155.** MR-19; §16.9; seed/replay/nesting/two-stream numerical qualification open |
 | F92 | actual FEM/particle and representative training/update replacement gates preserve existing baselines | phases 11/12 | open | MR-20; plan Use-case qualification; small independent assembly/solve/convergence and retained timestep gates open |
-| F93 | explicit asynchronous transport/collective regions across per-device graphs | phases 3/6/10/11 | open | MR-21; §16.6; participation/completion/failure and peer/visible-host-bridge qualification open |
+| F93 | explicit asynchronous transport/collective regions across per-device graphs | phases 3/6/10/11 | open | **Later by F155:** `collective!`; copies between devices through input stay. MR-21; §16.6; participation/completion/failure and peer/visible-host-bridge qualification open |
 | F94 | public Graph-only dynamic snapshot lifecycle and unambiguous next-output requests | phases 3/4/7 | open | MR-22; api.md Graph readback futures; dynamic capacity/metadata/teardown native gates open |
 | F95 | all multi-command recipes have core command identities and internal edges before native emit | phases 1/3/5 | open | MR-23; §16.4; heads/build/prefix/library missing-edge native DAG negative controls open |
 | F96 | authoritative GPU dimensions/backed capacity for growth copies, stores, trim and restore; virtual reservation is separate | phase 4 | open | execution-contracts.md §16.2; text reconciled, checked dynamic-store, GPU-sized preserved-prefix growth, coherent trim and HostCopy-shape native race gates remain open |
@@ -1057,7 +1059,7 @@ Evidence: experiments/review-2026-10-29/api-ergonomics-audit.json.
 
 | id | item | needed by | status | evidence |
 |---|---|---|---|---|
-| F100 | call!(target,Array,a) declares a new recorded snapshot; Readback(previous_recorded_future) requests that output again; ordinary eager Array(a) uses the same core copy protocol | relevant B1–B4 slice | open | **Changed by F135:** a fetch block requests its futures itself. AE-01; MWE-01; target reconciled, implementation/native qualification remains open |
+| F100 | call!(target,Array,a) declares a new recorded snapshot; Readback(previous_recorded_future) requests that output again; ordinary eager Array(a) uses the same core copy protocol | relevant B1–B4 slice | open | **Changed by F135:** a fetch block requests its futures itself. **Changed by F148:** no Readback(previous), every run copies. AE-01; MWE-01; target reconciled, implementation/native qualification remains open |
 | F101 | Graph owns pending output IDs/requests; compatible replacement rebinds them, submitted futures retain old staging. | relevant B1–B4 slice | open | AE-02; MWE-01; target reconciled, implementation/native qualification remains open |
 | F102 | arrays own one Device; standard Array/copyto!(host,...) are eager, recorded snapshots use call!(target,Array,a); no public eager Readback(array) or graph inference | relevant B1–B4 slice | open | **Replaced by F132** for ownership; Array/copyto! from the host stay. AE-03; MWE-01, MWE-07; target reconciled, implementation/native qualification remains open |
 | F103 | persistent data initializes once; explicit scratch data initializes each owner-region execution; same-run nodes and recorded Array snapshots use the same resource without adaptation | relevant B1–B4 slice | open | AE-04; MWE-01; target reconciled, implementation/native qualification remains open |
@@ -1137,7 +1139,7 @@ Implementation/qualification remains open; the eight-MWE/five-batch schedule sta
 |---|---|---|---|---|
 | F112 | shared Mantle operation layer owns enabled device/compiler capability intersection, semantic/layout/shape/alias/workspace and recording/control eligibility, measured candidate choice and invalidation for BOTH eager and recorded execution | B1/B2/B4 | open | execution-contracts §9; MWE-04/08; native facts/encoders only in backends; no duplicate policy |
 | F113 | ordinary eager signatures plus call!(Graph/Group,f,args...), known-operation lowering and explicit per-definition returns; no arbitrary Julia capture, name-based return guessing or automatic CPU/eager fallback | B1/B2/B5 | n/a | **Replaced by F134/F135:** call! records or runs between two submits; CPU work is a fetch block; hostcall! goes. execution-contracts §16.1; MWE-04; mul! returns C by its shared body, not because of !; hostcall! remains actual replay-time CPU work |
-| F114 | recorded Array conversion via call! and standard blocking eager Array share one snapshot recipe; retain stable recorded output/replay lifecycle without a separate eager Readback(array) operation | B1/B2/B3 | open | **Changed by F135:** also inside repeat! and when! Groups. API Graph readback futures; MWE-01/06; pending requests survive compatible recompile, submitted futures survive teardown |
+| F114 | recorded Array conversion via call! and standard blocking eager Array share one snapshot recipe; retain stable recorded output/replay lifecycle without a separate eager Readback(array) operation | B1/B2/B3 | open | **Changed by F135:** also inside repeat! and when! Groups. **Changed by F148:** no requests; outputs survive compatible recompile, the last submitted snapshot survives teardown. API Graph readback futures; MWE-01/06 |
 
 ## Use-case review of the shared operation layer (2026-10-29)
 
@@ -1151,7 +1153,7 @@ the existing eight MWEs and actual consumers, not a new global validation cycle.
 |---|---|---|---|---|
 | F115 | Portable operation extension and GPU-result contracts need a concrete minimum catalog | B2 operation-layer/library ports | open | UC-01; API now lists minimum entries and standard sum! device-array destination/return/empty semantics; portable definition hooks and MWE-02/04/native gates remain open |
 | F116 | DNN emitter temporary/output lifetimes must be mapped explicitly | B2/B5 DNN emitter migration | open | UC-02; MWE-01, MWE-04; source/protocol evidence and exact acceptance in use-case-review.json |
-| F117 | One-shot readback requests are easy to consume during warmup or reuse stale across runs | B2/B3 output lifecycle and B5 consumers | open | UC-03; API now specifies warmup/rearm sequence and no previous-future/history retention; MWE-01, MWE-04, MWE-06 and consumer/runtime memory qualification remain open |
+| F117 | One-shot readback requests are easy to consume during warmup or reuse stale across runs | B2/B3 output lifecycle and B5 consumers | open | **Changed by F148:** there are no requests, so nothing is consumed by warmup or goes stale; the memory bound remains. UC-03; API specifies no history retention; MWE-01, MWE-04, MWE-06 and consumer/runtime memory qualification remain open |
 | F118 | Sparse/block-sparse and matrix-free operator support is named but not specified | B2 sparse/operator catalog and B5 FEM/particle gates | open | UC-04; MWE-02, MWE-04; source/protocol evidence and exact acceptance in use-case-review.json |
 | F119 | Window capture and picking need one explicit frame-consistency contract | B3/B5 real Makie integration | open | UC-05; explicit recorded window snapshot replaces unsafe Array(win) next-frame wait; frame metadata/ROI contract in §16.12; MWE-06/native/consumer gates remain open |
 | F120 | Nested solver/control migration needs realistic cost and predicate-boundary checks | B2/B4/B5 control and performance qualification | open | UC-06; MWE-02, MWE-08; source/protocol evidence and exact acceptance in use-case-review.json |
@@ -1246,7 +1248,7 @@ claim is justified by documentation checks or scalar models alone.
 
 | id | item | needed by | status | evidence |
 |---|---|---|---|---|
-| F127 | AS sizing/growth/scratch/compaction/parent generations follow one complete memory policy | B3 AS ownership/materialization, B5 scenes | open | Design specified in execution-contracts §16.5: full native signatures, per-operation scratch, correct Update eligibility, out-of-place peak admission, parent repair, explicit maintenance and retirement. MWE-03/05/08 and actual Metal/Vulkan memory/lifetime/performance qualification remain open. |
+| F127 | AS sizing/growth/scratch/compaction/parent generations follow one complete memory policy | B3 AS ownership/materialization, B5 scenes | open | **Later by F155:** `compact!(as)`. Design specified in execution-contracts §16.5: full native signatures, per-operation scratch, correct Update eligibility, out-of-place peak admission, parent repair, explicit maintenance and retirement. MWE-03/05/08 and actual Metal/Vulkan memory/lifetime/performance qualification remain open. |
 
 
 ### Baking rewrites loops for the device (2026-12-16)
@@ -1335,6 +1337,58 @@ User decisions, from the example in example-simulation-to-video.md:
 | F144 | A loop around a split loop is split too | B2/B4 control | open | execution-contracts §3; VideoEdit/experiments/loop-scopes/nested.jl. Extends F128 |
 | F145 | A size as flag of repeat! and when!; GPU flags are tested before every trip, the flag of a fetch block inside the loop from the second trip on | B2 | open | execution-contracts §16.3. Today Hikari uses `while_nonzero = a.size`, and PrintSim's solver relies on zero trips |
 | F146 | free!(g) submits nothing more, waits for submitted parts and their fetch blocks, then frees; waits in other tasks throw | B1/B2 | open | execution-contracts §16.1. Extends F132 |
+
+
+### Keep, cut and later; the passes that exist (2026-12-18)
+
+User decisions after the review of the whole plan (VideoEdit/experiments/mantle-plan-review/keep-change-cut.md):
+
+- Cut: the keyword `Graph(dev; rewrites=...)`, `Readback(previous)` with its requests,
+  public `withview`, and the one-launch forms of `repeat!` and `when!`.
+- Stay: geometry and mesh stages on every device, `build!(target, as)` and
+  `refit!(target, as)`, `reset_device!`.
+- CUDA and HIP as full devices come after the packages are ported.
+- No pass that exists today may get lost. A pass is a plain function.
+
+"Later" is only for features that do not exist today. What works today keeps working when
+its area is rebuilt (F154).
+
+Later, after phase 11 (user decision; none of them exists today, F155): the stencil test,
+MSAA, 3-D, array and cube images, stores to images and image atomics, the `RNG` object,
+video encoding on the GPU, HDR output, `compact!(as)`, cooperative and cluster launches,
+kernels that start kernels, `collective!`.
+
+| id | item | needed by | status | evidence |
+|---|---|---|---|---|
+| F147 | No rewriters handed to a Graph: P6.A5 and the stage "optional rewrites" are removed. Rewrites are core's plain functions `rewrite_operations` and `rewrite_loops`; a package rewrites its own description before it declares nodes | B2 | open | api.md 2.4, recording-plan Compile, internals.jl. Fusion gained about 1 % end to end (findings.md) |
+| F148 | No `Readback(previous)` and no requests: every run copies at a declared position, fetch(future) returns the snapshot of the last submitted run, a when! Group copies only in some runs (a window snapshot may be declared in one). `withview` is internal, packages use `call!`. The one-launch forms of `repeat!` and `when!` go | B1/B2 | open | api.md 2.3, 2.5, 2.6, 2.9, Graph readback futures; execution-contracts, Graph-declared readback snapshots. Changes F100, F114, F117, P1.D27, P6.A7. Suite cases to change later: `withview(` on 21 lines in 7 files, the one-launch `when!` on about 13 lines in 5 files. No package uses any of the three |
+| F149 | Phase 10 (CUDA, HIP) after phase 11 | B4 | open | Today's CUDA and ROCm extensions run kernels and matrix instructions, no graphs |
+| F150 | Geometry and mesh stages on every device with graphics, natively or lowered by core | B3, RayMakie lines and scatter | open | api.md 2.6. Today: `lower_geometry_to_mesh` (graphics/lowering.jl, graphics/mesh_fallback.jl, metal/mesh.jl) and WebGPU's geometry.jl. The plan did not mention them |
+| F151 | Each fused form that a DNNKernels pass produces has an Operation with variants as its target: product with bias and activation (`gemv!`'s bias and epilogue), attention, masked attention, SwiGLU, grouped RMS norm, rotary embedding, QKV, KV cache updated in place. `mul!` alone is not enough | P11.A4 | open | The plan named `mul!`, `conv!` and `attention!` only |
+| F152 | The schedule policies `Overlap` (default), `Compact` and `InOrder` have no place in the plan. PrintSim bakes with `policy = Mantle.InOrder()`, a toolbox model with `Compact()`. Decide: a keyword of Graph, or one rule that covers both | before P1.R1 | open | src/phases.jl; PrintSim/src/dynamics/control.jl:239. Not decided |
+| F154 | Features that exist today are rebuilt with their area, not later: tessellation on Vulkan (P6.A14), `DrawIndirectCommand` with a count the GPU writes (F88), `Texture2D(...; mipmap=true)` and `Sampler(...; anisotropy)` (F90), `unified=true` for arrays (P6.A19). F90 also holds new image types; its existing part is not later | phases 4 to 6 | open | Tests today: test_graphics_pipeline.jl and the isubd fixture, test_render_graph.jl, test_window.jl, test_texture_sampling.jl. RayMakie's overlay passes tessellation stages through and its mesh textures use mipmaps; Mantle's reductions and flags use `unified=true` |
+| F155 | After phase 11: stencil test, MSAA, 3-D/array/cube images, image stores and atomics, RNG object, GPU video encoding, HDR output, `compact!(as)`, cooperative and cluster launches, kernels that start kernels, `collective!`. Core leaves room for them and their API rows stay | after B5 | open | recording-plan, Order. Splits F16, F89, F90, F91, F93 and F127 |
+| F153 | Carry over what today's phases do beyond their names, and test it: one prepare kernel for passes that nothing orders between, one predicate scope per repeat! gate, storage accesses of a pass joined into one barrier, global barriers coalesced | P1.R1, B2 | open | Commits 5121107, 864cdd1, ae22c9e, 06581fe. The plan has PrepareNode and barriers! and does not name these |
+
+Passes that exist today and where they go:
+
+| Where | Pass | In the plan |
+|---|---|---|
+| Mantle `src/phases.jl`, `PHASES`, run by `compile!(ctx, phases)` | `Dag` | `dependencies!` |
+| | `Schedule` with its policies | `schedule!`; policies: F152 |
+| | `Liveness` | `liveness!` |
+| | `Place` | `place!` |
+| | `Aliasing` | `sharing!` |
+| | `Barriers` | `barriers!`; details: F153 |
+| | `Pipelines` | the pipeline cache on a miss (P6.A10) and `bindings!` |
+| Mantle graphics | geometry stage to mesh stage, or to a compute pass plus a vertex stage | F150 |
+| Mantle `graph/kalaunch.jl` | runs of passes with one prepare, shared predicate scopes | `rewrite_loops`, PrepareNode; details: F153 |
+| DNNKernels, each `pass(graph) -> (graph, count)` on its own model description, called from `model.jl` | `foldbatchnorm`, `narrowconstants`, `foldrelu`, `foldconvpad`, `halfconvs`, `hoistcasts`, `fuseqkv`, `foldoutcasts`, `foldincasts`, `dropclones`, `foldcacheupdate`, `fuserope` (`fusepairrope`, `fusermsrope`), `fuseattention`, `dropdead` | Stay in DNNKernels unchanged. Their targets: F151 |
+| | `patternfusion`: `fuseswiglu`, `fuseswiglumm`, `fusegroupedrms` | the same |
+| | `genericfusion`: `fuseops`, `fusemaskedattention`, `foldepilogue`, `foldpremap`, `foldresidual` | the same |
+| Lava `src/compiler/passes`, on LLVM IR | 16 files, among them `structurize_cfg`, `lower_intrinsics`, `retype_allocas`, `bounded_stores` | Not touched by this plan |
+
+P1.R1 already turns the seven phases into step functions; the marker types and `PHASES` go, the work stays.
 
 
 ### Ray tracing pipelines and generated programs cut (2026-12-16)

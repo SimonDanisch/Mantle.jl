@@ -53,6 +53,10 @@ Existing baseline evidence is indexed by the plan.
 
 ## 2. User API
 
+Some rows describe features that do not exist in today's Mantle. They are the target and
+are built after the packages are ported; the list is in recording-plan.md after the phase
+table. Everything that works today is rebuilt with its area.
+
 ### 2.1 Devices and declaration targets
 
 | Call | Contract |
@@ -112,8 +116,8 @@ No pointer/Cell/slot may accidentally point into expired scratch.
 | `a[r]=hostdata`, `copyto!(a,hostdata)` | Snapshot source once into upload storage at the call; schedule actual store. Respect view/index mapping and sequence-relative storage. Inline/copy only when logical bounds are known valid in the ordered state. GPU-written logical bounds use the shared checked-store kernel/prepare path; invalid logical ranges report a deferred bounds error and perform no write. Physical-capacity violations reject at the call. The next run! applies it, a run submitted before never sees it. It never waits for a run; it replaces waiting stores it covers, and the waiting data of an array never exceeds the array. Rules: execution-contracts §16.1. |
 | `copy!(a,hostdata)` | Atomically enqueue discard-resize and store; on a view only equal-size copy. No old-content copy when discarded. |
 | `Array(a)`, `copyto!(host,a)` | Immediate coherent persistent-resource snapshot, including size/payload and pending ordered host changes. Array(a) is the blocking convenience over the same readback protocol. These calls never run a graph or infer a graph position. They see all submitted runs, and wait for them. Wait outside locks; unified CPU copies exclude concurrent submissions. Run-local scratch requires an owner-local recorded Array conversion. |
-| `call!(target,Array,a)`, `Readback(previous::ReadbackFuture)` | The recorded Array conversion declares a new snapshot position and requests its next execution. Readback(previous) requests another execution of that exact existing output without adding a node. Inside repeat! and when! Groups the future is used through a fetch block (§2.5). There is no Readback(a) or Readback(target,a). Payload/size stay coherent; scratch requires its owning run. |
-| `fetch(future)`, `wait(future)`, `isready(future)` | Submit no GPU work. fetch(values...) do is CPU work inside the graph (§2.5). Submitted futures retain token/storage after Graph teardown. Before staging reuse, preserve any outstanding preceding result. |
+| `call!(target,Array,a)` | The recorded Array conversion declares a snapshot position and returns a ReadbackFuture. Every run copies at that position. fetch(future) waits for the last submitted run and returns its snapshot. Inside repeat! and when! Groups the future is used through a fetch block (§2.5); a when! Group is also the way to copy only in some runs. There is no Readback(a), Readback(target,a) or Readback(future). Payload/size stay coherent; scratch requires its owning run. |
+| `fetch(future)`, `wait(future)`, `isready(future)` | Submit no GPU work. fetch(future) returns the snapshot of the last submitted run. fetch(values...) do is CPU work inside the graph (§2.5). The last submitted snapshot retains token/storage after Graph teardown. Before staging reuse, preserve a result that a fetch waits for. |
 | `show(a)` | Metadata only; no GPU read/submission. GPU-written extents may be shown as device-resident rather than downloaded. |
 
 Kernel resize updates the publishing invocation's local descriptor; other invocations
@@ -138,7 +142,7 @@ is deferred until a concrete consumer justifies its portable contract.
 
 | Call | Contract |
 |---|---|
-| `Graph(dev; rewrites=(), profile=false, priority=0, ahead=2)` | Explicit device owner and declaration tree. ahead is how many runs may be unfinished when run! returns. Rewriters/profile opt in. Graphs of the same priority share scratch memory, so runs that use it take turns; graphs of different priority never share it. While a graph with a higher priority exists, lower ones run in short submissions and on a compute-only queue where the device has one (execution-contracts §3). |
+| `Graph(dev; profile=false, priority=0, ahead=2)` | Explicit device owner and declaration tree. ahead is how many runs may be unfinished when run! returns. profile opts in. A Graph takes no rewriters; rewrites are baking functions of core (recording-plan.md, Compile). Graphs of the same priority share scratch memory, so runs that use it take turns; graphs of different priority never share it. While a graph with a higher priority exists, lower ones run in short submissions and on a compute-only queue where the device has one (execution-contracts §3). |
 | `Group(parent,name)` | Structured operation-node container at a stable parent position, supporting nested Groups. Its explicit recorded-call/node arguments determine membership; arrays are never adapted/bound to it. |
 | `repeat!(group,maxiters; while_nonzero=count)` | Bounded, nestable region. Reset each enclosing invocation; latch GPU stop until reset. The flag is a GPURef, a one-element array, a size such as length(a), or the result of a fetch block. A GPU flag is tested before every trip, also the first; the flag of a fetch block inside the loop from the second trip on (execution-contracts §16.3). Internal prepares, eligible libraries/copies/renders/derived builds are part of the body. Reject negative bounds before mutation. |
 | `when!(group,flag)` | flag is a GPURef, a one-element array, a size such as length(a), or the result of a fetch block. Evaluate the condition once at region entry and latch it for the complete body, including reset/clear/render work. A false branch preserves outputs and does not advance RNG; changing the source flag inside the body affects later region entries only. |
@@ -161,8 +165,6 @@ Plan, compile/record methods and native executables are internal.
 |---|---|
 | `dispatch!(target,kernel,args::Tuple,ndrange;group=nothing,origin=nothing,split=false)` | One raw launch; callable structs/closures are supported. origin is optional diagnostic provenance, derived from the call/code when available; callers need not construct Origin. Preserve explicit workgroup dimensions. Complete resource/metadata effects include callable fields. |
 | `fetch(values...) do ... end` | Results of a run on the CPU: files, logs, or a decision. Values are futures from call!, at least one, and may include iteration(group) and GPURefs. Called once per trip that computed its futures, on another thread; only what depends on its result waits. The result can only be the flag of when! and repeat!. Data for the GPU is written before run!, never returned from here. Rules: execution-contracts §16.3. |
-| `when!(target,flag,kernel,args,ndrange)` | Convenience single conditional launch; flag is GPURef{Bool} or a validated singleton Bool array. |
-| `repeat!(g,kernel,args,ndrange;max,while_nonzero)` | Convenience one-launch region with the same nested-control semantics. |
 | `fill!`, `copyto!`, `map!`, reductions/scans/sort, `mul!`, FFT, convolution, attention, broadcast | Used with call!(Graph/Group,f,args...). No device argument or graph/group overload is added to numerical functions. Called directly on MantleArrays they throw and name call!. |
 | `tune!(dev,f,args...)`, `savetuning(path)` | Measure every legal variant of the operation on private copies, check results with its `matches`, keep the fastest for this device; write the results to a table a package can ship (execution-contracts.md §9). No tuning inside declaration/run!. |
 | `call!(target,f,args...;writes=nothing,kwargs...)` | Puts a Julia function that runs GPU code into the graph. A function with a launcher uses that, and baking picks among its variants; otherwise f runs once on arrays with a recording device and its launches become nodes; if that is impossible, every run calls f between two submits and synchronizes both sides. submissions(g) shows the last case and its reason. Returns what f returns; CPU values such as sum(a) and Array(a) become futures. Rules: execution-contracts §16.1. |
@@ -205,7 +207,7 @@ application graph builder calls these entries; it is not itself wrapped in call!
 | call!(g,fill!,dst,value) | The identical dst | Write destination, with the declared conversion semantics. |
 | call!(g,sum!,f,r,A;init=true) | The identical r | Read A and mapped captures; write the reduced-shape device array r. init=false also reads its prior contents. |
 | call!(g,rand!,rng,a) | The identical a | Write a and advance the explicit RNG resource according to its qualified stream contract. |
-| call!(g,Array,a) | A one-shot ReadbackFuture | Snapshot read plus independent staging/host visibility. Inside repeat! and when! it is used by a fetch block. Windows use their presenting-graph/frame contract. |
+| call!(g,Array,a) | A ReadbackFuture | Snapshot read in every run plus independent staging/host visibility. Inside repeat! and when! it is used by a fetch block. Windows use their presenting-graph/frame contract. |
 
 For a recorded copyto! from host data, capture an owned source snapshot when the
 operation is declared; replay copies those captured bytes. Mutating the original
@@ -332,10 +334,9 @@ them. Builds elsewhere in a plan and future failed stages cannot clear dirtiness
 | `sample(image,sampler,coords;lod=0f0,gradients=nothing)` | Typed KI sampling for eligible 1-D/2-D/3-D/array/cube views. Normalized coordinates, no implicit vertical flip; required dimensions/format/filter facts select eligible construction. |
 | `KI.imageload`, `KI.imagestore!`, `KI.imageatomic!` | Target KI intrinsic families for typed storage-image views; enabled format/type/order/scope facts required. These additions are implementation gates, not claims of current KI support. |
 | `Sampler(;filter=:linear,address=:clamp,anisotropy=1)` | Immutable value interned in the core weak sampler cache. Integer sampling requires nearest; anisotropy needs gradients or qualified fragment derivatives. |
-| `GraphicsPipeline(;vertex,fragment,geometry=nothing,blend=Opaque(),cull=CullBack(),topology=TriangleList(),depth=DepthLess(),stencil=StencilOff(),...)`, `MeshPipeline(;mesh,fragment,object=nothing,blend=Opaque(),cull=CullBack(),depth=DepthLess(),stencil=StencilOff(),...)` | Immutable stage/fixed-state values; one core pipeline cache. Preserve blend/depth/stencil/per-attachment state and typed stage IO (§§7–8). |
+| `GraphicsPipeline(;vertex,fragment,geometry=nothing,blend=Opaque(),cull=CullBack(),topology=TriangleList(),depth=DepthLess(),stencil=StencilOff(),...)`, `MeshPipeline(;mesh,fragment,object=nothing,blend=Opaque(),cull=CullBack(),depth=DepthLess(),stencil=StencilOff(),...)` | Immutable stage/fixed-state values; one core pipeline cache. Preserve blend/depth/stencil/per-attachment state and typed stage IO (§§7–8). Geometry and mesh stages work on every device with graphics: natively where the device has the stage, otherwise core lowers a geometry stage to a mesh stage or to a compute pass plus a vertex stage, chosen from caps(dev). Today's lowerings (`lower_geometry_to_mesh`, `graphics/mesh_fallback.jl`, WebGPU's `geometry.jl`) are kept. |
 | `draw!(target,attachments,pipeline,args,count;instances=1,indices=nothing)` | One draw; count/instances may be deferred geometry. Indices use zero-based UInt32 wire indices; vertex/instance builtins are one-based. |
 | `clear!(target,attachment,value)` | Clear operation; normally a pass load, or a predicate-controlled clear draw in a conditional region. Disabled regions preserve attachments. |
-| `when!(target,attachments,flag,pipeline,args,count;...)` | Convenience one conditional draw. Use when!(group,flag) for a complete clear-and-draw region. |
 | `draw!(target,attachments,pipeline,args,commands::MantleArray{DrawCommand};count=length(commands),indices=nothing)` | Bounded indirect command stream. DrawCommand carries vertex/index count, instance count, first index/vertex, signed base vertex and base instance. Core validates layout/count/limits and derives resources. |
 | `attribute(a,i)` | Shader attribute access with the existing uniform/per-element convention: a[min(i,length(a))]. Empty attributes cannot be read; zero draws invoke no shader. Prepared extents allow one pipeline for uniform and per-element data; retain the existing numerical/performance gate. |
 | `copyto!(image_or_view,hostdata)`, `call!(target,copyto!,image_or_view,source)` | Upload from the host at any time, or a copy/transfer/supported resolve in the graph, returning the identical destination. Color MSAA -> matching single sample resolves explicitly; depth/stencil needs an explicitly qualified mode (§8), otherwise reject. |
@@ -365,12 +366,13 @@ satisfy one consumer's fast path. §8 defines fixed raster state and resolves.
 |---|---|
 | `Window(dev,w,h;title="Mantle",vsync=true,capacity=(w,h))` | One presenting Graph; surface-specific format/color/usage negotiation in §4 of execution-contracts. Linear shader output, sRGB presentation path, FIFO/vsync default. |
 | `resize!(win,w,h)` | Event marks requested extent; next presenting run refreshes generation/recordings. Beyond capacity recompiles; never invalidates other persistent roots. |
-| `call!(presenting_graph,Array,win)` | Declare a snapshot of the acquired image after that frame's final writer and before present, returning the common one-shot future. Only the window's presenting Graph or an ordinary Group in it may declare it; repeated and conditional Groups reject, since there is one image per run. Reuse the output with Readback(previous). Skipped/minimized/closed executions without an accepted copy reject affected requests, never return an earlier frame. A copy already accepted keeps its token/result under the normal partial-run failure rules; capture does not prove presentation completion. |
+| `call!(presenting_graph,Array,win)` | Declare a snapshot of the acquired image after that frame's final writer and before present, returning the common future. Only the window's presenting Graph or an ordinary or when! Group in it may declare it; repeat! Groups reject, since there is one image per run. Declared in the Graph it copies every frame. For a single screenshot declare it in a when! Group with a fetch block, or delete the output after its fetch. Skipped/minimized/closed executions without an accepted copy make fetch throw, never return an earlier frame. A copy already accepted keeps its token/result under the normal partial-run failure rules; capture does not prove presentation completion. |
 
 A Window is a presentation target, not an already-readable persistent array.
 Array(win) rejects rather than blocking for unsubmitted future work or running a
 graph implicitly. A screenshot uses the declared output, run!(presenting_graph),
-then fetch; that fetch never requires the caller to produce another frame. Source
+then fetch; that fetch never requires the caller to produce another frame. An app that
+draws into its own Image and shows that reads Array(image) instead. Source
 usage/format and any eligible offscreen capture path are checked before mutation;
 no consumer backend branch or unconditional full-frame readback is introduced.
 This supersedes the old Array(win) next-present proposal in the migration ledger.
@@ -401,16 +403,17 @@ No claim of universal recordability follows from the name.
 
 ### 2.9 Vendor views and imports
 
-`withview(f,CuArray | MtlArray | ROCArray,a,stream)` lends a zero-copy native
-view through an explicit canonical stream. Core applies pending changes/restores,
+Vendor-library code gets a graph's array through call!(target,f,args...), between two
+submits (execution-contracts.md §16.1): in every run core lends f a zero-copy native view
+(CuArray, MtlArray, ROCArray) through an explicit canonical stream. The lending function
+`withview` is internal (user decision 2026-12-18). Core applies pending changes/restores,
 orders prior uses, takes an allocation hold and records completion even if f
 throws. No Mantle lock spans vendor code. Concurrent Mantle use while lent rejects;
 deleting nodes or the graph keeps the leased allocation. Untracked view
 escape is invalid. If constructing the vendor header needs GPU-written dimensions,
-use a coherent metadata checkpoint/lease outside locks before building that header;
+core takes a coherent metadata checkpoint/lease outside locks before building that header;
 zero-copy payload does not imply zero metadata synchronization. The lease preserves
-that exact storage/shape version. Do not fabricate host dimensions from capacity or
-call withview while building a graph; call!(target,f,args...) does the same in every run.
+that exact storage/shape version. Host dimensions are never fabricated from capacity.
 Arbitrary vendor callbacks conservatively write as well as read; readonly resources need a qualified
 read-only library recipe, not an unchecked callback bypass. The borrowed vendor
 header cannot resize/rebind ownership outside the declared lease contract.
@@ -423,7 +426,7 @@ headers. Preserve each independent foreign header's element type, dimensions,
 offset/strides and import bounds. Ordinary views/reshape/reinterpret aliases retain
 their specified geometry; a shared Mantle logical header's size changes propagate
 to users of that header, not to unrelated foreign headers. Import/export never
-silently patches a CUDA.jl/other vendor header's shape. A new withview lease obtains
+silently patches a CUDA.jl/other vendor header's shape. A new lease obtains
 the current qualified Mantle descriptor. Each new foreign import captures the supplied header
 geometry; reimporting an old vendor header does not discover another Mantle
 wrapper's GPU-written size. Use input(g,a) of that MantleArray when
@@ -446,7 +449,7 @@ Internal; listed because the verbs in section 4 receive or return them.
 |---|---|---|---|
 | `Device` | abstract; one object per hardware device and driver | the registry | registry lock (opening) |
 | `DeviceRegistry`, `REGISTRY` | loaded device types, opened devices, the Vulkan instance | process | its lock |
-| `Graph` | nodes as declared, named resources, rewrites, profile and priority settings, plan; the flags `recompile`, `windowchanged`, `freed` | user | `Base.Semaphore(1)` (not reentrant; owner task checked); the flags are atomics (section 5) |
+| `Graph` | nodes as declared, named resources, profile and priority settings, plan; the flags `recompile`, `windowchanged`, `freed` | user | `Base.Semaphore(1)` (not reentrant; owner task checked); the flags are atomics (section 5) |
 
 | `Plan` | compiled state: stages, placement, argument block, tables, recordings, `lastrun`; the flags `stale`, `unmapped`, `restore`, `running`; `compiles`, the number of compiles of the graph so far, carried from each plan to the one that replaces it (for debugging and tests) | graph | graph lock; the flags are atomics (section 5) |
 | `CompileState` | the plan under construction; a copy of the nodes | compile | graph lock |
@@ -1106,20 +1109,28 @@ of today's names.
 g = Graph(dev)
 a = MantleArray(g, Float32, 0; capacity=1024)
 app_produce!(g, a)                 # application declares payload + device resize!
-result = call!(g, Array, a)        # snapshot here; no CPU array exists yet
+result = call!(g, Array, a)        # snapshot here in every run; no CPU array exists yet
 run!(g)
-value = fetch(result)             # owning Array; fetch submits no work
-next_result = Readback(result)    # next request for this exact recorded output
+value = fetch(result)             # owning Array of that run; fetch submits no work
 run!(g)
-free!(g)
-next_value = fetch(next_result)   # submitted snapshot retains storage
+next_value = fetch(result)        # the second run's snapshot
 ```
 
 Array(a) at any time while g lives reads the state after all submitted runs and pending
-host stores; it does not run a graph. call!(target,Array,a), target Graph/Group, always declares a new snapshot
-position, before or after compilation. Readback(previous_recorded_future) only
-requests another execution of that existing output; it does not declare another
-copy node. Multiple positions for one source stay unambiguous.
+host stores; it does not run a graph. call!(target,Array,a), target Graph/Group, always
+declares a new snapshot position, before or after compilation. Multiple positions for one
+source stay unambiguous.
+
+Every run copies at each declared position. fetch(future) waits for the run that was
+submitted last and returns its snapshot; a second fetch without a run in between returns
+the same Array, and before any run it throws. There are no requests and nothing to rearm:
+Readback(future) does not exist (user decision 2026-12-18). A result that is needed from
+every run, also from runs submitted ahead, goes through a fetch block, which is called
+once per run and in order.
+
+To copy only in some runs, declare the position in a when! Group and use it through a
+fetch block, delete the output after its fetch (one plan rebuild each way), or read
+Array(a) between runs.
 
 In repeat! and when! Groups a run may reach the position many times or never, so there the
 future is used by a fetch block, which is called once per trip:
@@ -1130,60 +1141,29 @@ fetch(call!(step, Array, positions), iteration(step)) do data, i
 end
 ```
 
-Futures used by a block are requested by every run and need no Readback. fetch(future)
-without a block throws for a future declared inside such a Group.
+fetch(future) without a block throws for a future declared inside such a Group.
 
-For requested executions the baseline records capacity-bounded payload and size
-metadata in one ordered snapshot. Unrequested outputs omit/gate payload transfer
-through the shared region/segment path. fetch returns the captured logical extent;
-no host scalar download chooses the transfer size first. Capacity growth refreshes
-output placement via plan replacement, preserving Graph/output identity and old
-submitted snapshots. Array(a) and call!(g,Array,a) share the same copy/hold/visibility
-protocol.
+Each run records capacity-bounded payload and size metadata in one ordered snapshot.
+fetch returns the captured logical extent; no host scalar download chooses the transfer
+size first. Capacity growth refreshes output placement via plan replacement, preserving
+Graph/output identity and old submitted snapshots. Array(a) and call!(g,Array,a) share the
+same copy/hold/visibility protocol.
 
-A recorded future isready is false before its execution and becomes true on
-completion or failure.
-wait returns the future; repeated fetch returns the same owning CPU array.
-Compatible recompilation preserves pending requests by stable graph output ID;
-submitted futures retain their old plan generation. Graph teardown or output
-deletion rejects unsubmitted requests and preserves submitted ones. Failed
-runs reject requests whose copy was not accepted instead of leaving waiters blocked.
-A copy already accepted retains its token/storage and completes or fails by that
-work's outcome; a later unrelated stage cannot erase its acceptance. The run takes
-a fixed pending-request set before preparing/claiming that attempt. Requests made
-afterward belong to a later run, never patch the in-flight request set. Before replay
-overwrites a reusable staging slot, preserve its outstanding prior result, possibly
-waiting outside record locks. Host visibility/invalidation follows §6 of the
-execution companion. Readback() without arguments remains a memory-kind request.
+isready(future) is false until the copy of the last submitted run completes or fails.
+wait returns the future. A fetched snapshot belongs to the caller. One that nobody
+fetched is dropped when a later run replaces it, so the number of runs cannot grow
+retained history. Compatible recompilation keeps the output by its stable ID. After
+free!(g) or deletion of the output, fetch still returns the last submitted snapshot.
+If the copy of that run was not accepted, fetch throws the run's error and never returns
+an older snapshot. A copy already accepted retains its token/storage and completes or
+fails by that work's outcome; a later unrelated stage cannot erase its acceptance. Host
+visibility/invalidation follows §6 of the execution companion. Readback remains a
+memory kind.
 
-### Warmup, repeated requests and retention
+### Warmup
 
-A request binds to the next run attempt for its output, including warmup.
-For a graph with a declared output, the following explicitly warms up the final
-command sequence and then requests each wanted result:
+Warmup runs copy like every other run. If that transfer matters, declare the output after
+warmup; adding its node may require one plan rebuild. Warmup advances persistent state;
+resetting simulation/history is an explicit application decision.
 
-```julia
-request = call!(g, Array, a)
-run!(g)                           # first warmup consumes the initial request
-run!(g)                           # no new request: no output payload transfer
-for frame in 1:10
-    request = Readback(request)    # same output, fresh request before this run
-    run!(g)
-    pixels = fetch(request)       # snapshot of this run, never "latest"
-end
-```
-
-The initial warmup transfers one requested snapshot. If avoiding that transfer is
-more useful than warming the output commands, declare the output after warmup;
-adding its node may require one plan rebuild. Warmup advances persistent state;
-resetting simulation/history is an explicit application decision. A retained older
-future keeps its original result even after later runs and requests.
-
-Readback(previous) extracts the stable output descriptor; it must not retain the
-previous future, CPU payload or submitted generation/token. The Graph tracks
-pending requests and the output descriptor, not a permanent list of completed
-futures. After completion, only live future/user references retain each captured
-result. With dropped prior futures, collectible result storage is bounded by live
-requests/results plus the bounded staging cache; replay count alone cannot grow
-retained history. Keeping many snapshots explicitly requires their storage. These
-are lifecycle requirements, not a claim that current runtime code passes them.
+These are lifecycle requirements, not a claim that current runtime code passes them.

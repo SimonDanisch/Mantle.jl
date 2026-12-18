@@ -173,7 +173,8 @@ Base.Array(a::MantleArray) = hostsnapshot(a)               # blocking read, neve
 call!(target::Union{Graph,Group}, ::Type{Array}, a::MantleArray) =
     snapshotrecipe!(target, a)
 # Both use one copy/hold/visibility recipe. The recorded form returns a ReadbackFuture.
-# Readback(previous_future) re-requests that output; no Readback(array) operation.
+# Every run copies there; fetch(future) returns the last submitted run's snapshot.
+# No Readback(array) and no Readback(future).
 
 # ---------------------------------------------------------------------------
 # 2. Compile: structured regions -> one explicit command DAG
@@ -184,7 +185,6 @@ function compile(g::Graph)
     materialize_regions!(s)            # retained operation recipes; select now
     normalizecontrols!(s)             # nested loops/conditions still present
     formpasses!(s)
-    applyoptinrewrites!(s)
     choose_region_encodings!(s)        # core selects native/capacity/expanded construction
     lower_command_recipes!(s)          # EVERY internal command has identity and edges
     ensurebuilds!(s)                   # geometry version -> build -> AS read
@@ -404,8 +404,7 @@ end
 #  - wait outside locks, invalidate host mapping, use captured shape;
 #  - direct unified memcpy revalidates an idle snapshot and excludes new writers.
 # Readback futures use recorded snapshot nodes and do not submit at fetch.
-# Readback(previous) copies only the stable output descriptor, not a future chain.
-# Completed requests leave the Graph pending set; live futures own captured results.
+# The Graph keeps the output descriptor and no history; callers own fetched results.
 # Detailed retirement, capacity-retry and HostCopyJob protocols remain in §§1/12.
 
 # ---------------------------------------------------------------------------

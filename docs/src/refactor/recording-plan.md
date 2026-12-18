@@ -408,7 +408,6 @@ rebuild the plan. Core owns the draw walk and use registration/retirement.
 | snapshot/validate | Immutable declaration tree, complete atomic validation and holds. |
 | materialize regions | Candidate recipes, stable outputs, scratch/shape dependences. |
 | normalize controls / formpasses! | Nested control tree and render regions; no mandatory early unrolling. |
-| optional rewrites | Shared semantic fusion/region matching, with effects revalidated. |
 | choose controls / lower recipes | Native encoding or portable expansion; command IDs and internal edges. |
 | ensurebuilds! / metadata preparation | AS versions/builds-before-reads and descriptor preparation at each write epoch. |
 | dependencies! / costs! / schedule! | Access frontiers, estimates, legal partitions and queue lanes. |
@@ -420,6 +419,13 @@ rebuild the plan. Core owns the draw walk and use registration/retirement.
 
 Any command-list rewrite rebuilds affected edges, costs, lifetimes and summaries
 before record. A native emitter never infers sequencing from a barrier mask.
+
+Every stage is a plain function on the compile state (ledger P1.R1). A rewrite is a
+plain function from nodes to nodes: `rewrite_operations` and `rewrite_loops`
+(execution-contracts.md §9, §3). A Graph takes no rewriters from outside (user decision
+2026-12-18). A package rewrites its own description before it declares nodes, as
+DNNKernels does with its fusion and folding functions. The passes that exist today and
+where each goes are listed in the ledger (2026-12-18).
 
 #### Submission split: estimated
 
@@ -496,13 +502,12 @@ dirtiness per accepted segment, including partial runs. Submission is not comple
 
 wait(g) waits for all submitted runs of g and their fetch blocks, and throws their
 errors. run!(g, input => x, ...) fills inputs for one run.
-Readbacks capture a graph position/run token and preserve outstanding snapshots
-before staging reuse. Submitted futures remain fetchable after Graph teardown.
-Graph-owned pending requests survive compatible plan replacement by output ID.
-call!(target,Array,a) declares a position; Readback(previous_recorded_future)
-requests another execution of that exact output. Array(a) is a blocking host read of
-the current contents. Unrequested outputs transfer no payload, with control/submission
-costs measured. Futures used by a fetch block are requested by every run.
+Readbacks capture a graph position/run token and preserve a snapshot that a fetch
+waits for before staging reuse. The last submitted snapshot remains fetchable after
+Graph teardown. Outputs survive compatible plan replacement by output ID.
+call!(target,Array,a) declares a position where every run copies; fetch(future)
+returns the snapshot of the last submitted run. Array(a) is a blocking host read of
+the current contents. An output wanted only in some runs is declared in a when! Group.
 Dynamic results capture payload and size from the same execution.
 
 ### Access from the host without a run
@@ -716,13 +721,21 @@ The logical phase scopes remain:
 | 3 | Canonical endpoints/lanes, inboxes, submitted prefixes, fetch blocks, calls between two submits, graph inputs, WaitTimeout and quarantine. |
 | 4 | Slots/Cells, inferred device resize!, size/capacity, scheduled growth/stores, and eviction in next-use order, also inside a run. |
 | 5 | Shared AS versions/builds-before-reads, image views/tables/samplers and recording refresh. |
-| 6 | Explicit Graph/Group operation targets, broadcast/KA/library composition, call! with the recording device, selection, explicit RNG and indirect/image APIs. |
+| 6 | Explicit Graph/Group operation targets, broadcast/KA/library composition, call! with the recording device, selection and indirect/image APIs. The RNG object is later. |
 | 7 | Windows, conditional passes, local pieces, dynamic snapshots and independent present retirement. |
 | 8 | Device ownership, reset generations and external allocation/stream integration. |
 | 9 | Metal on the shared runtime; native ICB/control/image qualification. |
 | 10 | CUDA/HIP on the shared runtime; modern launch/library/control and transfer/communication qualification. |
 | 11 | Actual consumer migrations and numerical/memory/latency comparisons below. |
 | 12 | Full applicable suites and a result-grounded State section. |
+
+Order (user decisions 2026-12-18). Phase 10 comes after phase 11: both cards run through
+Vulkan, so the packages are ported first. Not in the first version, because none of it
+exists today: the stencil test, MSAA, 3-D, array and cube images, stores to images and
+image atomics, the RNG object, video encoding on the GPU, HDR output, compact!(as),
+cooperative and cluster launches, kernels that start kernels, and collective!. Their API in
+api.md is the target and is built after phase 11. A feature that works today is never
+later: it is rebuilt with its area (ledger F154).
 
 A joined path needs its relevant nonempty native checks before switchover. Phase
 gates may cite one batch's fixture, benchmark and separate diff audit for several
@@ -743,8 +756,8 @@ capability profiles reuse the same fixture with a native counter/encoding assert
 they do not multiply the base catalog or hide an unsupported native gate as a pass.
 Graph-position assertions declare result = call!(g,Array,a) before their run,
 then fetch(result) afterward. Array(a) is a blocking host read of the accepted state;
-it never runs a graph or captures unsubmitted nodes. Replays request Readback(previous_future) before
-the next execution. The future identifies the intended graph position and execution.
+it never runs a graph or captures unsubmitted nodes. A replay copies again, and fetch returns
+the last submitted run's snapshot. The future identifies the intended graph position.
 The detailed ledger/native/consumer cases still qualify features beyond this smoke
 set. Running a smoke fixture is not universal correctness evidence.
 

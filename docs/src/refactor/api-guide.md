@@ -238,13 +238,15 @@ deferred/evicted storage must be backed before publishing a GPU descriptor.
 
 ```julia
 tokens[:] = next_tokens_cpu              # queued, the next run uses it
-request = call!(g, Array, output)          # declare position + arm next run
+result = call!(g, Array, output)         # declare position; every run copies here
 run!(g)
-value = fetch(request)                   # submits no work
-request = Readback(request)              # rearm that output, no new node
+value = fetch(result)                    # this run's snapshot; submits no work
 run!(g)
-next_value = fetch(request)
+next_value = fetch(result)               # the next run's snapshot
 ```
+
+To copy only in some runs, declare the position in a `when!` Group with a fetch block,
+or read `Array(output)` between runs.
 
 Recorded host-source `copyto!` captures host bytes at declaration; replay does not
 watch the original host array. Device-source copies read their graph-position
@@ -252,12 +254,11 @@ source. `Array(a)` reads the state after all submitted runs and host stores; it
 never runs a graph. Graph-position snapshots capture matching payload and logical
 size. Inside `repeat!` and `when!` a `fetch` block receives them, once per trip.
 
-Requests bind to a fixed next-run-attempt set, including warmup. Each wanted later
-run needs a fresh request. Repeated `fetch` returns that request's original CPU
-array. Unrequested outputs transfer no payload. New requests retain output identity,
-not a chain of old results; memory follows live requests/results and bounded staging.
-Compatible recompiles preserve pending output IDs; submitted snapshots survive
-graph teardown. Skips/failure before copy acceptance reject requests; an accepted
+Every run copies at a declared position, warmup included. `fetch(future)` returns the
+snapshot of the last submitted run, and the same CPU array until the next run. The Graph
+keeps no chain of old results; memory follows the arrays callers hold and bounded
+staging. Compatible recompiles preserve output IDs; the last submitted snapshot survives
+graph teardown. After a skip or failure before copy acceptance `fetch` throws; an accepted
 copy retains its token/storage despite a later unrelated failure.
 
 ## 6. Ray tracing
@@ -407,14 +408,28 @@ per-backend consumer implementation is required.
 window = Window(dev, width, height)
 frame = Graph(dev)
 draw!(frame, window, display_pipeline, display_args, 6)
-request = call!(frame, Array, window)       # after last writer, before present
+pixels = call!(frame, Array, window)        # after last writer, before present; copies every frame
 run!(frame)
-pixels = fetch(request)
+image = fetch(pixels)
+
+# A screenshot now and then: a when! Group, so the other frames copy nothing.
+wanted = GPURef(frame, false)
+shot = Group(frame, "screenshot")
+when!(shot, wanted)
+fetch(call!(shot, Array, window)) do image
+    app_save(image)
+    nothing
+end
+wanted[] = true
+run!(frame)
+wanted[] = false
 ```
 
+An app that draws into its own Image and shows that reads `Array(image)` between runs.
+
 A window has one presenting graph. `Array(window)` rejects instead of waiting for
-an unsubmitted future frame. Skipped/minimized/closed attempts without an accepted
-copy reject requests. Accepted copies follow normal prefix semantics; pixels do
+an unsubmitted future frame. After a skipped/minimized/closed attempt without an accepted
+copy `fetch` throws. Accepted copies follow normal prefix semantics; pixels do
 not prove presentation completion. WSI retirement is independent of GPU tokens.
 `resize!(window,w,h)` changes requested extent; generations/recordings refresh as
 needed. Persistent window-sized images do not promise preserved pixels on resize.
@@ -426,7 +441,7 @@ readback. The Makie adapter performs its documented CPU layout conversion once.
 
 ```julia
 a = input(g, cuarray)                     # no copy; also possible per run
-# withview(CuArray, a, stream) do native_a ... end  # explicit vendor-library lease
+# call!(g, app_vendor_fft!, a)            # lends a to vendor-library code in every run
 
 front, back = Graph(first_gpu), Graph(second_gpu)
 hidden = app_layers!(front, front_layers)

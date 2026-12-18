@@ -1397,65 +1397,47 @@ executable acceptance cases; debug checking is off on performance runs.
 
 Array(array) is the standard blocking conversion of accepted device work/ordered
 pending resource changes; it never chooses or runs a graph. call!(target,Array,array),
-target Graph/Group, declares a recorded position and returns a one-shot future,
-regardless of prior compilation. Both use one shared snapshot/copy/hold/visibility
-recipe. There is no Readback(array); fetch starts no work.
+target Graph/Group, declares a recorded position and returns a future, regardless of
+prior compilation. Both use one shared snapshot/copy/hold/visibility recipe. There is
+no Readback(array) and no Readback(future) (user decision 2026-12-18); fetch starts no work.
 
-A future that a fetch block uses (§16.3) is requested in every run and every trip. Such a
-future may be declared inside repeat! and when! Groups. Outside a block, fetch(future) is
-only defined for a future declared outside of loops; in a loop it throws and names the
-block form.
+Every run copies at each declared position. There are no requests. An output that is
+wanted only in some runs is declared in a when! Group, deleted after its fetch, or read
+with Array(array) between runs.
 
-For all other futures, Readback(previous_future) requests the next execution of an existing
-output ID; source identity never selects a declaration position. The copy has an
-explicit source-read and
+A future that a fetch block uses (§16.3) may be declared inside repeat! and when! Groups;
+the block is called for every trip that reaches the position. Outside a block,
+fetch(future) is only defined for a future declared outside of loops and conditions; in
+one it throws and names the block form. It waits for the run that was submitted last when
+fetch was called and returns that run's snapshot.
+
+The copy has an explicit source-read and
 destination-write dependency, so source liveness reaches the copy and later
 source writes follow it. Readback destinations do not alias explicit scratch storage.
 Vulkan's recorded copy includes a transfer-write to host-read visibility barrier;
 coherent host-cached staging is read only after the captured execution token.
 The shared-memory implementation uses a normal graph copy kernel.
 
-Graph owns stable output IDs and pending requests. Each plan generation owns its
-output bindings and reusable staging slots. Compatible plan replacement rebinds
-pending requests by output ID; it does not cancel them merely because the old
-plan retires. Already submitted futures keep the old generation/token/storage.
-Deleting an output or freeing the Graph rejects its unsubmitted requests.
-Each execution with requests publishes a snapshot carrying that run's token and
-a hold on the slot's resource. With no request for an output, do not transfer its
-payload or materialize an old CPU result. Core lowers its known request state using
-an eligible conditional-copy construction or an optional precompiled snapshot
-segment, retaining source ordering when bypassed. This is the same region/segment
-machinery, not a backend output scheduler. Do not cache 2^N recordings for N outputs.
-Any remaining control/submission overhead is reported separately from payload bytes.
-`fetch` waits for the captured token and makes an owning CPU array; no
-submission is made. Before replay overwrites a previous outstanding snapshot,
-core materializes it. Internal plan retirement remains nonblocking and drops its
-slot holds, while submitted futures keep their storage until collection. Pending
-requests belong to the live Graph/output, not to the retired plan. At the start of a run attempt, bind its
-pending-request set before preparation/claim. A skip or failure before a copy is
-accepted rejects its bound request; do not leave it waiting for an unspecified
-future run. Requests created later remain pending for the next attempt. Already
-accepted copies retain their published token/storage and complete or fail according
-to that work; later unrelated stage/present failure cannot erase acceptance. A moved native source binding is recompiled/recorded before replay;
-a changed logical size is captured with payload using capacity-bounded storage.
-Exceeding the recording/placement bound rebuilds the affected plan/output slot,
-preserving Graph identity and already submitted snapshots. The public lifecycle
-is run!(g)/free!(g); Plan and record! remain internal.
+Graph owns stable output IDs. Each plan generation owns its output bindings and
+reusable staging slots. Compatible plan replacement keeps outputs by ID. Each run
+publishes a snapshot carrying that run's token and a hold on the slot's resource.
+`fetch` waits for the captured token and makes an owning CPU array; no submission is
+made. Before a run overwrites a staging slot, core materializes the snapshot in it if a
+fetch waits for it, and drops it otherwise. Internal plan retirement remains nonblocking
+and drops its slot holds, while a snapshot that a fetch waits for keeps its storage.
+A skip or failure before a copy is accepted makes fetch throw for that run; fetch never
+returns the snapshot of an earlier run in its place. Already accepted copies retain their
+published token/storage and complete or fail according to that work; later unrelated
+stage/present failure cannot erase acceptance. A moved native source binding is
+recompiled/recorded before replay; a changed logical size is captured with payload using
+capacity-bounded storage. Exceeding the recording/placement bound rebuilds the affected
+plan/output slot, preserving Graph identity and already submitted snapshots. The public
+lifecycle is run!(g)/free!(g); Plan and record! remain internal.
 
-The first warmup execution consumes an armed output request like any other run.
-Each wanted later execution requires Readback(previous_future) before run!;
-fetch remains tied to the captured execution, never a latest-value query. Warmup
-can mutate persistent state and has no implicit reset. See the canonical sequence
-in api.md's Warmup, repeated requests and retention section.
-
-A new request copies the stable Graph/output descriptor, not the previous future
-or its captured payload/token/generation. Completed futures are removed from the
-Graph's pending set; the Graph must not retain a completed-result history. Preserve
-outstanding snapshots before staging reuse, but release obsolete plan/slot holds
-once their tokens and live result references permit. Result retention is bounded
-by live requests/results plus a bounded staging cache, subject to ordinary Julia
-collection; holding N snapshots can legitimately require N captured payloads.
-Native staging/CPU memory bounds still require the existing F117 qualification.
+Warmup runs copy like any other run. Warmup can mutate persistent state and has no
+implicit reset. The Graph keeps no history of completed results: retention is bounded by
+the staging slots plus the arrays that callers hold. Native staging/CPU memory bounds
+still require the existing F117 qualification.
 
 ## 15. AScanner qualification of the existing GPU-size model
 
@@ -1806,7 +1788,7 @@ Two sizes that come from the same array are equal without reading them.
 
 Code that wants to run something once, directly, uses the arrays of a KernelAbstractions
 backend (CuArray, ROCArray, ...) and no Mantle arrays. input(g, x) brings such an array
-into a graph, and withview(f, a) lends a graph's array to such code. Reading and setting
+into a graph, and call!(target, f, a) lends a graph's array to such code in every run. Reading and setting
 the contents of a graph's persistent arrays from the host stays possible at any time:
 Array(a), copyto!(host,a), a[r] = data, copy!(a,data), resize!, length.
 
@@ -2103,8 +2085,8 @@ independent logical headers keep independent size metadata. Resize effects updat
 aliases of that logical root, not all headers that overlap the same bytes. External
 vendor header dimensions are not silently patched. A new foreign import captures
 its supplied header geometry, while sharing canonical byte hazards; use
-input(g,a) of the existing MantleArray to share its GPU-written logical size across graphs. A withview
-export requiring exact host dimensions takes a coherent metadata/version checkpoint
+input(g,a) of the existing MantleArray to share its GPU-written logical size across graphs. A lease
+requiring exact host dimensions takes a coherent metadata/version checkpoint
 outside locks and retains its matching storage lease; zero-copy payload is not a
 zero-synchronization promise. Capacity is not a substitute for those dimensions.
 An arbitrary external callback is conservatively read/write; a qualified closed

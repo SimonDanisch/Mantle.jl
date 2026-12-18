@@ -236,8 +236,8 @@ mip = view(texture; mip=2)                       # second Julia mip; native leve
 # Existing 2-D sampling support is not evidence for all these new paths.
 
 # 16. Dynamic graph readbacks use the public Graph lifecycle.
-# A request includes warmup if that is the next run; rearm before each wanted run.
-# Repeated fetch returns the same captured snapshot, never the newest device state.
+# Every run copies at the declared position, warmup included.
+# fetch returns the snapshot of the last submitted run, never the newest device state.
 read_graph = Graph(dev)
 dynamic = MantleArray(read_graph, Float32, 0; capacity=1024)
 app_produce_dynamic!(read_graph, dynamic)
@@ -245,10 +245,9 @@ future = call!(read_graph, Array, dynamic)
 run!(read_graph)
 values = fetch(future)
 # After run!, Array(dynamic) is the ordinary blocking snapshot of accepted work.
-next_future = Readback(future)                   # bind next execution
 run!(read_graph)
 free!(read_graph)
-next_values = fetch(next_future)                  # submitted future retains snapshot
+next_values = fetch(future)                       # the last submitted run's snapshot stays
 
 # 17. Two GPUs: one graph per device, connected by an input.
 front, back = Graph(first_gpu), Graph(second_gpu)
