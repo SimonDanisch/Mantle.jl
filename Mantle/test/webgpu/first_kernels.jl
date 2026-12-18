@@ -111,8 +111,11 @@ end
               [Mantle.WRITE, Mantle.READ, Mantle.READ]
         @test Mantle.argument_usage(dev, saxpy!, (c, Float16(2), a), 4, nothing) ==
               [Mantle.OPAQUE, Mantle.NOTOUCH, Mantle.READ]
-        vadd!(dev, 4)(Mantle.storage(c), Mantle.storage(a), Mantle.storage(b); ndrange = 4)
-        @test Array(Mantle.storage(c)) == fill(Float16(5), 4)
+        # Running f16 WGSL needs the adapter's shader-f16 (not on every adapter).
+        if "shader-f16" in dev.info["features"]
+            vadd!(dev, 4)(Mantle.storage(c), Mantle.storage(a), Mantle.storage(b); ndrange = 4)
+            @test Array(Mantle.storage(c)) == fill(Float16(5), 4)
+        end
     finally
         foreach(Mantle.free!, (a, b, c))
     end
