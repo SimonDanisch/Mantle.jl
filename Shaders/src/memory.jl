@@ -93,8 +93,10 @@ return value is unused.
 function aligned_store! end
 
 @inline byte_pointer(::Type{T}, p::Ptr, offset) where {T} = Ptr{T}(UInt(p) + offset)
+# `% Int`: LLVM.jl's `+` converts with `Int`, which checks a `UInt64` offset's sign bit, a
+# branch to a throw per access. Apple's compiler ran out of memory on a GEMM with 448 of them.
 @inline byte_pointer(::Type{T}, p::Core.LLVMPtr{S,A}, offset) where {T,S,A} =
-    reinterpret(Core.LLVMPtr{T,A}, p) + offset
+    reinterpret(Core.LLVMPtr{T,A}, p) + offset % Int
 @inline aligned_load(p::Ptr{T}) where {T} = Core.Intrinsics.pointerref(p, 1, Base.datatype_alignment(T))
 @inline aligned_load(p::Core.LLVMPtr{T}) where {T} = unsafe_load(p, 1, Val(Base.datatype_alignment(T)))
 @inline aligned_store!(p::Ptr{T}, v::T) where {T} =

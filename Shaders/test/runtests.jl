@@ -114,6 +114,13 @@ end
                                 debuginfo = :none))
     @test !occursin(r"\bbr i1", ir)
     @test length(collect(eachmatch(r"select i1", ir))) >= 2
+    # A 64-bit offset into a device pointer is a plain address: no sign check, no throw.
+    for U in (UInt32, UInt64)
+        ir = sprint(io -> code_llvm(io, Shaders.bounded_load, Tuple{Type{Float32},Core.LLVMPtr{Float32,1},U,U};
+                                    debuginfo = :none))
+        @test !occursin(r"\bbr i1", ir)
+        @test !occursin("throw", ir)
+    end
 end
 
 # Lava's `Const` arrays load through a `Ptr`, MantleBLAS through a `Ptr` or an `LLVMPtr`.
