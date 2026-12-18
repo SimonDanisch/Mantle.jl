@@ -56,7 +56,7 @@ Shaders = {path = "../Shaders"}
 AMDGPU = "2"
 CUDACore = "6.5"
 AcceleratedKernels = "0.5.13"
-Bonito = "5"
+Bonito = "5.3"
 ElectronCall = "1"
 FFTL = "0.3.4"
 Adapt = "4.7"
