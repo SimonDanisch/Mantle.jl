@@ -45,26 +45,32 @@ end
 
 @testset "WebGPU placement uses contiguous heap space" begin
     ext = Base.get_extension(Mantle, :MantleWebGPUExt)
+    # Heaps that cannot grow, so the room is what is left once every binding holds one.
+    small = Mantle.webgpudevice(; show = false, initial_heap_size = 8 << 20, max_heap_size = 8 << 20)
     pool = Mantle.Pool()
     kind = Mantle.Buffers()
-    span = Mantle.blocksize(dev)
+    span = Mantle.blocksize(small)
     blocks = ext.HeapBlock[]
     try
-        for _ in dev.heaps
-            push!(blocks, Mantle.rawalloc(dev, kind, Mantle.maxalloc(dev) - span, nothing))
+        # Room for a whole heap while a binding is free.
+        @test Mantle.arenaroom(pool, small, kind) == Mantle.maxalloc(small)
+        for _ in 1:small.maxheaps
+            push!(blocks, Mantle.rawalloc(small, kind, Mantle.maxalloc(small) - span, nothing))
         end
-        @test Mantle.arenaroom(pool, dev, kind) == span
-        @test ext.heapfree(dev) == length(dev.heaps) * span
-        region = Mantle.reserve!(pool, dev, kind, (), span; blocksize = span)
+        @test length(small.heaps) == small.maxheaps
+        @test Mantle.arenaroom(pool, small, kind) == span
+        @test ext.heapfree(small) == length(small.heaps) * span
+        region = Mantle.reserve!(pool, small, kind, (), span; blocksize = span)
         try
-            @test Mantle.arenaroom(pool, dev, kind) == length(region) == span
-            @test ext.heapfree(dev) == (length(dev.heaps) - 1) * span
+            @test Mantle.arenaroom(pool, small, kind) == length(region) == span
+            @test ext.heapfree(small) == (length(small.heaps) - 1) * span
         finally
             Mantle.release!(region)
         end
+        Mantle.trim!(pool, small)
+        foreach(block -> Mantle.rawfree(small, block), blocks)
     finally
-        Mantle.trim!(pool, dev)
-        foreach(block -> Mantle.rawfree(dev, block), blocks)
+        Mantle.retire!(small)
     end
 end
 

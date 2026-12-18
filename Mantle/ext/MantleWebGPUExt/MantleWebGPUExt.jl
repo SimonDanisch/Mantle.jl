@@ -54,12 +54,15 @@ const UPLOAD_CHUNK = 64 << 20
 """First-fit allocator of `HEAP_ALIGN`-aligned byte ranges of one heap."""
 mutable struct HeapAllocator
     free::Vector{UnitRange{Int}}
+    size::Int
+    # The end of the highest range handed out: the bytes of the heap in use.
+    peak::Int
 end
 # The first `HEAP_ALIGN` bytes of every heap are the device's: words 0 and 1 of heap
 # 0 are the exception word a kernel that throws raises and the sink its later writes
 # go to (Lava's `WEBGPU_EXCEPTION_WORD`, `WEBGPU_SINK_WORD`), and no array starts at
 # offset 0, so no heap pointer is the null address.
-HeapAllocator(size::Integer) = HeapAllocator([HEAP_ALIGN:Int(size) - 1])
+HeapAllocator(size::Integer) = HeapAllocator([HEAP_ALIGN:Int(size) - 1], Int(size), HEAP_ALIGN)
 
 heapbytes(n::Integer) = cld(max(Int(n), 1), HEAP_ALIGN) * HEAP_ALIGN
 
@@ -72,6 +75,7 @@ function allocate!(h::HeapAllocator, n::Integer)
         length(r) >= n || continue
         rest = first(r) + n:last(r)
         isempty(rest) ? deleteat!(h.free, k) : (h.free[k] = rest)
+        h.peak = max(h.peak, first(r) + n)
         return first(r)
     end
     return nothing
@@ -87,6 +91,16 @@ Base.showerror(io::IO, e::HeapExhausted) =
     print(io, "WebGPU heap exhausted: $(e.requested) bytes requested, $(e.free) free in $(e.ranges) ranges")
 Mantle.isoutofmemory(::HeapExhausted) = true
 
+"""Where the free range at the end of the heap starts: its size when the last bytes are in use."""
+tailstart(h::HeapAllocator) = !isempty(h.free) && last(h.free[end]) == h.size - 1 ? first(h.free[end]) : h.size
+
+"""Grow the heap to `size` bytes; the new bytes join its free ranges."""
+function grow!(h::HeapAllocator, size::Int)
+    release!(h, h.size, size - h.size)
+    h.size = size
+    return h
+end
+
 function release!(h::HeapAllocator, offset::Int, n::Integer)
     push!(h.free, offset:offset + heapbytes(n) - 1)
     sort!(h.free; by = first)
@@ -99,6 +113,67 @@ function release!(h::HeapAllocator, offset::Int, n::Integer)
         end
     end
     h.free = merged
+    return nothing
+end
+
+# ── what the page holds besides the heaps ─────────────────────────────────────
+
+"""How a compute pipeline's WGSL was made, to print it again for another number of heaps."""
+struct ShaderSpec
+    kernel::Any
+    arguments::Any
+    items::Dims{3}
+    linear::Bool
+    width::Int
+end
+
+"""How a render pipeline was made, to print it again for another number of heaps."""
+struct RenderSpec
+    vertex::Any
+    vtt::Any
+    fragment::Any                # `nothing` without color targets
+    ftt::Any
+    flip_y::Bool
+    request::Vector{Any}         # the page's `createRenderPipeline` arguments after the shaders
+end
+
+"""
+The page's buffers other than the heaps, its plan recordings and the shaders of its
+pipelines, as the executor calls left them: what [`Mantle.export!`](@ref) writes out
+and what [`reprint!`](@ref) prints again. `capture` collects the calls a run makes
+while an export records it.
+"""
+mutable struct PageState
+    buffers::Dict{Int, Vector{UInt8}}    # storage buffers (plan arguments), their bytes as written
+    readbacks::Dict{Int, Int}            # mappable buffers, their sizes
+    recordings::Dict{Int, Vector{Dict{String, Any}}}
+    shaders::Dict{Int, ShaderSpec}
+    renders::Dict{Int, RenderSpec}
+    capture::Union{Nothing, Vector{Tuple{String, Tuple}}}
+    uploads::Dict{Tuple{Int, Int}, Int}  # (heap, byte) => bytes of each upload piece, for `export!`'s sources
+end
+PageState() = PageState(Dict{Int, Vector{UInt8}}(), Dict{Int, Int}(), Dict{Int, Vector{Dict{String, Any}}}(),
+                        Dict{Int, ShaderSpec}(), Dict{Int, RenderSpec}(), nothing, Dict{Tuple{Int, Int}, Int}())
+
+"""Note executor call `name(device id, args...)` in the page state."""
+function track!(p::PageState, name::String, args::Tuple)
+    p.capture === nothing || push!(p.capture, (name, Base.tail(args)))
+    track!(p, Val(Symbol(name)), Base.tail(args))
+    return nothing
+end
+track!(::PageState, ::Val, args) = nothing
+track!(p::PageState, ::Val{:createBuffer}, (id, size)) = (p.buffers[id] = zeros(UInt8, size); nothing)
+track!(p::PageState, ::Val{:createReadback}, (id, size)) = (p.readbacks[id] = size; nothing)
+track!(p::PageState, ::Val{:record}, (id, commands)) = (p.recordings[id] = commands; nothing)
+track!(p::PageState, ::Val{:forget}, (id,)) = (delete!(p.recordings, id); nothing)
+function track!(p::PageState, ::Val{:destroyBuffer}, (id,))
+    delete!(p.buffers, id)
+    delete!(p.readbacks, id)
+    return nothing
+end
+function track!(p::PageState, ::Val{:writeBuffer}, (id, offset, data))
+    bytes = get(p.buffers, id, nothing)
+    bytes === nothing || copyto!(bytes, offset + 1, data, 1, length(data))
     return nothing
 end
 
@@ -117,7 +192,10 @@ heap after the next [`KI.synchronize`](@ref), when no submitted kernel can still
 reading them.
 
 Mantle's pool carves its blocks from the same heaps (`rawalloc`), so a `Buffer`, a
-graph's transients and a `KI.allocate`d array are all heap ranges. The timeline
+graph's transients and a `KI.allocate`d array are all heap ranges. The heaps grow on
+demand ([`makeroom!`](@ref)): a heap is replaced by a larger copy, which keeps every
+heap pointer, and only at the largest binding size a heap is added, which prints the
+pipelines again for one more heap. The timeline
 counts submissions; the page reports no per-submission completion, only that all
 submitted work is done (`finish`), which a token passes with.
 """
@@ -126,7 +204,8 @@ mutable struct WebGPUDevice <: Mantle.Device
     id::Int
     heaps::Vector{Int}              # buffer ids in the page: heap k is `heaps[k + 1]`
     args::Int
-    heapsize::Int                   # the bytes of each heap
+    maxheapsize::Int                # the largest heap, the device's largest storage binding
+    maxheaps::Int                   # the storage bindings a kernel has for heaps
     allocators::Vector{HeapAllocator}
     freed::Vector{Tuple{Int, Int, Int}}  # (heap, offset, bytes) the GC freed, released at the next synchronize
     freedtextures::Vector{Int}      # GPU textures the next batch retires
@@ -156,20 +235,60 @@ mutable struct WebGPUDevice <: Mantle.Device
     # retirement; `nothing` for a page the caller owns.
     window::Any
     retired::Bool
+    page::PageState
 end
 
 limit(d::WebGPUDevice, name) = Int(d.info["limits"][name])
 
-"""`(heap, offset)` of a range of `n` bytes, from the first heap that has one, or [`HeapExhausted`](@ref)."""
+"""
+`(heap, offset)` of a range of `n` bytes, from the first heap that has one, else from
+a heap grown or added for it ([`makeroom!`](@ref)).
+"""
 function heaprange!(d::WebGPUDevice, n::Integer)
     lock(d.lock) do
         for (k, h) in enumerate(d.allocators)
             offset = allocate!(h, n)
             offset === nothing || return (k - 1, offset)
         end
-        throw(HeapExhausted(heapbytes(n), sum(freebytes, d.allocators),
-                            sum(h -> length(h.free), d.allocators)))
+        k = makeroom!(d, heapbytes(n))
+        return (k - 1, allocate!(d.allocators[k], n)::Int)
     end
+end
+
+"""
+Grow a heap, or add one, so that it holds a free range of `n` bytes, and return its
+index. A heap doubles, or grows to what `n` needs, up to the largest binding; then a
+heap is added, of the size of the first or what `n` needs. [`HeapExhausted`](@ref)
+when every binding holds a heap of the largest size.
+"""
+function makeroom!(d::WebGPUDevice, n::Int)
+    for (k, h) in enumerate(d.allocators)
+        need = tailstart(h) + n
+        need <= d.maxheapsize || continue
+        growheap!(d, k, min(d.maxheapsize, max(2 * h.size, need)))
+        return k
+    end
+    length(d.heaps) < d.maxheaps || throw(HeapExhausted(n, sum(freebytes, d.allocators),
+                                                         sum(h -> length(h.free), d.allocators)))
+    addheap!(d, min(d.maxheapsize, max(first(d.allocators).size, n + HEAP_ALIGN)))
+    return length(d.heaps)
+end
+
+"""Replace heap `k` by a copy of `size` bytes in the page. Offsets stay, so every heap pointer does."""
+function growheap!(d::WebGPUDevice, k::Int, size::Int)
+    grow!(d.allocators[k], size)
+    post(d, "growHeap", d.id, d.heaps[k], k - 1, size)
+    return nothing
+end
+
+"""Add a heap of `size` bytes and print every pipeline again for the new number of heaps."""
+function addheap!(d::WebGPUDevice, size::Int)
+    id = d.nbuffers += 1
+    push!(d.heaps, id)
+    push!(d.allocators, HeapAllocator(size))
+    post(d, "addHeap", d.id, id, size)
+    reprint!(d)
+    return nothing
 end
 
 """
@@ -190,6 +309,7 @@ end
 device_executor(d::WebGPUDevice) = get(d.info, :executor_url, nothing)
 
 function record_call!(d::WebGPUDevice, name, args)
+    lock(() -> track!(d.page, name, args), d.lock)
     recorder = get(d.info, :record_call, nothing)
     recorder === nothing || recorder(name, args)
     return nothing
@@ -229,20 +349,21 @@ function reported_matrix_shapes(info)
 end
 
 """
-`Mantle.webgpudevice(page; memory)`: `memory`, 1 GiB by default, is split into as
-few heaps as the device's storage binding and buffer sizes allow, at most one fewer
-than its storage buffers per shader stage (the arguments take one) and Lava's
-`WEBGPU_MAX_HEAPS`. Every kernel binds every heap. Set `max_heap_size` to limit
-each binding and `portable_compute=true` to use default WebGPU compute limits.
-For offline export, `record_call(name, args)` observes executor commands and
-receives inline shader sources. Set `max_canvas_scale` to cap render pixels per
-CSS pixel for interactive windows.
+`Mantle.webgpudevice(page)`: a device on the page's GPU. Its memory starts as one heap
+of `initial_heap_size` bytes and grows with what it holds: a heap grows up to the
+device's storage binding and buffer sizes (or `max_heap_size`), then heaps are added,
+up to one fewer than its storage buffers per shader stage (the arguments take one)
+and Lava's `WEBGPU_MAX_HEAPS`. Every kernel binds every heap. Set
+`portable_compute=true` to use default WebGPU compute limits. For offline export,
+`record_call(name, args)` observes executor commands and receives inline shader
+sources. Set `max_canvas_scale` to cap render pixels per CSS pixel for interactive
+windows.
 """
 function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-performance",
-                             memory::Integer = 2^30, max_canvas_scale::Union{Nothing,Real} = nothing,
+                             initial_heap_size::Integer = 64 << 20, max_canvas_scale::Union{Nothing,Real} = nothing,
                              max_heap_size::Integer = typemax(Int), portable_compute::Bool = false,
                              record_call = nothing)
-    max_heap_size >= HEAP_ALIGN || throw(ArgumentError("max_heap_size must be at least $HEAP_ALIGN bytes"))
+    max_heap_size >= 2 * HEAP_ALIGN || throw(ArgumentError("max_heap_size must be at least $(2 * HEAP_ALIGN) bytes"))
     if max_canvas_scale !== nothing
         isfinite(max_canvas_scale) && max_canvas_scale > 0 ||
             throw(ArgumentError("max_canvas_scale must be finite and positive"))
@@ -253,11 +374,7 @@ function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-perf
     perheap = min(Int(limits["maxStorageBufferBindingSize"]), Int(limits["maxBufferSize"]), max_heap_size)
     perheap = fld(perheap, HEAP_ALIGN) * HEAP_ALIGN
     maxheaps = min(Int(limits["maxStorageBuffersPerShaderStage"]) - 1, Lava.WEBGPU_MAX_HEAPS)
-    nheaps = cld(Int(memory), perheap)
-    nheaps <= maxheaps || throw(ArgumentError(
-        "$memory bytes need $nheaps heaps of at most $perheap bytes; this device binds $maxheaps"))
-    heapsize = cld(cld(Int(memory), nheaps), HEAP_ALIGN) * HEAP_ALIGN
-    heaps = collect(2:nheaps + 1)
+    heapsize = clamp(cld(Int(initial_heap_size), HEAP_ALIGN) * HEAP_ALIGN, 2 * HEAP_ALIGN, perheap)
     sub = Int(get(info, "subgroupSize", info["subgroupMaxSize"]))
     # Preserve the adapter's table. The cooperative-matrix gate also requires
     # a WGSL lowering for these operations.
@@ -265,14 +382,14 @@ function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-perf
                              Int(limits["maxComputeInvocationsPerWorkgroup"]), 0, 0,
                              NTuple{4,Int}[], reported_matrix_shapes(info), Mantle.Shaders.MatrixShapeRange[],
                              false, false, false, Int32)
-    d = WebGPUDevice(session, Int(info["id"]), heaps, 1, heapsize, [HeapAllocator(heapsize) for _ in heaps],
+    d = WebGPUDevice(session, Int(info["id"]), [2], 1, perheap, maxheaps, [HeapAllocator(heapsize)],
                      Tuple{Int, Int, Int}[], Int[], Threads.SpinLock(), info, caps, Dict(), Dict(), 0, ReentrantLock(),
                      Mantle.Pool(), Mantle.AccessCache(), Mantle.BufferLedger(), UInt64(0),
-                     Dict{String, Any}[], UInt8[], 0, nheaps + 1, nothing, false)
+                     Dict{String, Any}[], UInt8[], 0, 2, nothing, false, PageState())
     d.info[:executor_url] = executor
     record_call === nothing || (d.info[:record_call] = record_call)
     post(d, "createBuffer", d.id, d.args, ARGBUFFER)
-    post(d, "createHeaps", d.id, heaps, heapsize)
+    post(d, "createHeaps", d.id, d.heaps, heapsize)
     return d
 end
 
@@ -340,11 +457,11 @@ electron_args() = ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--igno
                    "--user-data-dir=$(mktempdir())"]
 
 """
-`Mantle.webgpudevice(; power, memory)`: a device on an Electron window of its own,
-which needs an Electron backend loaded (`using ElectronCall`) and is closed when
-the device is retired.
+`Mantle.webgpudevice(; power, show = true)`: a device on an Electron window of its
+own, which needs an Electron backend loaded (`using ElectronCall`) and is closed
+when the device is retired. `show = false` keeps the window hidden.
 """
-function Mantle.webgpudevice(; kw...)
+function Mantle.webgpudevice(; show::Bool = true, kw...)
     page = Ref{Bonito.Session}()
     app = Bonito.App() do session
         page[] = session
@@ -356,7 +473,7 @@ function Mantle.webgpudevice(; kw...)
     electron = backend.Application(; additional_electron_args = electron_args())
     window = nothing
     try
-        window = Bonito.HTTPServer.ElectronDisplay(; app = electron)
+        window = Bonito.HTTPServer.ElectronDisplay(; app = electron, options = Dict{String, Any}("show" => show))
         display(window, app)
         d = Mantle.webgpudevice(page[]; kw...)
         d.window = window
@@ -381,8 +498,8 @@ function close_device_display(window)
 end
 
 """
-`Device(WebGPUAPI())`: [`Mantle.webgpudevice`](@ref) on a window of its own, with the
-default memory. `select` is the adapter's power preference, `"high-performance"`
+`Device(WebGPUAPI())`: [`Mantle.webgpudevice`](@ref) on a window of its own.
+`select` is the adapter's power preference, `"high-performance"`
 (the default) or `"low-power"`.
 """
 function Mantle.makedevice(::WebGPUAPI, select, debug::Mantle.DebugConfig)
@@ -693,6 +810,8 @@ function Base.copyto!(dst::WebGPUArray{T}, doffs::Integer, src::Array{T}, soffs:
         bytes = Vector{UInt8}(undef, min(UPLOAD_CHUNK, total - at))
         unsafe_copyto!(pointer(bytes), Ptr{UInt8}(pointer(src, soffs)) + at, length(bytes))
         writeheap!(d, heapindex(dst), start + at, bytes)
+        # Pieces of 64 KiB and more are remembered, for `export!` to find in its sources.
+        length(bytes) >= 64 << 10 && lock(() -> (d.page.uploads[(heapindex(dst), start + at)] = length(bytes)), d.lock)
         Mantle.flush!(d)
     end
     return dst
@@ -877,6 +996,40 @@ struct ComputePipelineRequest
     wgsl::String
     digest::String
     generation_ms::Float64
+    heaps::Int                   # the heaps `wgsl` binds
+end
+
+"""The request again, for the device's heaps if one was added since it was printed."""
+function current(d::WebGPUDevice, req::ComputePipelineRequest)
+    heaps = length(d.heaps)
+    req.heaps == heaps && return req
+    s = d.page.shaders[req.id]
+    _, shader = generate_shader(s.kernel, s.arguments, s.items, heaps, s.linear, s.width)
+    return ComputePipelineRequest(req.key, req.id, req.layout, req.name, shader.source, shader.digest,
+                                  req.generation_ms, heaps)
+end
+
+"""
+Print every compute and render pipeline of the device again for its number of heaps,
+under the same ids, so recordings and cached entries keep working after a heap is added.
+"""
+function reprint!(d::WebGPUDevice)
+    heaps = length(d.heaps)
+    ids = sort!([id for (id, _) in values(d.pipelines)])
+    requests = map(ids) do id
+        s = d.page.shaders[id]
+        _, shader = generate_shader(s.kernel, s.arguments, s.items, heaps, s.linear, s.width)
+        Any[id, shader.digest, shader.source]
+    end
+    if !isempty(requests)
+        for (req, reply) in zip(requests, call(d, "createComputePipelines", d.id, requests))
+            check_compute_pipeline(reply, nameof(typeof(d.page.shaders[req[1]].kernel)), req[3])
+        end
+    end
+    for (pid, spec) in d.page.renders
+        createrender!(d, pid, spec)
+    end
+    return nothing
 end
 
 mutable struct ComputePipelineBatch
@@ -926,6 +1079,7 @@ function flush_compute_pipelines!(batch::ComputePipelineBatch)
     isempty(requests) && return nothing
     d = batch.device
     started = time_ns()
+    map!(req -> current(d, req), requests, requests)
     payload = map(requests) do req
         key = "$(length(d.heaps)):main:$(req.digest)"
         Any[req.id, req.digest, key in batch.cached ? nothing : req.wgsl]
@@ -1002,14 +1156,18 @@ page. A shader the page rejects is an error showing its compiler diagnostics.
         generate_shader(f, tt, items, heaps, linear, width)
     end
     wgsl = shader.source
-    id = lock(() -> (d.npipelines += 1), d.lock)
+    id = lock(d.lock) do
+        id = d.npipelines += 1
+        d.page.shaders[id] = ShaderSpec(f, tt, items, linear, width)
+        id
+    end
     browser_started = time_ns()
     generation_ms = (browser_started - started) / 1e6
     @debug "Submitting WGSL compute pipeline" pipeline=id kernel=nameof(typeof(f)) workgroup=items bytes=ncodeunits(wgsl) generation_seconds=generation_ms / 1e3
     if batch !== nothing
         # Bound both the transfer and how much generated source a plan retains.
         batch.bytes + ncodeunits(wgsl) > 2^20 && flush_compute_pipelines!(batch)
-        req = ComputePipelineRequest(key, id, layout, nameof(typeof(f)), wgsl, shader.digest, generation_ms)
+        req = ComputePipelineRequest(key, id, layout, nameof(typeof(f)), wgsl, shader.digest, generation_ms, heaps)
         push!(batch.requests, req)
         batch.bytes += ncodeunits(wgsl)
         length(batch.requests) >= 12 && flush_compute_pipelines!(batch)
@@ -1261,7 +1419,7 @@ Mantle.deviceaddress(::WebGPUDevice, blk::Union{HeapBlock, ReadbackBlock}) = add
 """A `KI.allocate`d array, or `nothing` when no free range of a heap holds it."""
 function Mantle.tryallocate(d::WebGPUDevice, ::Type{T}, dims::Dims) where {T}
     n = Mantle.checkedbytes(T, dims)
-    lock(() -> any(h -> any(r -> length(r) >= heapbytes(n), h.free), d.allocators), d.lock) || return nothing
+    heapbytes(n) <= heaproom(d) || return nothing
     return WebGPUArray{T}(d, dims)
 end
 
@@ -1271,34 +1429,43 @@ Mantle.rawfree(d::WebGPUDevice, blk::HeapBlock) =
     lock(() -> release!(d.allocators[blk.heap + 1], blk.offset, blk.nbytes), d.lock)
 
 """
-The budget the pool's blocks share (core subtracts what they reserve): the heaps,
-less what arrays outside the pool (`KI.allocate`) hold.
+The budget the pool's blocks share (core subtracts what they reserve): the heaps the
+device can grow to, less what arrays outside the pool (`KI.allocate`) hold. WebGPU
+does not tell the GPU's memory; a heap the GPU has no room for fails in the page.
 """
-Mantle.capacity(d::WebGPUDevice) = length(d.heaps) * d.heapsize - d.ledger.bytes[]
+Mantle.capacity(d::WebGPUDevice) = d.maxheaps * d.maxheapsize - d.ledger.bytes[]
 
 """Bytes no range of any heap is given to."""
 heapfree(d::WebGPUDevice) = lock(() -> sum(freebytes, d.allocators), d.lock)
-Mantle.maxalloc(d::WebGPUDevice) = d.heapsize - HEAP_ALIGN
-# Keep pool growth proportional on small heaps and avoid reserving oversized
-# blocks for each pool kind on larger adapters.
-Mantle.blocksize(d::WebGPUDevice) = min(d.heapsize ÷ 8, 64 << 20)
+
+"""The longest range a heap holds, or can hold once grown or added."""
+function heaproom(d::WebGPUDevice)
+    lock(d.lock) do
+        length(d.heaps) < d.maxheaps && return d.maxheapsize - HEAP_ALIGN
+        return maximum(h -> max(maximum(length, h.free; init = 0), d.maxheapsize - tailstart(h)), d.allocators)
+    end
+end
+
+Mantle.maxalloc(d::WebGPUDevice) = d.maxheapsize - HEAP_ALIGN
+# A block is only a heap range and the heaps grow on demand, so small blocks cost
+# nothing and keep the heaps (and an export's) close to the bytes in use.
+Mantle.blocksize(d::WebGPUDevice) = min(d.maxheapsize ÷ 8, 1 << 20)
 
 # A pool block occupies one contiguous range of one WebGPU heap. Report that
 # limit to placement so it can split an arena across several blocks.
 function Mantle.arenaroom(p::Mantle.Pool, d::WebGPUDevice, kind)
     lock(p.lock) do
-        span = lock(d.lock) do
-            maximum(h -> maximum(length, h.free; init = 0), d.allocators; init = 0)
-        end
+        span = heaproom(d)
         grow = span >= Mantle.blocksize(d) ? span : 0
         return max(Mantle.arenaof(p, kind).bytes, Mantle.largestfree(p, kind), grow)
     end
 end
 
-# Every heap is one of the GPU's buffers; together they are what the device may use.
+# Every heap is one of the GPU's buffers; together they are what the device uses.
 function Mantle.probe_device_memory_budget(d::WebGPUDevice)
-    total = length(d.heaps) * d.heapsize
-    return [(heap = 0, device_local = true, size = total, budget = total, usage = total - heapfree(d))]
+    total = lock(() -> sum(h -> h.size, d.allocators), d.lock)
+    budget = d.maxheaps * d.maxheapsize
+    return [(heap = 0, device_local = true, size = budget, budget, usage = total - heapfree(d))]
 end
 
 # The browser keeps its own shader cache.
@@ -1725,6 +1892,7 @@ end
 Mantle.closerun!(d::WebGPUDevice, pl::Mantle.Plan, ::Union{WebGPURun, Nothing}) = submitrun!(d, pl)
 
 include("graphics.jl")
+include("export.jl")
 
 function __init__()
     # A browser device needs an explicit session or Electron window. Listing

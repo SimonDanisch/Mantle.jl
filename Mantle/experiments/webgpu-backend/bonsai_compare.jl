@@ -14,7 +14,7 @@ const VK = Mantle.Device(Mantle.VulkanAPI())
 const TOKENS = BR.encode(BR.Bonsai2(CKPT; device = VK, loadweights = false, progress = false).tokenizer,
                          "The capital of France is")
 const REF = decode(VK, TOKENS; path = CKPT)
-const WG = Mantle.webgpudevice(; memory = 3 * 2^30)
+const WG = Mantle.webgpudevice()
 
 """The WebGPU run against Vulkan's: greedy tokens, and the largest logit difference per step."""
 function compare()

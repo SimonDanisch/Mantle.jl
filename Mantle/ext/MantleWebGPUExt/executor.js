@@ -417,17 +417,18 @@ function libraryPipeline(d, key) {
     return pipeline;
 }
 
+// `size` is one size for all heaps, or an array with one size per heap.
 export function createHeaps(id, ids, size, gateShaders, gates) {
     guarded(id, (d) => {
+        const sizes = Array.isArray(size) ? size : ids.map(() => size);
+        const largest = Math.max(...sizes);
         const unsupported = unsupportedCapabilities(d.device, { limits: {
-            maxBufferSize: size, maxStorageBufferBindingSize: size,
+            maxBufferSize: largest, maxStorageBufferBindingSize: largest,
         } });
         if (unsupported.length) throw new RangeError(unsupported.join(", "));
         d.gateShaders = gateShaders;
-        const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST |
-                      GPUBufferUsage.INDEX | GPUBufferUsage.INDIRECT;
-        d.heaps = ids.map((b) => {
-            const buf = d.device.createBuffer({ size, usage });
+        d.heaps = ids.map((b, k) => {
+            const buf = d.device.createBuffer({ size: sizes[k], usage: HEAP_USAGE });
             d.buffers.set(b, buf);
             return buf;
         });
@@ -436,6 +437,51 @@ export function createHeaps(id, ids, size, gateShaders, gates) {
         d.pipelineLayout = layout.pipeline;
         if (gates?.predicate !== undefined) d.gatePipeline = libraryPipeline(d, gates.predicate);
         if (gates?.counted !== undefined) d.countGatePipeline = libraryPipeline(d, gates.counted);
+    });
+}
+
+const HEAP_USAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST |
+                   GPUBufferUsage.INDEX | GPUBufferUsage.INDIRECT;
+
+// Forget the bind groups that hold the heaps' buffers.
+function rebind(d) {
+    d.bindGroups.clear();
+    d.gates.clear();
+}
+
+// Replace heap `heap` (buffer `bufid`) by a copy of `size` bytes. Offsets stay, so
+// heap pointers do; work submitted before reads the old buffer, which lives until it is done.
+export function growHeap(id, bufid, heap, size) {
+    guarded(id, (d) => {
+        const old = d.heaps[heap];
+        const buf = d.device.createBuffer({ size, usage: HEAP_USAGE });
+        const enc = d.device.createCommandEncoder();
+        enc.copyBufferToBuffer(old, 0, buf, 0, old.size);
+        d.device.queue.submit([enc.finish()]);
+        old.destroy();
+        d.heaps[heap] = buf;
+        d.buffers.set(bufid, buf);
+        rebind(d);
+    });
+}
+
+// Add a heap of `size` bytes as buffer `bufid`. Pipelines bind every heap, so Julia
+// builds them again for the new count; the gate shaders follow it here.
+export function addHeap(id, bufid, size) {
+    guarded(id, (d) => {
+        const buf = d.device.createBuffer({ size, usage: HEAP_USAGE });
+        d.buffers.set(bufid, buf);
+        d.heaps.push(buf);
+        const layout = heapLayouts(d.browserDevice, d.heaps.length);
+        d.computeLayout = layout.bindGroup;
+        d.pipelineLayout = layout.pipeline;
+        d.renderLayout = null;
+        if (d.computeLibrary === null) {
+            d.gateShaders = undefined;
+            d.gatePipeline = null;
+            d.countGatePipeline = null;
+        }
+        rebind(d);
     });
 }
 

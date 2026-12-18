@@ -15,7 +15,7 @@ const QUESTION = "In three sentences: why does a Vulkan compute shader need a pi
 
 """
 Load Bonsai on `dev` and answer `QUESTION`, greedy, timed. The device is the
-caller's (`Mantle.webgpudevice(; memory = 8 * 2^30)`), so it stays reachable when
+caller's (`Mantle.webgpudevice()`), so it stays reachable when
 this throws.
 """
 function answer(dev; max_tokens = 120)

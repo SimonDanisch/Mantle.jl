@@ -192,6 +192,7 @@ export supports_graphics, supports_geometry_stage, supports_tessellation, suppor
 export supports_procedural_traversal, supports_hwtlas, supports_float64, supports_int64_atomics
 export batchqueue
 export defaultbackend, availablebackends, eachbackend, register_backend!, webgpudevice
+public export!
 export devicearray
 export bind_textures
 

@@ -666,5 +666,31 @@ else
 end
 end
 
+# The WebGPU device runs in a hidden Electron window, in a child with a deadline
+# for the same reason as the windows above: a page that never answers blocks.
+if Sys.islinux() && !haskey(ENV, "DISPLAY") && !haskey(ENV, "WAYLAND_DISPLAY")
+    @info "WebGPU tests skipped: no display for Electron"
+else
+@testset "WebGPU (separate process)" begin
+    log = joinpath(mktempdir(), "webgpu.log")
+    child = """using Test
+        @testset "test_webgpu.jl" begin
+            include($(repr(joinpath(@__DIR__, "test_webgpu.jl"))))
+        end"""
+    cmd = `$(Base.julia_cmd()) --project=$(Base.active_project()) -e $child`
+    proc = run(pipeline(cmd; stdout = log, stderr = log, append = true); wait = false)
+    deadline = time() + 900
+    while process_running(proc) && time() < deadline
+        sleep(1)
+    end
+    blocked = process_running(proc)
+    blocked && kill(proc, Base.SIGKILL)
+    wait(proc)
+    ok = !blocked && success(proc)
+    ok || println(read(log, String))
+    @test ok
+end
+end
+
 save_test_inventory("suite"; check_unrecorded = TEST_LAVAPIPE || TEST_METAL)
 end  # @testset "Mantle.jl"

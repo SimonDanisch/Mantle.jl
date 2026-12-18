@@ -245,10 +245,6 @@ function raster_pipeline(d::WebGPUDevice, p::Mantle.GraphicsPipeline, colors, de
     hit = lock(() -> get(d.renderpipelines, key, nothing), d.lock)
     hit === nothing || return hit
 
-    heaps = length(d.heaps)
-    vert, vlayout = raster_shader(vfn, vtt, :vertex; flip_y, heaps)
-    frag, flayout = isempty(colors) ? (nothing, nothing) :
-                    raster_shader(ffn, ftt, :fragment; flip_y, heaps)
     targets = [color_target(format, Mantle.attachmentblend(p.blend, i, endswith(format, "uint")))
                for (i, format) in enumerate(colors)]
     depthstate = depth === nothing ? nothing :
@@ -257,17 +253,30 @@ function raster_pipeline(d::WebGPUDevice, p::Mantle.GraphicsPipeline, colors, de
     primitive = Dict("topology" => primitive_name(p.topology), "cullMode" => cull_mode(p.cull),
                      "frontFace" => (flip_y ? "cw" : "ccw"))
     indexed && endswith(primitive["topology"], "strip") && (primitive["stripIndexFormat"] = "uint32")
+    spec = RenderSpec(vfn, vtt, isempty(colors) ? nothing : ffn, ftt, flip_y,
+                      Any[targets, depthstate, primitive, Lava.WEBGPU_FRAGMENT_ARGS_BINDING, String[textures...]])
     pid = lock(() -> (d.npipelines += 1), d.lock)
-    result = call(d, "createRenderPipeline", d.id, pid, vert, frag, targets, depthstate, primitive,
-                  Lava.WEBGPU_FRAGMENT_ARGS_BINDING, String[textures...])
+    entry = (pid, createrender!(d, pid, spec)...)
+    lock(d.lock) do
+        d.page.renders[pid] = spec
+        d.renderpipelines[key] = entry
+    end
+    return entry
+end
+
+"""Print `spec`'s shaders for the device's heaps and build them as render pipeline `pid` of the page; their argument layouts."""
+function createrender!(d::WebGPUDevice, pid::Int, spec::RenderSpec)
+    heaps = length(d.heaps)
+    vert, vlayout = raster_shader(spec.vertex, spec.vtt, :vertex; spec.flip_y, heaps)
+    frag, flayout = spec.fragment === nothing ? (nothing, nothing) :
+                    raster_shader(spec.fragment, spec.ftt, :fragment; spec.flip_y, heaps)
+    result = call(d, "createRenderPipeline", d.id, pid, vert, frag, spec.request...)
     if !result["ok"]
         msgs = join(("$(m["stage"]) line $(m["line"]):$(m["column"]) $(m["message"])"
                      for m in result["messages"]), "\n")
         error("the page rejected a WebGPU render pipeline:\n$msgs")
     end
-    entry = (pid, vlayout, flayout)
-    lock(() -> (d.renderpipelines[key] = entry), d.lock)
-    return entry
+    return vlayout, flayout
 end
 
 shaderargs(d, args) = Mantle.argwise(a -> KI.argconvert(d, Mantle.resolve(d, a)), args)

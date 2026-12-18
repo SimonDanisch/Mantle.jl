@@ -93,16 +93,38 @@ and workloads. Empty when none is usable."""
 eachbackend() = [b for b in (e.probe() for e in BACKEND_PROBES) if b !== nothing]
 
 """
-    webgpudevice(page; power = "high-performance", memory = 2^30) -> Device
-    webgpudevice(; power, memory) -> Device
+    webgpudevice(page; power = "high-performance") -> Device
+    webgpudevice(; power, show = true) -> Device
 
 A device on the WebGPU of a web page: `page` is the page's `Bonito.Session` (an
 Electron window or a browser tab); without one, the device opens an Electron
-window of its own. `power` picks the adapter (`"high-performance"` or
-`"low-power"`); `memory` is the bytes of device memory, every array lives in it.
+window of its own, hidden with `show = false`. `power` picks the adapter
+(`"high-performance"` or `"low-power"`). Its memory grows with what it holds.
 Implemented by Mantle's WebGPU extension, which loads with Bonito.
 """
 function webgpudevice end
 
 """Run `f()` and collect its WebGPU shader requests for `precompile`."""
 function capture_webgpu_workload end
+
+"""
+    export!(dir, plan; inputs = (;), outputs = (;), sources = Dict(), chunk = 16 << 20) -> dir
+
+Write `plan` of a WebGPU device to `dir` as a program a web page runs without Julia:
+`loadGraph(url)` of `dir/graph.js` returns the graph, and its `run(inputs)` repeats
+one `run!` of the plan. `inputs` and `outputs` name arrays the plan reads and writes:
+a run writes the inputs it is given, the others keep their values, and `fetch(name)`
+reads an output. Parts of the plan that run only sometimes go in gated regions
+([`repeat!`](@ref) with a count the inputs set), and results such a part keeps
+between runs in a `Buffer`. The device's memory at the call, sized to what is in
+use, is the program's memory when the page loads it. It goes to gzipped files of at
+most `chunk` bytes, without long runs of zeros. A piece uploaded to the device whose
+SHA-256 is a key of `sources` is fetched from where its value says instead:
+`(; url, start, size)` for bytes of a file a server returns by range, with
+`archive = (; member, member_size, sha256)` for bytes of a member of a gzipped tar.
+The page checks the bytes it gets against the digest.
+
+Exporting again from another adapter adds a bake for it to `dir`; the page takes the
+first bake its adapter supports. Implemented by Mantle's WebGPU extension.
+"""
+function export! end

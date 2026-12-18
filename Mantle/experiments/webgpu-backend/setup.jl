@@ -11,6 +11,5 @@ if Sys.islinux() && !haskey(ENV, "DISPLAY")
 end
 Sys.islinux() && (ENV["FONTCONFIG_FILE"] = joinpath(@__DIR__, "fonts.conf"))
 
-# Two heaps, so every kernel goes through the heap switch (`heaps.jl` puts arrays in both).
-const dev = Mantle.webgpudevice(; memory = 3 * 2^30)
+const dev = Mantle.webgpudevice()
 println(Mantle.devicename(dev))
