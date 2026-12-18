@@ -129,6 +129,8 @@ function intrinsic_usage(::VulkanAPI, name::Symbol)
     s = String(name)
     # Only keeps a parameter alive through LLVM; the emitter drops the call.
     startswith(s, "_lava_keepparam_") && return NOTOUCH
+    # GLSL.std.450 scalar math without an LLVM intrinsic (`tan`, `atan2`, ...).
+    startswith(s, "_lava_glsl_") && return NOTOUCH
     # `Shaders.bounded_store!`, a store until Lava lowers it after structurization.
     startswith(s, "_lava_bounded_store_") && return WRITE
     op = if startswith(s, "_lava_coopmat_")
