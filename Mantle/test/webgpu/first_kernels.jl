@@ -46,7 +46,7 @@ end
 @testset "WebGPU placement uses contiguous heap space" begin
     ext = Base.get_extension(Mantle, :MantleWebGPUExt)
     # Heaps that cannot grow, so the room is what is left once every binding holds one.
-    small = Mantle.webgpudevice(; show = false, initial_heap_size = 8 << 20, max_heap_size = 8 << 20)
+    small = testdevice(; initial_heap_size = 8 << 20, max_heap_size = 8 << 20)
     pool = Mantle.Pool()
     kind = Mantle.Buffers()
     span = Mantle.blocksize(small)

@@ -34,6 +34,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libvulkan1 xauth xvfb
+      - name: Allow Chromium's sandbox
+        if: matrix.backend == 'vulkan'
+        # Ubuntu 24.04 blocks the unprivileged user namespaces the sandbox of the
+        # WebGPU tests' Electron window needs.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Install Vulkan validation layer
         if: matrix.backend == 'vulkan'
         run: |
@@ -71,8 +76,6 @@ jobs:
           JULIA_NUM_THREADS: '4'
           JULIA_TEST_RECORD_PASSES: ${{ matrix.julia == '1.13' && 'true' || 'false' }}
           MANTLE_TEST_INVENTORY: ${{ matrix.julia == '1.13' && format('{0}/mantle-tests', runner.temp) || '' }}
-          # Electron aborts on the Ubuntu runners: its SUID sandbox helper is not set up there.
-          MANTLE_TEST_WEBGPU: ${{ matrix.backend == 'vulkan' && '0' || '1' }}
         run: |
           set --
           if [ "${{ matrix.backend }}" = vulkan ]; then

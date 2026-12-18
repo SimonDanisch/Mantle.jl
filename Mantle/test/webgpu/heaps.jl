@@ -30,7 +30,7 @@ end
 
 @testset "heaps" begin
     # Heaps that cannot grow: what does not fit heap 0 goes to a new heap.
-    hdev = Mantle.webgpudevice(; show = false, initial_heap_size = 64 << 20, max_heap_size = 64 << 20)
+    hdev = testdevice(; initial_heap_size = 64 << 20, max_heap_size = 64 << 20)
     @test length(hdev.heaps) == 1
     n = 10_000
     x = Mantle.devicearray(hdev, Float32.(1:n))           # heap 0

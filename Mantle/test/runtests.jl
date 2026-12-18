@@ -668,17 +668,17 @@ end
 
 # The WebGPU device runs in a hidden Electron window, in a child with a deadline
 # for the same reason as the windows above: a page that never answers blocks.
-# It needs a display on Linux; `MANTLE_TEST_WEBGPU=0` skips it where Electron
-# cannot start.
-webgpu_electron = get(ENV, "MANTLE_TEST_WEBGPU", "1") != "0" &&
-                  !(Sys.islinux() && !haskey(ENV, "DISPLAY") && !haskey(ENV, "WAYLAND_DISPLAY"))
+# It needs a display on Linux. The Lavapipe run has no GPU, so Chromium uses its
+# software adapter there.
+webgpu_electron = !(Sys.islinux() && !haskey(ENV, "DISPLAY") && !haskey(ENV, "WAYLAND_DISPLAY"))
 test_capability("WebGPU (separate process)", webgpu_electron, "WebGPU in an Electron window") do
     log = joinpath(mktempdir(), "webgpu.log")
     child = """using Test
         @testset "test_webgpu.jl" begin
             include($(repr(joinpath(@__DIR__, "test_webgpu.jl"))))
         end"""
-    cmd = `$(Base.julia_cmd()) --project=$(Base.active_project()) -e $child`
+    adapter = TEST_LAVAPIPE ? ["--swiftshader"] : String[]
+    cmd = `$(Base.julia_cmd()) --project=$(Base.active_project()) -e $child -- $adapter`
     proc = run(pipeline(cmd; stdout = log, stderr = log, append = true); wait = false)
     deadline = time() + 900
     while process_running(proc) && time() < deadline

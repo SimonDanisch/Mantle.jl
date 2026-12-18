@@ -451,17 +451,21 @@ Mantle.submissions(d::WebGPUDevice) = d.submissions
 """
 Chromium switches for WebGPU in an Electron window: the unsafe-WebGPU flag enables the
 `chromium-experimental-*` features (subgroup matrix), Vulkan is off by default on
-Linux, and the GPU blocklist would hide some Linux drivers.
+Linux, and the GPU blocklist would hide some Linux drivers. A named `adapter` is
+passed as `--use-webgpu-adapter`.
 """
-electron_args() = ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--ignore-gpu-blocklist",
-                   "--user-data-dir=$(mktempdir())"]
+electron_args(::Nothing) = ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--ignore-gpu-blocklist",
+                            "--user-data-dir=$(mktempdir())"]
+electron_args(adapter::AbstractString) = push!(electron_args(nothing), "--use-webgpu-adapter=$adapter")
 
 """
-`Mantle.webgpudevice(; power, show = true)`: a device on an Electron window of its
-own, which needs an Electron backend loaded (`using ElectronCall`) and is closed
-when the device is retired. `show = false` keeps the window hidden.
+`Mantle.webgpudevice(; power, show = true, adapter = nothing)`: a device on an
+Electron window of its own, which needs an Electron backend loaded
+(`using ElectronCall`) and is closed when the device is retired. `show = false`
+keeps the window hidden. `adapter = "swiftshader"` selects Chromium's software
+adapter, for machines without a GPU.
 """
-function Mantle.webgpudevice(; show::Bool = true, kw...)
+function Mantle.webgpudevice(; show::Bool = true, adapter::Union{Nothing, AbstractString} = nothing, kw...)
     page = Ref{Bonito.Session}()
     app = Bonito.App() do session
         page[] = session
@@ -470,7 +474,7 @@ function Mantle.webgpudevice(; show::Bool = true, kw...)
     # This display communicates through Bonito's connection to the page.
     # ElectronCall can use its default isolated renderer and preload bridge.
     backend = Bonito.HTTPServer.current_electron()
-    electron = backend.Application(; additional_electron_args = electron_args())
+    electron = backend.Application(; additional_electron_args = electron_args(adapter))
     window = nothing
     try
         window = Bonito.HTTPServer.ElectronDisplay(; app = electron, options = Dict{String, Any}("show" => show))

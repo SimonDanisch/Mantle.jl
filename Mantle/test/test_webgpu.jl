@@ -10,8 +10,12 @@ import KernelAbstractions as KA
 
 const WGPU = Base.get_extension(Mantle, :MantleWebGPUExt)
 
+# `--swiftshader` runs every device on Chromium's software adapter (CI runners have no GPU).
+const ADAPTER = "--swiftshader" in ARGS ? "swiftshader" : nothing
+testdevice(; kw...) = Mantle.webgpudevice(; show = false, adapter = ADAPTER, kw...)
+
 # Kernels, arrays, atomics, heaps and grids on one device, which the files use as `dev`.
-const dev = Mantle.webgpudevice(; show = false)
+const dev = testdevice()
 @testset "WebGPU backend on $(Mantle.devicename(dev))" begin
     for f in ("first_kernels.jl", "atomics.jl", "arrays.jl", "heaps.jl", "grids.jl")
         include(joinpath(@__DIR__, "webgpu", f))
@@ -88,7 +92,7 @@ function servedir(dir)
 end
 
 @testset "WebGPU heaps grow with what they hold" begin
-    d = Mantle.webgpudevice(; show = false, initial_heap_size = 1 << 20, max_heap_size = 2 << 20)
+    d = testdevice(; initial_heap_size = 1 << 20, max_heap_size = 2 << 20)
     try
         n = 1000
         xh, wh = rand(Float32, n), rand(Float32, n)
@@ -168,7 +172,7 @@ function inpage(d, url, code)
 end
 
 @testset "WebGPU export! and graph.js" begin
-    d = Mantle.webgpudevice(; show = false, portable_compute = true)
+    d = testdevice(; portable_compute = true)
     dir = mktempdir()
     server = servedir(dir)
     try
@@ -235,7 +239,7 @@ end
 end
 
 @testset "WebGPU export! references bytes where they are" begin
-    d = Mantle.webgpudevice(; show = false)
+    d = testdevice()
     dir = mktempdir()
     server = servedir(dir)
     try
@@ -270,7 +274,7 @@ end
 end
 
 @testset "WebGPU export! refuses what a page cannot run" begin
-    d = Mantle.webgpudevice(; show = false)
+    d = testdevice()
     try
         # Render passes are not part of an exported graph.
         @test_throws ArgumentError Mantle.export!(mktempdir(), drawplan(d).pl)
