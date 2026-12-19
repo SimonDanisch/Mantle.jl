@@ -262,6 +262,9 @@ function forget_freed!(r::Residency, allocation)
     return nothing
 end
 
+"""Whether a removal waits for a drain ([`forget_after_drain!`](@ref))."""
+removals_pending(r::Residency) = (@atomic r.retired) !== nothing
+
 """
     forget_drained!(r) -> r
 

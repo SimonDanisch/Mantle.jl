@@ -10,6 +10,7 @@
 # A third owner frees before collection: a `KI.allocate` array a launch made resident.
 # Its membership has to end at the next synchronize, or the set keeps the memory until a
 # garbage collection; MantleBLAS' tests ran out of GPU memory that way after a 10 GB case.
+# An allocation that would not fit beside the freed members waits for the device first.
 
 using Test, Mantle, Metal
 import KernelInterface as KI
@@ -82,5 +83,21 @@ end
     KI.unsafe_free!(a)
     @test haskey(r.members, key) == MB.has_residency_set(r)
     KI.synchronize(d)
+    @test !haskey(r.members, key)
+end
+
+@testset "Metal: an allocation past the working set first drops freed members" begin
+    d = Mantle.Device(MetalBackend())
+    r = Mantle.residency(d)
+    a = KI.allocate(d, Float32, (1024,))
+    key = UInt(pointer(a.data[].buffer))
+    KI.@launch d ndrange=1024 residency_setone!(a)
+    KI.synchronize(d)
+    KI.unsafe_free!(a)
+    # Room left: nothing waits, and the freed buffer stays until a drain.
+    Mantle.makeroom!(d, 0)
+    @test haskey(r.members, key) == MB.has_residency_set(r)
+    # Past the working set: the wait takes it out.
+    Mantle.makeroom!(d, Int(d.dev.recommendedMaxWorkingSetSize))
     @test !haskey(r.members, key)
 end
