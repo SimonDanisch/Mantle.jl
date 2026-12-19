@@ -71,7 +71,7 @@ end
             M.waitidle(dev)
             Array(dst) == Float32[i + (i - 1) % 4 for i in 1:64]
         end
-        @test_known_broken test_virtual_gpu(dev) "Metal local object-data pointers return invalid data on the virtual GPU" all(output_matches)
+        @test_known_broken (test_virtual_gpu(dev) || !test_heap_objects(dev)) "Metal reads zeros from heap objects (JuliaGPU/Metal.jl#1229)" all(output_matches)
     finally
         M.unsafe_free!(dst)
         M.unsafe_free!(src)

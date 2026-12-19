@@ -42,6 +42,7 @@ end
 test_virtual_gpu(device) = false
 test_gpu_logging(device) = true
 test_indirect_residency(device) = true
+test_heap_objects(device) = true
 
 if :metal in Mantle.availablebackends()
     include(joinpath(@__DIR__, "metal", "capabilities.jl"))
