@@ -247,6 +247,22 @@ function forget_after_drain!(r::Residency, allocation, generation::Int = 0)
 end
 
 """
+    forget_freed!(r, allocation)
+
+End the membership `allocation` has now, after the next drain, for an owner that frees it
+before its collection (`unsafe_free!`). Until then the set holds the allocation, so it is
+not freed. Not a member, nothing changes: once freed, its address may go to a later member.
+Called from a finalizer it does nothing: the owner given to [`resident!`](@ref) is collected
+too, and its finalizer ends the membership.
+"""
+function forget_freed!(r::Residency, allocation)
+    (r.set === nothing || GC.in_finalizer()) && return nothing
+    gen = Base.@lock r.lock get(r.members, UInt(pointer(allocation)), 0)
+    gen == 0 || forget_after_drain!(r, allocation, gen)
+    return nothing
+end
+
+"""
     forget_drained!(r) -> r
 
 Remove what [`forget_after_drain!`](@ref) queued. The caller has seen the device finish every

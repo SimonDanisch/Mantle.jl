@@ -1034,10 +1034,15 @@ end
     ownedarray(dev, buf, T, dims) -> MtlArray
 
 An array over a buffer [`newbuffer`](@ref) made, which releases it through
-[`freebuffer`](@ref) when the array is freed or collected.
+[`freebuffer`](@ref) when the array is freed or collected. A launch that took it made it
+resident (`KI.argconvert`); freed, it leaves the set after the next drain, which frees it.
 """
 function ownedarray(d::MetalDevice, buf::MTL.MTLBuffer, ::Type{T}, dims::Dims{N}) where {T,N}
-    ref = GPUArrays.DataRef(m -> freebuffer(d, m.buffer), Metal.Managed(buf))
+    r = residency(d)
+    ref = GPUArrays.DataRef(Metal.Managed(buf)) do m
+        MetalBindings.forget_freed!(r, m.buffer)
+        freebuffer(d, m.buffer)
+    end
     a = MtlArray{T,N}(ref, dims)
     # The array took its own reference; this one was only for building it.
     GPUArrays.unsafe_free!(ref)

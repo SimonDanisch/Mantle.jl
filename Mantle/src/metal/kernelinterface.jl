@@ -22,8 +22,9 @@ function KI.allocate(d::MetalDevice, ::Type{T}, dims::Tuple; unified::Union{Noth
     storage = something(unified, false) ? Metal.SharedStorage : Metal.DefaultStorageMode
     return ownedarray(d, newbuffer(d, bytes; storage), T, dims)
 end
-# As `KA.synchronize(::LavaDevice)`: the device's default channel.
-KI.synchronize(d::MetalDevice) = (flush!(batchqueue(d)); nothing)
+# As `KA.synchronize(::LavaDevice)`: the device's default channel. Through `waitidle`, so
+# what was freed meanwhile also leaves the residency set and its memory goes back.
+KI.synchronize(d::MetalDevice) = (waitidle(d.queue); nothing)
 KI.copyto!(d::MetalDevice, dest, src) =
     Metal.global_queue!(() -> KI.copyto!(metalbackend(d), dest, src), batchqueue(d))
 KI.versioninfo(io::IO, d::MetalDevice) = KI.versioninfo(io, metalbackend(d))

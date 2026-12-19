@@ -6,9 +6,20 @@
 # new buffer there joins the set; the queued removal must not end that one. It did: a
 # removal named only the address, and in RayDemo's benchmark the scene rendered after
 # two others lost its mesh under hardware traversal.
+#
+# A third owner frees before collection: a `KI.allocate` array a launch made resident.
+# Its membership has to end at the next synchronize, or the set keeps the memory until a
+# garbage collection; MantleBLAS' tests ran out of GPU memory that way after a 10 GB case.
 
 using Test, Mantle, Metal
+import KernelInterface as KI
 const MB = Mantle.MetalBindings
+
+function residency_setone!(a)
+    i = KI.get_global_id().x
+    i <= length(a) && (@inbounds a[i] = 1f0)
+    return nothing
+end
 
 @testset "Metal: a queued removal ends only the membership it was queued for" begin
     dev = Metal.device()
@@ -53,4 +64,23 @@ end
     MB.forget_drained!(r)
     @test !haskey(r.members, key)
     Metal.free(buf)
+end
+
+@testset "Metal: a freed scratch array leaves the set at the next synchronize" begin
+    d = Mantle.Device(MetalBackend())
+    r = Mantle.residency(d)
+    a = KI.allocate(d, Float32, (1024,))
+    buf = a.data[].buffer
+    key = UInt(pointer(buf))
+    # Not a member until a launch takes it.
+    @test !haskey(r.members, key)
+    KI.@launch d ndrange=1024 residency_setone!(a)
+    KI.synchronize(d)
+    # A virtual GPU has no set, and nothing joins one.
+    @test haskey(r.members, key) == MB.has_residency_set(r)
+    @test all(==(1f0), Array(a))
+    KI.unsafe_free!(a)
+    @test haskey(r.members, key) == MB.has_residency_set(r)
+    KI.synchronize(d)
+    @test !haskey(r.members, key)
 end
