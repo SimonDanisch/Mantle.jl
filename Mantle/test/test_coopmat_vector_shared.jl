@@ -33,10 +33,10 @@ const U4 = NTuple{4,VecElement{UInt32}}
     copyto!(pointer(out), 1, TS, AcceleratedMatrix{Float16,TS,TS,MatrixA}(dst, 2, 2 * (TS ÷ 8)))
 end
 
-@testset "cooperative matrix through shared uvec4 arrays" begin
-    c = Mantle.caps(TESTBACKEND)
-    TS = c.tile
-    if Mantle.supports(c, Mantle.MatrixShape(Float16, Float32, TS, TS, TS, Mantle.SubgroupScope()))
+let c = Mantle.caps(TESTBACKEND), TS = c.tile
+    test_capability("cooperative matrix through shared uvec4 arrays",
+                    Mantle.supports(c, Mantle.MatrixShape(Float16, Float32, TS, TS, TS, Mantle.SubgroupScope())),
+                    "cooperative matrices") do
         WG = c.coopmatsubgroup
         tile = Float16.(reshape(1:(TS * TS), TS, TS) ./ 64)
         inp = Mantle.devicearray(TESTBACKEND, collect(reinterpret(UInt32, vec(tile))))
