@@ -95,9 +95,9 @@ end
     KI.synchronize(d)
     KI.unsafe_free!(a)
     # Room left: nothing waits, and the freed buffer stays until a drain.
-    Mantle.makeroom!(d, 0)
+    Mantle.releasefreed!(d, 0)
     @test haskey(r.members, key) == MB.has_residency_set(r)
     # Past the working set: the wait takes it out.
-    Mantle.makeroom!(d, Int(d.dev.recommendedMaxWorkingSetSize))
+    Mantle.releasefreed!(d, Int(d.dev.recommendedMaxWorkingSetSize))
     @test !haskey(r.members, key)
 end

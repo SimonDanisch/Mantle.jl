@@ -1016,7 +1016,7 @@ A buffer of `dev`'s own outside its pool, in its [`ledger`](@ref) until
 collects garbage under memory pressure and retries an out-of-memory once.
 """
 function newbuffer(d::MetalDevice, bytes::Integer; storage = Metal.SharedStorage)
-    makeroom!(d, bytes)
+    releasefreed!(d, bytes)
     # `Int`: Metal's sizes are `NSUInteger`, and `Metal.alloc` adds the size to its
     # `Int` statistics atomically, which throws for a `UInt64`.
     buf = Metal.alloc(d.dev, Int(bytes); storage)
@@ -1025,7 +1025,7 @@ function newbuffer(d::MetalDevice, bytes::Integer; storage = Metal.SharedStorage
 end
 
 """
-    makeroom!(dev, bytes)
+    releasefreed!(dev, bytes)
 
 Before allocating `bytes`: if that takes the device past its working set while buffers
 freed since the last drain are still in the residency set, wait for the device, which
@@ -1033,7 +1033,7 @@ takes them out ([`MetalBindings.forget_freed!`](@ref)). A command buffer has eve
 of the set resident, so until then they count against the working set, and one past it
 fails with "Insufficient Memory".
 """
-function makeroom!(d::MetalDevice, bytes::Integer)
+function releasefreed!(d::MetalDevice, bytes::Integer)
     MetalBindings.removals_pending(residency(d)) || return nothing
     mtl::MTL.MTLDevice = d.dev
     Int(mtl.currentAllocatedSize) + bytes > Int(mtl.recommendedMaxWorkingSetSize) || return nothing
