@@ -79,12 +79,13 @@ Metal.@device_override @inline Shaders.coopmat_load(
 
 # A tile in an array of vectors, as Lava takes it: `W`-wide vectors of `T` or 16-byte
 # `uvec4`s (MantleBLAS stages half tiles through those), offset and stride counted in
-# vectors. The simdgroup load addresses `T`s, so both are scaled to them.
+# vectors. The simdgroup load addresses `T`s, so both are scaled to them. `T<:Number`
+# keeps these apart from the methods above, where the array holds `T` itself.
 @inline elementpointer(::Type{T}, p::Core.LLVMPtr{S,A}) where {T,S,A} = reinterpret(Core.LLVMPtr{T,A}, p)
 @inline pervector(::Type{S}, ::Type{T}) where {S,T} = sizeof(S) ÷ sizeof(T)
 Metal.@device_override @inline Shaders.coopmat_load(
         ::Type{CoopMatrix{T,8,8,U,SubgroupScope}}, src::Metal.MtlDeviceArray{S}, offset::Integer,
-        stride::Integer, rowmajor::Val = Val(false)) where {T,U,S<:NTuple{<:Any,VecElement}} =
+        stride::Integer, rowmajor::Val = Val(false)) where {T<:Number,U,S<:NTuple{<:Any,VecElement}} =
     Shaders.coopmat_load(SimdgroupCoop{T,U}, elementpointer(T, pointer(src)),
                          (offset - 1) * pervector(S, T) + 1, stride * pervector(S, T), rowmajor)
 
@@ -101,7 +102,7 @@ Metal.@device_override @inline Shaders.coopmat_store(
     Shaders.coopmat_store(pointer(dst), offset, stride, m, rowmajor)
 Metal.@device_override @inline Shaders.coopmat_store(
         dst::Metal.MtlDeviceArray{S}, offset::Integer, stride::Integer,
-        m::CoopMatrix{T,8,8,<:Any,SubgroupScope}, rowmajor::Val = Val(false)) where {T,S<:NTuple{<:Any,VecElement}} =
+        m::CoopMatrix{T,8,8,<:Any,SubgroupScope}, rowmajor::Val = Val(false)) where {T<:Number,S<:NTuple{<:Any,VecElement}} =
     Shaders.coopmat_store(elementpointer(T, pointer(dst)), (offset - 1) * pervector(S, T) + 1,
                           stride * pervector(S, T), m, rowmajor)
 
