@@ -14,10 +14,10 @@ const WGPU = Base.get_extension(Mantle, :MantleWebGPUExt)
 const ADAPTER = "--swiftshader" in ARGS ? "swiftshader" : nothing
 testdevice(; kw...) = Mantle.webgpudevice(; show = false, adapter = ADAPTER, kw...)
 
-# Kernels, arrays, atomics, heaps and grids on one device, which the files use as `dev`.
+# Kernels, arrays, atomics, heaps, grids and fragment depth on one device, which the files use as `dev`.
 const dev = testdevice()
 @testset "WebGPU backend on $(Mantle.devicename(dev))" begin
-    for f in ("first_kernels.jl", "atomics.jl", "arrays.jl", "heaps.jl", "grids.jl")
+    for f in ("first_kernels.jl", "atomics.jl", "arrays.jl", "heaps.jl", "grids.jl", "fragment_depth.jl")
         include(joinpath(@__DIR__, "webgpu", f))
     end
 end
