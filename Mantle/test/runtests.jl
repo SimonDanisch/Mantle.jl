@@ -462,6 +462,7 @@ foreachbackend(joinpath(@__DIR__, "test_bar_memcpy_sync.jl"))
 
 foreachbackend(joinpath(@__DIR__, "test_coopmat_gemm_subgroup.jl"))
 foreachbackend(joinpath(@__DIR__, "test_coopmat_shape.jl"))
+foreachbackend(joinpath(@__DIR__, "test_coopmat_vector_shared.jl"))
 foreachbackend(joinpath(@__DIR__, "test_tensor_view_phi.jl"))
 
 foreachbackend(joinpath(@__DIR__, "test_aabb_blas_overlap.jl"))

@@ -77,6 +77,17 @@ Metal.@device_override @inline Shaders.coopmat_load(
         stride::Integer, rowmajor::Val = Val(false)) where {T,U} =
     Shaders.coopmat_load(SimdgroupCoop{T,U}, pointer(src), offset, stride, rowmajor)
 
+# A tile in an array of vectors, as Lava takes it: `W`-wide vectors of `T` or 16-byte
+# `uvec4`s (MantleBLAS stages half tiles through those), offset and stride counted in
+# vectors. The simdgroup load addresses `T`s, so both are scaled to them.
+@inline elementpointer(::Type{T}, p::Core.LLVMPtr{S,A}) where {T,S,A} = reinterpret(Core.LLVMPtr{T,A}, p)
+@inline pervector(::Type{S}, ::Type{T}) where {S,T} = sizeof(S) ÷ sizeof(T)
+Metal.@device_override @inline Shaders.coopmat_load(
+        ::Type{CoopMatrix{T,8,8,U,SubgroupScope}}, src::Metal.MtlDeviceArray{S}, offset::Integer,
+        stride::Integer, rowmajor::Val = Val(false)) where {T,U,S<:NTuple{<:Any,VecElement}} =
+    Shaders.coopmat_load(SimdgroupCoop{T,U}, elementpointer(T, pointer(src)),
+                         (offset - 1) * pervector(S, T) + 1, stride * pervector(S, T), rowmajor)
+
 Metal.@device_override @inline function Shaders.coopmat_store(
         dst::Core.LLVMPtr{T}, offset::Integer, stride::Integer,
         m::CoopMatrix{T,8,8,<:Any,SubgroupScope}, rowmajor::Val = Val(false)) where {T}
@@ -88,6 +99,11 @@ Metal.@device_override @inline Shaders.coopmat_store(
         dst::Metal.MtlDeviceArray{T}, offset::Integer, stride::Integer,
         m::CoopMatrix{T,8,8,<:Any,SubgroupScope}, rowmajor::Val = Val(false)) where {T} =
     Shaders.coopmat_store(pointer(dst), offset, stride, m, rowmajor)
+Metal.@device_override @inline Shaders.coopmat_store(
+        dst::Metal.MtlDeviceArray{S}, offset::Integer, stride::Integer,
+        m::CoopMatrix{T,8,8,<:Any,SubgroupScope}, rowmajor::Val = Val(false)) where {T,S<:NTuple{<:Any,VecElement}} =
+    Shaders.coopmat_store(elementpointer(T, pointer(dst)), (offset - 1) * pervector(S, T) + 1,
+                          stride * pervector(S, T), m, rowmajor)
 
 Metal.@device_override @inline Shaders.coopmat_muladd(
         a::CoopMatrix{<:Any,8,8,MatrixA,SubgroupScope},
