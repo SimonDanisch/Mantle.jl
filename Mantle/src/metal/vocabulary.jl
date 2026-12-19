@@ -72,22 +72,20 @@ Metal.@device_override @inline Shaders.coopmat_load(
         stride::Integer, rowmajor::Val = Val(false)) where {T,U} =
     SimdgroupCoop{T,U}(Metal.simdgroup_load(tilearray(src + (offset - 1) * sizeof(T), stride),
                                             (1, 1), tiletranspose(rowmajor)))
-Metal.@device_override @inline Shaders.coopmat_load(
-        ::Type{CoopMatrix{T,8,8,U,SubgroupScope}}, src::Metal.MtlDeviceArray{T}, offset::Integer,
-        stride::Integer, rowmajor::Val = Val(false)) where {T,U} =
-    Shaders.coopmat_load(SimdgroupCoop{T,U}, pointer(src), offset, stride, rowmajor)
 
-# A tile in an array of vectors, as Lava takes it: `W`-wide vectors of `T` or 16-byte
-# `uvec4`s (MantleBLAS stages half tiles through those), offset and stride counted in
-# vectors. The simdgroup load addresses `T`s, so both are scaled to them. `T<:Number`
-# keeps these apart from the methods above, where the array holds `T` itself.
+# A tile in a device array, offset and stride counted in its elements: `T`s, or vectors
+# of them as Lava takes them (`W`-wide vectors of `T`, or the 16-byte `uvec4`s MantleBLAS
+# stages half tiles through). The simdgroup load addresses `T`s, so both are scaled to
+# them. One method for every element type: a separate one for vectors overlaps it at
+# `T = Union{}`, and a kernel calling overlapping overlays is not kept in the image
+# (see "no kernel overlay overlaps another").
 @inline elementpointer(::Type{T}, p::Core.LLVMPtr{S,A}) where {T,S,A} = reinterpret(Core.LLVMPtr{T,A}, p)
-@inline pervector(::Type{S}, ::Type{T}) where {S,T} = sizeof(S) ÷ sizeof(T)
+@inline perelement(::Type{S}, ::Type{T}) where {S,T} = sizeof(S) ÷ sizeof(T)
 Metal.@device_override @inline Shaders.coopmat_load(
         ::Type{CoopMatrix{T,8,8,U,SubgroupScope}}, src::Metal.MtlDeviceArray{S}, offset::Integer,
-        stride::Integer, rowmajor::Val = Val(false)) where {T<:Number,U,S<:NTuple{<:Any,VecElement}} =
+        stride::Integer, rowmajor::Val = Val(false)) where {T,U,S} =
     Shaders.coopmat_load(SimdgroupCoop{T,U}, elementpointer(T, pointer(src)),
-                         (offset - 1) * pervector(S, T) + 1, stride * pervector(S, T), rowmajor)
+                         (offset - 1) * perelement(S, T) + 1, stride * perelement(S, T), rowmajor)
 
 Metal.@device_override @inline function Shaders.coopmat_store(
         dst::Core.LLVMPtr{T}, offset::Integer, stride::Integer,
@@ -97,14 +95,10 @@ Metal.@device_override @inline function Shaders.coopmat_store(
     return nothing
 end
 Metal.@device_override @inline Shaders.coopmat_store(
-        dst::Metal.MtlDeviceArray{T}, offset::Integer, stride::Integer,
-        m::CoopMatrix{T,8,8,<:Any,SubgroupScope}, rowmajor::Val = Val(false)) where {T} =
-    Shaders.coopmat_store(pointer(dst), offset, stride, m, rowmajor)
-Metal.@device_override @inline Shaders.coopmat_store(
         dst::Metal.MtlDeviceArray{S}, offset::Integer, stride::Integer,
-        m::CoopMatrix{T,8,8,<:Any,SubgroupScope}, rowmajor::Val = Val(false)) where {T<:Number,S<:NTuple{<:Any,VecElement}} =
-    Shaders.coopmat_store(elementpointer(T, pointer(dst)), (offset - 1) * pervector(S, T) + 1,
-                          stride * pervector(S, T), m, rowmajor)
+        m::CoopMatrix{T,8,8,<:Any,SubgroupScope}, rowmajor::Val = Val(false)) where {T,S} =
+    Shaders.coopmat_store(elementpointer(T, pointer(dst)), (offset - 1) * perelement(S, T) + 1,
+                          stride * perelement(S, T), m, rowmajor)
 
 Metal.@device_override @inline Shaders.coopmat_muladd(
         a::CoopMatrix{<:Any,8,8,MatrixA,SubgroupScope},
