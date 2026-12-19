@@ -189,7 +189,7 @@ export ownthread, WrongThread
 export Stamp, stampof, retire!, reclaim!, drain!, handover!
 export allocate_batch_queue!, release_batch_queue!, submit!, waitidle
 export supports_graphics, supports_geometry_stage, supports_tessellation, supports_batch_queue, use_bindings!
-export supports_procedural_traversal, supports_hwtlas, supports_float64, supports_int64_atomics
+export supports_procedural_traversal, supports_hwtlas, supports_float16, supports_float64, supports_int64_atomics
 export batchqueue
 export defaultbackend, availablebackends, eachbackend, register_backend!, webgpudevice
 public export!

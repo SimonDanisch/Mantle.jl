@@ -1019,6 +1019,24 @@ intrinsic_usage(@nospecialize(name)) = nothing
 intrinsic_usage(::Backend, name::Symbol) = nothing
 
 """
+    intrinsic_address(name::Symbol) -> Int
+
+How many leading operands of the store intrinsic `name` say where it writes; the rest
+are what it stores (WebGPU's heap store takes a heap and a word, then the value). A
+claimed slot among them makes the store unordered, as in [`storetouch`](@ref). Zero,
+the default, keeps it ordered. Each compiled backend is asked through
+`intrinsic_address(api, name)`, as for [`intrinsic_usage`](@ref).
+"""
+function intrinsic_address(name::Symbol)
+    for api in (VulkanAPI(), MetalAPI(), WebGPUAPI(), ROCmAPI())
+        n = intrinsic_address(api, name)
+        n == 0 || return n
+    end
+    return 0
+end
+intrinsic_address(::Backend, name::Symbol) = 0
+
+"""
     llvmcallee(src) -> Symbol or nothing
 
 The one external symbol an `llvmcall`'s module declares, or `nothing` if it
@@ -1135,10 +1153,10 @@ matched to one parameter is ordered.
 """
 function llvmstoretouch(st::State, src::String, rest, target::Taint)
     value = storedvalue(src)
-    value === nothing && return WRITE
     # `rest` is the `llvmcall`'s: the module, the return type, the argument types,
     # then the operands, whose parameters are `%0`, `%1`, ...
     ops = @view rest[4:end]
+    value === nothing && return intrinsicstoretouch(st, llvmcallee(src), ops, target)
     stored = 0
     if startswith(value, '%')
         p = tryparse(Int, value[2:end])
@@ -1148,6 +1166,21 @@ function llvmstoretouch(st::State, src::String, rest, target::Taint)
     claim = Taint()
     for k in eachindex(ops)
         k == stored || union!(claim, operandclaim(st, ops[k]))
+    end
+    return slottouch(claim, target)
+end
+
+"""
+A store through a declared intrinsic: the claim comes from the operands that are its
+address ([`intrinsic_address`](@ref)). A module with no single callee is ordered.
+"""
+intrinsicstoretouch(st::State, ::Nothing, ops, target::Taint) = WRITE
+function intrinsicstoretouch(st::State, callee::Symbol, ops, target::Taint)
+    n = min(intrinsic_address(callee), length(ops))
+    n == 0 && return WRITE
+    claim = Taint()
+    for k in 1:n
+        union!(claim, operandclaim(st, ops[k]))
     end
     return slottouch(claim, target)
 end

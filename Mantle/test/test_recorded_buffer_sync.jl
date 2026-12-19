@@ -74,7 +74,10 @@ function test_recorded_buffer_sync(dev)
     @testset "Automatic recorded buffer synchronization" begin
         @test M.buffer_head_ordered(dev) == M.global_buffer_barriers(M.syncbackend(dev))
         @test !M.buffer_head_ordered(nothing)
-        @test M.buffer_head_ordered(dev)
+        # Barrier placement below is asserted where the API has buffer barriers. One that
+        # orders buffers itself (WebGPU, HIP, CUDA) emits none: `barriers` is false, every
+        # `pre` is empty, and the results are the whole check.
+        barriers = M.buffer_head_ordered(dev)
         for reverse in (false,true)
         let n=4096,counter=M.Buffer(dev,Int32[0,0]),out=M.Buffer(dev,zeros(Int32,4096)),
             enabled=M.GPURef(dev,Int32(0)),p=nothing
@@ -96,7 +99,7 @@ function test_recorded_buffer_sync(dev)
                 @test (cid=>M.Storage{M.BufferKind,M.ReadWrite}) in merged
                 consumer=only(filter(pp->pp.pass.name=="read_atomic_count",p.passes))
                 @test !((cid=>M.Indirect) in consumer.pass.usages)
-                @test !isempty(consumer.pre)
+                @test !isempty(consumer.pre) == barriers
                 for value in Int32[0,1,0,1]
                     enabled[]=value
                     M.run!(p);M.waitidle(dev)
@@ -136,7 +139,7 @@ function test_recorded_buffer_sync(dev)
                 M.dispatch!(g,replay_policy_zero_alias!,(x,(input,),Int32(n)),n;name="aliased_write")
                 M.dispatch!(g,replay_policy_scale!,(after,x,Int32(n),1f0),n;name="read_after_alias")
                 p=M.record!(M.Plan(g;budget=Inf))
-                @test !isempty(only(filter(pp->pp.pass.name=="read_after_alias",p.passes)).pre)
+                @test !isempty(only(filter(pp->pp.pass.name=="read_after_alias",p.passes)).pre) == barriers
                 M.run!(p);M.waitidle(dev)
                 @test all(==(1f0),Array(before))
                 @test all(iszero,Array(after))
@@ -197,9 +200,9 @@ function test_recorded_buffer_sync(dev)
                 M.dispatch!(g,replay_policy_scale!,(d,b,Int32(n),5f0),n;group=256,name="read_b")
                 M.dispatch!(g,replay_policy_sum!,(out,c,d,Int32(n)),n;group=256,name="join_pair")
                 p=M.record!(M.Plan(g;budget=Inf))
-                @test !isempty(only(filter(pp->pp.pass.name=="read_a",p.passes)).pre)
+                @test !isempty(only(filter(pp->pp.pass.name=="read_a",p.passes)).pre) == barriers
                 @test isempty(only(filter(pp->pp.pass.name=="read_b",p.passes)).pre)
-                @test !isempty(only(filter(pp->pp.pass.name=="join_pair",p.passes)).pre)
+                @test !isempty(only(filter(pp->pp.pass.name=="join_pair",p.passes)).pre) == barriers
                 for _ in 1:32;M.run!(p);end
                 M.waitidle(dev);@test Array(out)==26f0.*Float32.(1:n)
             finally
@@ -221,11 +224,11 @@ function test_recorded_buffer_sync(dev)
                 # must retain cross-run first-use dependencies.
                 base=M.Compile(g;alias)
                 @test_throws ArgumentError M.run!(p)
-                @test M.ordered_entry(M.Compile(p))
+                @test M.ordered_entry(M.Compile(p)) == barriers
                 @test !M.ordered_entry(base)
                 @test M.policy(M.Compile(p)) isa M.Overlap
                 @test isempty(only(filter(pp->pp.pass.name=="producer",p.passes)).pre)
-                @test !isempty(only(filter(pp->pp.pass.name=="reader1",p.passes)).pre)
+                @test !isempty(only(filter(pp->pp.pass.name=="reader1",p.passes)).pre) == barriers
                 @test isempty(only(filter(pp->pp.pass.name=="reader2",p.passes)).pre)
                 M.record!(p)
                 for k in 1:8
@@ -248,7 +251,7 @@ function test_recorded_buffer_sync(dev)
                 M.dispatch!(g,replay_policy_inc!,(a,Int32(256)),256;group=256,name="increment$i")
             end
             p=M.record!(M.Plan(g;budget=Inf));push!(plans,p)
-            @test !isempty(only(filter(pp->pp.pass.name=="increment2",p.passes)).pre)
+            @test !isempty(only(filter(pp->pp.pass.name=="increment2",p.passes)).pre) == barriers
             for _ in 1:40;M.run!(p);end
             M.waitidle(dev);@test all(==(80f0),Array(a))
             fill!(a,0f0);loopgraph=M.Graph(dev)
@@ -282,7 +285,7 @@ function test_recorded_buffer_sync(dev)
             end
             M.dispatch!(g,replay_policy_sum!,(out,b,c,Int32(1024)),1024;group=256,name="join")
             p=M.record!(M.Plan(g;alias=true,budget=Inf))
-            @test sum(count(t->t.resource==0,pp.pre) for pp in p.passes)>0
+            @test (sum(count(t->t.resource==0,pp.pre) for pp in p.passes)>0) == barriers
             for _ in 1:20;M.run!(p);end
             M.waitidle(dev);@test all(==(10f0),Array(out))
         finally

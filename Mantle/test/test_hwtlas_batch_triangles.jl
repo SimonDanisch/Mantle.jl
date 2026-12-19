@@ -82,7 +82,8 @@ end
 end
 
 end
-@testset "BLAS construction follows the device capability" begin
+# A build goes through the device's submission channel, which not every device has.
+Mantle.supports_batch_queue(TESTBACKEND) && @testset "BLAS construction follows the device capability" begin
     function build_box()
         Mantle.build_accel!(Mantle.batchqueue(Mantle.Device(TESTBACKEND))) do ctx
             Mantle.build_blas_aabb(ctx, [Mantle.AABB(Point3f(0, 0, 0), Point3f(1, 1, 1))])

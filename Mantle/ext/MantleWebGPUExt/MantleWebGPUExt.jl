@@ -88,7 +88,7 @@ struct HeapExhausted <: Exception
     ranges::Int
 end
 Base.showerror(io::IO, e::HeapExhausted) =
-    print(io, "WebGPU heap exhausted: $(e.requested) bytes requested, $(e.free) free in $(e.ranges) ranges")
+    print(io, "WebGPU out of memory: $(e.requested) bytes requested, $(e.free) free in $(e.ranges) ranges of its heaps")
 Mantle.isoutofmemory(::HeapExhausted) = true
 
 """Where the free range at the end of the heap starts: its size when the last bytes are in use."""
@@ -117,6 +117,37 @@ function release!(h::HeapAllocator, offset::Int, n::Integer)
 end
 
 # ── what the page holds besides the heaps ─────────────────────────────────────
+
+"""
+What a compute pipeline is printed from: the kernel Lava compiled and, where
+`Mantle.webgpu_shader_source` has one, a hand-written source. Lava keeps a kernel
+with its code, so two lookups give the same `KernelCode` (`===`) until a method
+the kernel uses is redefined.
+"""
+struct KernelCode
+    compiled::Lava.LavaGPUKernel
+    override::Union{Nothing, String}
+end
+
+"""Compute pipeline `id` of the page, built from `code`, which was the kernel's code in `world`."""
+struct ComputePipeline
+    id::Int
+    code::KernelCode
+    world::UInt
+end
+
+"""Render pipeline `id` of the page, built from these stages, which were the shaders' code in `world`."""
+struct RenderPipeline
+    id::Int
+    vertex::Lava.LavaGfxShader
+    fragment::Union{Nothing, Lava.LavaGfxShader}   # `nothing` without color targets
+    world::UInt
+end
+
+"""The argument layout of a kernel's code, or of one render stage."""
+arglayout(c::KernelCode) = c.compiled.push_info
+arglayout(s::Lava.LavaGfxShader) = s.push_info
+arglayout(::Nothing) = nothing
 
 """How a compute pipeline's WGSL was made, to print it again for another number of heaps."""
 struct ShaderSpec
@@ -184,7 +215,7 @@ end
 
 A WebGPU device in a Bonito page. Its heaps hold every array. Launches and
 heap writes collect in an open batch, in order, which the next wait submits as one
-command buffer (`Mantle.flush!`), a heap read or a plan's run carries in its own
+command buffer (`submitbatch!`), a heap read or a plan's run carries in its own
 submission. The batch's argument blocks are written to one argument buffer before
 it (WebGPU orders a buffer write after the submissions before it, so the batch
 still reading the previous arguments sees them). Arrays freed by the GC are only returned to the
@@ -212,8 +243,8 @@ mutable struct WebGPUDevice <: Mantle.Device
     freedlock::Threads.SpinLock
     info::Dict{Any, Any}            # adapter info, features, limits
     caps::Mantle.DeviceCaps
-    pipelines::Dict{Any, Tuple{Int, Lava.PushConstantInfo}}
-    renderpipelines::Dict{Any, Tuple{Int, Lava.PushConstantInfo, Union{Nothing, Lava.PushConstantInfo}}}
+    pipelines::Dict{Any, ComputePipeline}
+    renderpipelines::Dict{Any, RenderPipeline}
     npipelines::Int
     lock::ReentrantLock
     pool::Mantle.Pool
@@ -245,6 +276,9 @@ limit(d::WebGPUDevice, name) = Int(d.info["limits"][name])
 a heap grown or added for it ([`makeroom!`](@ref)).
 """
 function heaprange!(d::WebGPUDevice, n::Integer)
+    limit = Mantle.maxalloc(d)
+    heapbytes(n) <= limit || throw(ArgumentError(
+        "GPU memory request of $n bytes exceeds the device's single-allocation limit of $limit bytes"))
     lock(d.lock) do
         for (k, h) in enumerate(d.allocators)
             offset = allocate!(h, n)
@@ -378,7 +412,7 @@ function Mantle.webgpudevice(session::Bonito.Session; power::String = "high-perf
     sub = Int(get(info, "subgroupSize", info["subgroupMaxSize"]))
     # Preserve the adapter's table. The cooperative-matrix gate also requires
     # a WGSL lowering for these operations.
-    caps = Mantle.DeviceCaps(false, 0, sub, 0, Int(limits["maxComputeWorkgroupStorageSize"]),
+    caps = Mantle.DeviceCaps(false, 0, sub, sub, Int(limits["maxComputeWorkgroupStorageSize"]),
                              Int(limits["maxComputeInvocationsPerWorkgroup"]), 0, 0,
                              NTuple{4,Int}[], reported_matrix_shapes(info), Mantle.Shaders.MatrixShapeRange[],
                              false, false, false, Int32)
@@ -395,7 +429,7 @@ end
 
 """
 Take the open batch, its commands and their argument blocks, leaving it empty: for
-a submission that carries it (`Mantle.flush!`, a heap read, a run's replay).
+a submission that carries it (`submitbatch!`, a heap read, a run's replay).
 """
 function takebatch!(d::WebGPUDevice)
     lock(d.lock) do
@@ -415,7 +449,7 @@ end
 submitted!(d::WebGPUDevice) = (lock(() -> (d.submissions += 1), d.lock); nothing)
 
 """Submit the open batch as one command buffer, if it holds anything."""
-function Mantle.flush!(d::WebGPUDevice)
+function submitbatch!(d::WebGPUDevice)
     commands, args = takebatch!(d)
     isempty(commands) && return nothing
     if all(c -> c["op"] == "retireTexture", commands)
@@ -432,7 +466,7 @@ function enqueue!(d::WebGPUDevice, cmd::Dict{String, Any}, args::Vector{UInt8})
     lock(d.lock) do
         offset = cld(length(d.batchargs), HEAP_ALIGN) * HEAP_ALIGN
         if offset + ARGS_WINDOW > ARGBUFFER
-            Mantle.flush!(d)
+            submitbatch!(d)
             offset = 0
         end
         resize!(d.batchargs, offset)
@@ -502,14 +536,46 @@ function close_device_display(window)
 end
 
 """
-`Device(WebGPUAPI())`: [`Mantle.webgpudevice`](@ref) on a window of its own.
-`select` is the adapter's power preference, `"high-performance"`
-(the default) or `"low-power"`.
+The adapters an Electron window offers, by the keywords of [`Mantle.webgpudevice`](@ref)
+that open them: the browser's choice for each power preference, and Chromium's
+software adapter. `kind` is what the choice stands for, as WebGPU reports no device type.
+"""
+const ADAPTERS = ((kind = :discrete, power = "high-performance", adapter = nothing),
+                  (kind = :integrated, power = "low-power", adapter = nothing),
+                  (kind = :cpu, power = "high-performance", adapter = "swiftshader"))
+
+"""The name of the device a window opens with these keywords of [`Mantle.webgpudevice`](@ref)."""
+function adaptername(; kw...)
+    d = Mantle.webgpudevice(; show = false, kw...)
+    name = Mantle.devicename(d)
+    Mantle.retire!(d)
+    return name
+end
+
+"""
+    devices(WebGPUAPI()) -> Vector{DeviceInfo}
+
+What `Device(WebGPUAPI(); select)` selects from: the adapter of each power
+preference (`"high-performance"`, `"low-power"`) and Chromium's software adapter
+(`"swiftshader"`), with that word as the driver. WebGPU has no list of adapters, so
+each is opened once in a hidden window for its name. On a machine with one GPU both
+power preferences name it.
+"""
+Mantle.devices(::WebGPUAPI) =
+    [Mantle.DeviceInfo(i, adaptername(; a.power, a.adapter), a.kind, something(a.adapter, a.power))
+     for (i, a) in enumerate(ADAPTERS)]
+
+"""
+`Device(WebGPUAPI())`: [`Mantle.webgpudevice`](@ref) on a window of its own, on the
+high-performance adapter. `select` picks another of `devices(WebGPUAPI())`, as on
+every API: `"low-power"`, `"swiftshader"`, an index or a predicate.
 """
 function Mantle.makedevice(::WebGPUAPI, select, debug::Mantle.DebugConfig)
     debug == Mantle.DebugConfig() || throw(ArgumentError(
         "WebGPU: validation is always on in the browser; leave `debug` at its default"))
-    return Mantle.webgpudevice(; power = select === nothing ? "high-performance" : String(select))
+    select === nothing && return Mantle.webgpudevice()
+    a = ADAPTERS[Mantle.selectdevice(select, Mantle.devices(WebGPUAPI()))]
+    return Mantle.webgpudevice(; a.power, a.adapter)
 end
 
 function Mantle.retire!(d::WebGPUDevice)
@@ -528,6 +594,7 @@ Mantle.retired(d::WebGPUDevice) = d.retired
 
 Mantle.devicename(d::WebGPUDevice) = "WebGPU $(d.info["vendor"]) $(d.info["architecture"])"
 Mantle.syncbackend(::WebGPUDevice) = WebGPUAPI()
+Mantle.supports_float16(d::WebGPUDevice) = "shader-f16" in d.info["features"]
 function Mantle.staged_matrix_gemm_width(d::WebGPUDevice)
     probe = get(d.info, "matrixSubgroup", nothing)
     return probe === nothing ? 0 : Int(probe["width"])
@@ -555,7 +622,7 @@ WebGPU kernels carry on past a throw (Lava's `continuethrows!`) and only raise t
 exception word.
 """
 function KI.synchronize(d::WebGPUDevice)
-    Mantle.flush!(d)
+    submitbatch!(d)
     freed = takefreed!(d)
     # Read before the wait, so it is credited only with the retirements it covers.
     upto = UInt64(d.submissions)
@@ -629,6 +696,17 @@ KA.mkcontext(kernel::KA.Kernel{WebGPUDevice}, nd, iterspace, launch; subgroups =
     webgpu_ka_context(kernel, nd, iterspace; launch, subgroups)
 
 """
+A `DynamicSize` kernel launched without a workgroup size gets core's `defaultgroup`, as on
+every backend. KernelAbstractions' own tuning clamps the group to the range, and the group
+is compiled into the kernel: every short length would compile a kernel of its own.
+"""
+function KA.launch_config(kernel::KA.Kernel{WebGPUDevice, <:KA.NDIteration.DynamicSize}, ndrange, ::Nothing)
+    range = KA.extents(something(ndrange, KA.static_ndrange(kernel)))
+    group = Mantle.defaultgroup(range, KI.max_work_group_size(KA.backend(kernel)))
+    return invoke(KA.launch_config, Tuple{KA.Kernel, Any, Any}, kernel, ndrange, group)
+end
+
+"""
 `(grid, linear)`: the dispatch grid of a KernelInterface kernel's `groups`, and
 whether it is a 1-D grid split across axes, which the kernel is then printed for
 (`Lava.spirv_to_wgsl`'s `linear`): such a kernel reads its ids from the builtins.
@@ -639,6 +717,13 @@ function kigrid(d::WebGPUDevice, groups::Dims{3})
     return Mantle.pad_to_3d(maxgroups, (groups[1],)), true
 end
 KI.sub_group_size(d::WebGPUDevice) = Int(d.info["subgroupMaxSize"])
+# Atomics are core WGSL. Sub-groups are the adapter's "subgroups" feature.
+KI.supports_atomics(::WebGPUDevice) = true
+KI.supports_subgroups(d::WebGPUDevice) = "subgroups" in d.info["features"]
+# The types WGSL shuffles natively, plus the 64-bit integers Lava carries as word pairs.
+# KI's fallback answers the other types from `UInt32`, and moves them as words.
+KI.supports_shuffle(d::WebGPUDevice, ::Type{<:Union{Float32, Int32, UInt32, Int64, UInt64}}) =
+    KI.supports_subgroups(d)
 
 # ── arrays ────────────────────────────────────────────────────────────────────
 
@@ -816,7 +901,7 @@ function Base.copyto!(dst::WebGPUArray{T}, doffs::Integer, src::Array{T}, soffs:
         writeheap!(d, heapindex(dst), start + at, bytes)
         # Pieces of 64 KiB and more are remembered, for `export!` to find in its sources.
         length(bytes) >= 64 << 10 && lock(() -> (d.page.uploads[(heapindex(dst), start + at)] = length(bytes)), d.lock)
-        Mantle.flush!(d)
+        submitbatch!(d)
     end
     return dst
 end
@@ -834,9 +919,16 @@ KA.@kernel function copy_kernel!(dst, doffs, src, soffs)
     @inbounds dst[doffs + i] = src[soffs + i]
 end
 
-# Within the heap: a kernel, as WebGPU copies need two different buffers.
+# Within a device: a kernel, as WebGPU copies need two different buffers. Two devices
+# share no memory, so between them the elements go through the host.
 function Base.copyto!(dst::WebGPUArray{T}, doffs::Integer, src::WebGPUArray{T}, soffs::Integer, n::Integer) where {T}
     n == 0 && return dst
+    doffs, soffs, n = Mantle.copybounds(dst, doffs, src, soffs, n)
+    if device(dst) !== device(src)
+        staging = Vector{T}(undef, n)
+        copyto!(staging, 1, src, soffs, n)
+        return copyto!(dst, doffs, staging, 1, n)
+    end
     copy_kernel!(device(dst))(dst, doffs - 1, src, soffs - 1; ndrange = n)
     return dst
 end
@@ -899,6 +991,8 @@ Base.BroadcastStyle(::Type{<:PermutedDimsArray{T,N,<:Any,<:Any,<:WebGPUArray}}) 
     WebGPUArrayStyle{N}()
 Base.BroadcastStyle(::Type{<:Base.ReshapedArray{T,N,<:WebGPUArray}}) where {T,N} =
     WebGPUArrayStyle{N}()
+Base.BroadcastStyle(::Type{<:LinearAlgebra.Transpose{T,<:WebGPUArray}}) where {T} = WebGPUArrayStyle{2}()
+Base.BroadcastStyle(::Type{<:LinearAlgebra.Adjoint{T,<:WebGPUArray}}) where {T} = WebGPUArrayStyle{2}()
 
 """The device of the first WebGPU array among a broadcast's arguments, at any depth."""
 broadcastdevice(a::WebGPUArray) = device(a)
@@ -939,6 +1033,33 @@ Adapt.adapt_structure(to::WebGPUAdaptor,
 # Core's, as for a Vulkan array: GPUArrays' generic one flushes its rescaling to zero.
 LinearAlgebra.norm(v::WebGPUArray, p::Real = 2) = Mantle.devicenorm(v, p)
 
+# Matrix products through core's strided kernel, as on Vulkan: transposes and views
+# need no copy, and a Float16 destination accumulates in Float32 (`Mantle.gemmaccum`).
+function LinearAlgebra.mul!(C::WebGPUArray{T, 2}, A::AbstractVecOrMat, B::AbstractVecOrMat,
+                            α::Number, β::Number) where {T <: Number}
+    size(B, 1) == size(A, 2) && size(C) == (size(A, 1), size(B, 2)) ||
+        throw(DimensionMismatch("mul!: $(size(C)) = $(size(A)) * $(size(B))"))
+    return Mantle.array_mul!(C, A, B, T(α), T(β))
+end
+function LinearAlgebra.mul!(C::WebGPUArray{T, 1}, A::AbstractVecOrMat, B::AbstractVector,
+                            α::Number, β::Number) where {T <: Number}
+    length(B) == size(A, 2) && length(C) == size(A, 1) ||
+        throw(DimensionMismatch("mul!: $(size(C)) = $(size(A)) * $(size(B))"))
+    return Mantle.array_mul!(C, A, B, T(α), T(β))
+end
+
+# Disambiguate against the dense methods above. GPUArrays' own Diagonal methods do the
+# work, reached through `invoke`.
+const GPUOperand{S} = Union{GPUArrays.AbstractGPUArray, LinearAlgebra.Adjoint{S, <:GPUArrays.AbstractGPUArray{S}},
+                            LinearAlgebra.Transpose{S, <:GPUArrays.AbstractGPUArray{S}}}
+const GPUDiagonal = LinearAlgebra.Diagonal{<:Any, <:GPUArrays.AbstractGPUArray}
+LinearAlgebra.mul!(C::WebGPUArray{T, 2}, D::GPUDiagonal, B::GPUOperand{S}, α::Number, β::Number) where {T <: Number, S} =
+    invoke(LinearAlgebra.mul!, Tuple{GPUArrays.AbstractGPUVecOrMat, GPUDiagonal, typeof(B), Number, Number}, C, D, B, α, β)
+LinearAlgebra.mul!(C::WebGPUArray{T, 2}, A::GPUOperand{S}, D::GPUDiagonal, α::Number, β::Number) where {T <: Number, S} =
+    invoke(LinearAlgebra.mul!, Tuple{GPUArrays.AbstractGPUVecOrMat, typeof(A), GPUDiagonal, Number, Number}, C, A, D, α, β)
+LinearAlgebra.mul!(C::WebGPUArray{T, 2}, A::GPUDiagonal, B::GPUDiagonal, α::Number, β::Number) where {T <: Number} =
+    invoke(LinearAlgebra.mul!, Tuple{GPUArrays.AbstractGPUArray, GPUDiagonal, GPUDiagonal, Number, Number}, C, A, B, α, β)
+
 KA.@kernel function fill_kernel!(a, x)
     i = KA.@index(Global, Linear)
     @inbounds a[i] = x
@@ -953,6 +1074,10 @@ end
 
 KI.kernel_function(d::WebGPUDevice, @nospecialize(f), @nospecialize(tt) = Tuple{}; name = nothing, kwargs...) =
     KI.Kernel(d, f)
+
+# Kernels and render stages are compiled by Lava, as on Vulkan.
+Mantle.kernelcompiles(::WebGPUDevice) = Lava.compile_stats()
+Mantle.resetkernelcompiles!(::WebGPUDevice) = Lava.reset_compile_stats!()
 
 struct ComputeWGSL
     source::String
@@ -995,7 +1120,8 @@ end
 struct ComputePipelineRequest
     key::Tuple
     id::Int
-    layout::Lava.PushConstantInfo
+    code::KernelCode
+    world::UInt                  # the world `code` was looked up in
     name::Symbol
     wgsl::String
     digest::String
@@ -1008,18 +1134,20 @@ function current(d::WebGPUDevice, req::ComputePipelineRequest)
     heaps = length(d.heaps)
     req.heaps == heaps && return req
     s = d.page.shaders[req.id]
-    _, shader = generate_shader(s.kernel, s.arguments, s.items, heaps, s.linear, s.width)
-    return ComputePipelineRequest(req.key, req.id, req.layout, req.name, shader.source, shader.digest,
+    code, shader = generate_shader(s.kernel, s.arguments, s.items, heaps, s.linear, s.width)
+    return ComputePipelineRequest(req.key, req.id, code, req.world, req.name, shader.source, shader.digest,
                                   req.generation_ms, heaps)
 end
 
 """
 Print every compute and render pipeline of the device again for its number of heaps,
 under the same ids, so recordings and cached entries keep working after a heap is added.
+That includes the pipelines of code that was redefined since: a plan compiled before
+the edit still dispatches them.
 """
 function reprint!(d::WebGPUDevice)
     heaps = length(d.heaps)
-    ids = sort!([id for (id, _) in values(d.pipelines)])
+    ids = sort!(collect(keys(d.page.shaders)))
     requests = map(ids) do id
         s = d.page.shaders[id]
         _, shader = generate_shader(s.kernel, s.arguments, s.items, heaps, s.linear, s.width)
@@ -1101,7 +1229,7 @@ function flush_compute_pipelines!(batch::ComputePipelineBatch)
     end
     lock(d.lock) do
         for req in requests
-            d.pipelines[req.key] = (req.id, req.layout)
+            d.pipelines[req.key] = ComputePipeline(req.id, req.code, req.world)
         end
     end
     @debug "Compiled WGSL pipeline batch" count=length(requests) hits=count(pipeline_cache_hit, replies) bytes=batch.bytes seconds=(time_ns() - started) / 1e9
@@ -1130,17 +1258,22 @@ The page's pipeline for `f` at the argument types of `all_args` (the function
 slot first) and work-group size `items`: compiled by Lava for WebGPU, printed as
 WGSL (for a split 1-D grid with `linear`, see [`kigrid`](@ref)), compiled by the
 page. A shader the page rejects is an error showing its compiler diagnostics.
+
+A pipeline is kept for the code it was built from. After a method definition the
+kernel is looked up again: the same code keeps its pipeline, an edited kernel or
+callee gets a new one.
 """
 @noinline Base.@nospecializeinfer function pipeline!(d::WebGPUDevice, @nospecialize(f),
                    @nospecialize(all_args::Tuple), items::Dims{3}; linear::Bool = false, batch = nothing,
                    background::Bool = false)
     tt = Tuple{map(Core.Typeof, Base.tail(all_args))...}
     key = (typeof(f), tt, items, linear)
+    world = Base.get_world_counter()
     hit = lock(() -> get(d.pipelines, key, nothing), d.lock)
-    hit === nothing || return hit
+    hit !== nothing && hit.world == world && return (hit.id, arglayout(hit.code))
     if batch !== nothing
         for req in batch.requests
-            req.key == key && return (req.id, req.layout)
+            req.key == key && req.world == world && return (req.id, arglayout(req.code))
         end
     end
     started = time_ns()
@@ -1152,13 +1285,23 @@ page. A shader the page rejects is an error showing its compiler diagnostics.
             items[1] <= Mantle.staged_matrix_gemm_limit(d) ||
             throw(ArgumentError("staged matrix workgroup $items was not verified on this adapter"))
     end
-    layout, shader = if background && Threads.nthreads(:default) > 1
+    built = hit === nothing ? nothing : hit.code
+    code, shader = if background && Threads.nthreads(:default) > 1
         # The host compiler can occupy the render thread even when calling it
         # from a cooperative task. Only pure shader generation runs here.
-        fetch(Threads.@spawn generate_shader($f, $tt, $items, $heaps, $linear, $width))
+        fetch(Threads.@spawn generate_shader($f, $tt, $items, $heaps, $linear, $width, $built))
     else
-        generate_shader(f, tt, items, heaps, linear, width)
+        generate_shader(f, tt, items, heaps, linear, width, built)
     end
+    if shader === nothing
+        # The world moved and the kernel's code did not.
+        lock(() -> (d.pipelines[key] = ComputePipeline(hit.id, code, world)), d.lock)
+        return (hit.id, arglayout(code))
+    end
+    # Before the page sees the shader: its refusal names neither the kernel nor the budget.
+    code.override === nothing &&
+        Mantle.checkworkgroupmemory(d, f, Mantle.spirv_workgroup_bytes(code.compiled.spirv_bytes))
+    layout = arglayout(code)
     wgsl = shader.source
     id = lock(d.lock) do
         id = d.npipelines += 1
@@ -1171,7 +1314,7 @@ page. A shader the page rejects is an error showing its compiler diagnostics.
     if batch !== nothing
         # Bound both the transfer and how much generated source a plan retains.
         batch.bytes + ncodeunits(wgsl) > 2^20 && flush_compute_pipelines!(batch)
-        req = ComputePipelineRequest(key, id, layout, nameof(typeof(f)), wgsl, shader.digest, generation_ms, heaps)
+        req = ComputePipelineRequest(key, id, code, world, nameof(typeof(f)), wgsl, shader.digest, generation_ms, heaps)
         push!(batch.requests, req)
         batch.bytes += ncodeunits(wgsl)
         length(batch.requests) >= 12 && flush_compute_pipelines!(batch)
@@ -1198,9 +1341,8 @@ page. A shader the page rejects is an error showing its compiler diagnostics.
     check_compute_pipeline(r, nameof(typeof(f)), wgsl)
     log_compute_pipeline(d, r, id, nameof(typeof(f)), ncodeunits(wgsl), generation_ms)
     @debug "Compiled WGSL compute pipeline" pipeline=id cached=pipeline_cache_hit(r) seconds=(time_ns() - browser_started) / 1e9
-    entry = (id, layout)
-    lock(() -> (d.pipelines[key] = entry), d.lock)
-    return entry
+    lock(() -> (d.pipelines[key] = ComputePipeline(id, code, world)), d.lock)
+    return (id, layout)
 end
 
 struct WebGPUShaderWorkload
@@ -1230,7 +1372,14 @@ function Base.precompile(workload::WebGPUShaderWorkload)
     return true
 end
 
-@noinline Base.@nospecializeinfer function generate_shader(@nospecialize(f), @nospecialize(tt), items, heaps, linear, width)
+"""
+    generate_shader(f, tt, items, heaps, linear, width, built = nothing) -> (code, shader)
+
+The code of kernel `f` in the newest world and the WGSL printed from it. The shader
+is `nothing` when the code is `built`, the code a pipeline was already built from.
+"""
+@noinline Base.@nospecializeinfer function generate_shader(@nospecialize(f), @nospecialize(tt), items, heaps, linear, width,
+                                                           built::Union{Nothing, KernelCode} = nothing)
     workload = WEBGPU_WORKLOAD[]
     if workload !== nothing && Base.issingletontype(typeof(f))
         lock(COMPUTE_WGSL_LOCK) do
@@ -1240,15 +1389,17 @@ end
     # A recorded plan can launch a kernel defined after its caller's world.
     compiled = Base.invokelatest(compilewebgpu, f, tt, items)::Lava.LavaGPUKernel
     override = Base.invokelatest(Mantle.webgpu_shader_source, f, tt, compiled.push_info, items, heaps, linear)
+    code = KernelCode(compiled, override)
+    code === built && return code, nothing
     if override !== nothing
-        return compiled.push_info, ComputeWGSL(override, bytes2hex(Bonito.SHA.sha256(codeunits(override))))
+        return code, ComputeWGSL(override, bytes2hex(Bonito.SHA.sha256(codeunits(override))))
     end
     warmed = get(compiled.precompiled_wgsl, (heaps, linear, width), nothing)
     if warmed !== nothing
         @debug "Reused precompiled WGSL" kernel=nameof(typeof(f)) workgroup=items
-        return compiled.push_info, ComputeWGSL(warmed, bytes2hex(Bonito.SHA.sha256(codeunits(warmed))))
+        return code, ComputeWGSL(warmed, bytes2hex(Bonito.SHA.sha256(codeunits(warmed))))
     end
-    return compiled.push_info, compute_wgsl(compiled.spirv_bytes, heaps, linear, width)
+    return code, compute_wgsl(compiled.spirv_bytes, heaps, linear, width)
 end
 
 compilewebgpu(@nospecialize(f), @nospecialize(tt), items::Dims{3}) =
@@ -1376,6 +1527,10 @@ function Mantle.intrinsic_usage(::WebGPUAPI, name::Symbol)
     return nothing
 end
 
+# Every heap store takes the heap and the word, then what it stores.
+Mantle.intrinsic_address(::WebGPUAPI, name::Symbol) =
+    name in (:_lava_wgpu_heapstore, :_lava_wgpu_atomic_store, :_lava_wgpu_atomic_storepart) ? 2 : 0
+
 # ── allocation ──
 #
 # A pool block is a range of the heap. No usage flags or memory types: every block
@@ -1484,9 +1639,13 @@ batch is submitted.
 """
 Mantle.fence(d::WebGPUDevice) = lock(() -> UInt64(d.submissions + !isempty(d.batch)), d.lock)
 Mantle.passed(d::WebGPUDevice, f) = UInt64(f) <= d.completed
-Mantle.issued(d::WebGPUDevice) = UInt64(d.submissions)
+# The open batch's token counts as issued: the wait for it submits the batch.
+Mantle.issued(d::WebGPUDevice) = Mantle.fence(d)
 # The page reports only that all submitted work is done.
 Mantle.awaittoken!(d::WebGPUDevice, ::UInt64) = KI.synchronize(d)
+# Core's `flush!` waits. Waiting without submitting the open batch would return
+# before its work ran.
+Mantle.flush!(d::WebGPUDevice) = KI.synchronize(d)
 Mantle.awaitwrites(d::WebGPUDevice) = KI.synchronize(d)
 
 # ── regions as arrays ──
@@ -1504,12 +1663,13 @@ Mantle.alignment(::WebGPUDevice, ::Mantle.TransientBuffer) = HEAP_ALIGN
 
 # ── moving bytes ──
 
-function Mantle.upload!(d::WebGPUDevice, a::Mantle.DeviceArray{T}, first::Integer,
-                        data::AbstractVector) where {T}
-    src = data isa Vector{T} ? data : collect(T, data)
-    copyto!(Mantle.deviceview(d, a), Int(first), src, 1, length(src))
+function Mantle.upload!(d::WebGPUDevice, a::Mantle.DeviceArray{T}, first::Integer, data::Vector{T}) where {T}
+    copyto!(Mantle.deviceview(d, a), Int(first), data, 1, length(data))
     return a
 end
+# `Vector{T}`, not `collect`: of a static vector that is a sized wrapper, which is no `Array`.
+Mantle.upload!(d::WebGPUDevice, a::Mantle.DeviceArray{T}, first::Integer, data::AbstractVector) where {T} =
+    Mantle.upload!(d, a, first, Vector{T}(data))
 
 # A read of the heap is ordered after every submission before it.
 Mantle.download(d::WebGPUDevice, a::Mantle.DeviceArray) = Array(Mantle.deviceview(d, a))
@@ -1629,14 +1789,6 @@ function Mantle.compile_dispatch(c::Mantle.Compile{WebGPUDevice}, d::Mantle.Disp
         obj = Mantle.kernelfor(d, dev)
         group = Mantle.callgroup(obj, d.group)
         shape = Mantle.launchshape(obj, nd, group)
-        # A `DynamicSize` kernel launched without a size is partitioned as KA's
-        # launch tunes it, before anything is compiled: the shape `launchshape`
-        # starts from is the whole ndrange in one workgroup.
-        if KA.workgroupsize(obj) <: KA.NDIteration.DynamicSize && group === nothing
-            threads = KI.launch_configuration(KI.Kernel(dev, obj.f); nitems = prod(shape.ndrange)).workgroupsize
-            iterspace, _ = KA.partition(obj, shape.ndrange, KI.threads_to_workgroupsize(threads, shape.ndrange))
-            shape = Mantle.LaunchShape(shape.ndrange, iterspace, KA.mkcontext(obj, shape.ndrange, iterspace))
-        end
         f = obj.f
         ctx = d.ndrange isa Mantle.DeviceRange ? shape.ctx : webgpu_ka_context(obj, shape.ndrange, shape.iterspace)
         items = (Mantle.groupthreads(shape), 1, 1)
@@ -1887,7 +2039,7 @@ function submitrun!(d::WebGPUDevice, pl::Mantle.Plan)
     if pl.recording === nothing
         foreach(cmd -> enqueue!(d, cmd), mirrorcopies(d, pl))
         foreach(s -> queue_canvas_present!(d, s.win), pl.graph.surfaces)
-        Mantle.flush!(d)
+        submitbatch!(d)
     else
         Mantle.submitplan!(d, pl, nothing, WebGPURecording)
     end

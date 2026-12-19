@@ -60,7 +60,7 @@ Mantle.maketexture(d::WebGPUDevice, ::Type{T}, format::String, w::Int, h::Int, l
 function Mantle.copytexels!(t::WebGPUTexture2D{T}, data::AbstractMatrix{T}) where {T}
     a, d = t.texture, t.texture.dev
     bytes = copy(reinterpret(UInt8, vec(Array(data))))
-    Mantle.flush!(d)
+    submitbatch!(d)
     GC.@preserve a post(d, "uploadTexture", d.id, a.id, bytes, a.dims[1] * sizeof(T))
     return t
 end
@@ -226,12 +226,12 @@ struct WebGPUDraw
     texture_types::Tuple
 end
 
-function raster_shader(f, tt, stage; flip_y, heaps)
-    features = Lava.TargetFeatures(webgpu = true)
-    job = Lava.lava_gfx_job(f, tt; features)
-    s = Lava.lava_compile_gfx_shader(f, tt; stage, validate = false, job)
-    return Lava.spirv_to_wgsl(reinterpret(UInt32, s.spirv_bytes); heaps, flip_y), s.push_info
-end
+"""Stage `stage` of `f` for WebGPU, compiled for the code `f` has now; Lava keeps it with that code."""
+raster_stage(f, tt, stage) = Lava.cached_gfx_shader(f, tt, stage; features = Lava.TargetFeatures(webgpu = true))
+raster_stage(::Nothing, tt, stage) = nothing
+
+raster_wgsl(s::Lava.LavaGfxShader; flip_y, heaps) = Lava.spirv_to_wgsl(reinterpret(UInt32, s.spirv_bytes); heaps, flip_y)
+raster_wgsl(::Nothing; flip_y, heaps) = nothing
 
 function raster_pipeline(d::WebGPUDevice, p::Mantle.GraphicsPipeline, colors, depth, vtt, ftt, textures;
                          flip_y::Bool, indexed::Bool)
@@ -242,8 +242,19 @@ function raster_pipeline(d::WebGPUDevice, p::Mantle.GraphicsPipeline, colors, de
     vfn = Lava.VertexWrapper{typeof(vf), flats, vid}()
     ffn = Lava.FragmentWrapper{typeof(ff), Mantle.outputtype(p.vertex), flats}()
     key = (typeof(p), typeof(vfn), typeof(ffn), vtt, ftt, Tuple(colors), depth, flip_y, indexed, textures)
+    world = Base.get_world_counter()
     hit = lock(() -> get(d.renderpipelines, key, nothing), d.lock)
-    hit === nothing || return hit
+    if hit !== nothing
+        hit.world == world && return hit
+        # The world moved: the pipeline stays if both stages are still the code it was built from.
+        vertex = raster_stage(vfn, vtt, :vertex)
+        fragment = raster_stage(isempty(colors) ? nothing : ffn, ftt, :fragment)
+        if vertex === hit.vertex && fragment === hit.fragment
+            current = RenderPipeline(hit.id, vertex, fragment, world)
+            lock(() -> (d.renderpipelines[key] = current), d.lock)
+            return current
+        end
+    end
 
     targets = [color_target(format, Mantle.attachmentblend(p.blend, i, endswith(format, "uint")))
                for (i, format) in enumerate(colors)]
@@ -256,7 +267,7 @@ function raster_pipeline(d::WebGPUDevice, p::Mantle.GraphicsPipeline, colors, de
     spec = RenderSpec(vfn, vtt, isempty(colors) ? nothing : ffn, ftt, flip_y,
                       Any[targets, depthstate, primitive, Lava.WEBGPU_FRAGMENT_ARGS_BINDING, String[textures...]])
     pid = lock(() -> (d.npipelines += 1), d.lock)
-    entry = (pid, createrender!(d, pid, spec)...)
+    entry = RenderPipeline(pid, createrender!(d, pid, spec)..., world)
     lock(d.lock) do
         d.page.renders[pid] = spec
         d.renderpipelines[key] = entry
@@ -264,19 +275,20 @@ function raster_pipeline(d::WebGPUDevice, p::Mantle.GraphicsPipeline, colors, de
     return entry
 end
 
-"""Print `spec`'s shaders for the device's heaps and build them as render pipeline `pid` of the page; their argument layouts."""
+"""Print `spec`'s shaders for the device's heaps and build them as render pipeline `pid` of the page; the two stages."""
 function createrender!(d::WebGPUDevice, pid::Int, spec::RenderSpec)
     heaps = length(d.heaps)
-    vert, vlayout = raster_shader(spec.vertex, spec.vtt, :vertex; spec.flip_y, heaps)
-    frag, flayout = spec.fragment === nothing ? (nothing, nothing) :
-                    raster_shader(spec.fragment, spec.ftt, :fragment; spec.flip_y, heaps)
+    vertex = raster_stage(spec.vertex, spec.vtt, :vertex)
+    fragment = raster_stage(spec.fragment, spec.ftt, :fragment)
+    vert = raster_wgsl(vertex; spec.flip_y, heaps)
+    frag = raster_wgsl(fragment; spec.flip_y, heaps)
     result = call(d, "createRenderPipeline", d.id, pid, vert, frag, spec.request...)
     if !result["ok"]
         msgs = join(("$(m["stage"]) line $(m["line"]):$(m["column"]) $(m["message"])"
                      for m in result["messages"]), "\n")
         error("the page rejected a WebGPU render pipeline:\n$msgs")
     end
-    return vlayout, flayout
+    return vertex, fragment
 end
 
 shaderargs(d, args) = Mantle.argwise(a -> KI.argconvert(d, Mantle.resolve(d, a)), args)
@@ -288,7 +300,7 @@ function Mantle.compile_draw(d::WebGPUDevice, p::Mantle.GraphicsPipeline, colors
         throw(ArgumentError("the WebGPU fragment pipeline requires $(Mantle.ntextures(p.fragment)) sampled textures"))
     vtt, ftt = typeof(shaderargs(d, vert)), typeof(shaderargs(d, frag))
     pipeline = Base.invokelatest(raster_pipeline, d, p, colors, depth, vtt, ftt, textures; flip_y, indexed)
-    return WebGPUDraw(pipeline..., vert, frag, textures)
+    return WebGPUDraw(pipeline.id, arglayout(pipeline.vertex), arglayout(pipeline.fragment), vert, frag, textures)
 end
 
 mutable struct WebGPUPass

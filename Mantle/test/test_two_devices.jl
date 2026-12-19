@@ -166,14 +166,16 @@ end
 
             # ── a GEMM big enough to split K: the split-K scratch was one
             #    `Ref` holding device memory, the memory pool's defect in
-            #    miniature.
-            m = 64
-            A = KA.allocate(b, Float16, m, m); fill!(A, Float16(1))
-            B = KA.allocate(b, Float16, m, m); fill!(B, Float16(2))
-            C = KA.allocate(b, Float32, m, m); fill!(C, 0.0f0)
-            LinearAlgebra.mul!(C, A, B)
-            KA.synchronize(b)
-            @test all(Array(C) .== Float32(2 * m))
+            #    miniature. Half precision in, which not every adapter computes with.
+            if Mantle.supports_float16(b)
+                m = 64
+                A = KA.allocate(b, Float16, m, m); fill!(A, Float16(1))
+                B = KA.allocate(b, Float16, m, m); fill!(B, Float16(2))
+                C = KA.allocate(b, Float32, m, m); fill!(C, 0.0f0)
+                LinearAlgebra.mul!(C, A, B)
+                KA.synchronize(b)
+                @test all(Array(C) .== Float32(2 * m))
+            end
         end
     end
 end

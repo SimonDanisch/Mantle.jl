@@ -215,7 +215,11 @@ end
         # `==`, not the type: an `MtlArray` reports Metal.jl's backend, which
         # equals the device it lives on.
         @test KI.get_backend(Mantle.devicearray(backend, zeros(Float32, 1))) == backend
-        @test KI.supports_unified(backend)
+        # A backend whose memory the host cannot map answers `false` (WebGPU: the
+        # page holds it).
+        test_capability("unified memory", KI.supports_unified(backend), "unified memory") do
+            @test KI.allocate(backend, Float32, (8,); unified = true) isa AbstractVector{Float32}
+        end
         # Mantle's own kernels use Atomix on every backend
         # (`test_atomics_and_dispatch.jl`); a backend answering `false` here is
         # one those kernels should not have run on.

@@ -142,12 +142,12 @@ end
 
 """The executor calls one `run!` of `pl` makes: what the page repeats for each run of the graph."""
 function capturerun(d::WebGPUDevice, pl::Mantle.Plan)
-    Mantle.flush!(d)
+    submitbatch!(d)
     calls = Tuple{String, Tuple}[]
     lock(() -> (d.page.capture = calls), d.lock)
     try
         Mantle.run!(pl)
-        Mantle.flush!(d)
+        submitbatch!(d)
     finally
         lock(() -> (d.page.capture = nothing), d.lock)
     end

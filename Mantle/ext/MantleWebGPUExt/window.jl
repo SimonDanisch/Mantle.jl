@@ -51,7 +51,7 @@ function Mantle.pollwindow!(w::WebGPUWindow)
     w.wanted == size(w) && return nothing
     Mantle.checkframeowner(w.acquirer, "resize!")
     d = w.dev
-    Mantle.flush!(d)
+    submitbatch!(d)
     next = attachment(d, w.wanted..., w.image.format)
     post(d, "resizeCanvas", d.id, w.id, next.dims...)
     w.image = next
@@ -84,7 +84,7 @@ end
 
 function Mantle.present_frame!(d::WebGPUDevice, w::WebGPUWindow)
     queue_canvas_present!(d, w)
-    Mantle.flush!(d)
+    submitbatch!(d)
     Mantle.presented!(w)
     return nothing
 end
@@ -108,7 +108,7 @@ function Base.close(w::WebGPUWindow)
     w.open = false
     Bonito.off(w.listener)
     if isopen(w.dev.session)
-        Mantle.flush!(w.dev)
+        submitbatch!(w.dev)
         post(w.dev, "destroyCanvas", w.dev.id, w.id)
     end
     Mantle.presented!(w)

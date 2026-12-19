@@ -711,7 +711,8 @@ const BACKEND_VOCABULARY = (
     :passedas,
     # What an `llvmcall`'s external symbol does to its pointer; `nothing` means
     # undeclared, which the walk refuses. A pointer type that is not a `Ptr`.
-    :intrinsic_usage, :devicepointer,
+    # How many leading operands of a store intrinsic are its address.
+    :intrinsic_usage, :devicepointer, :intrinsic_address,
     # Library callable types declare their own argument accesses.
     :argument_usage,
     # A native constructor behind an inference barrier states its signature, and a

@@ -281,7 +281,11 @@ Mantle.scopesprepared(::ScopeFreeEmitter) = false
     pl = Mantle.record!(Mantle.Plan(g))
     step = only(pp for pp in pl.passes if pp.pass.name == "step")
     @test step.pass.predicate !== nothing
-    @test Mantle.workpredicate(ScopeFreeEmitter(), step) === nothing
+    # Asked of the dispatch (`devicesized`): only a backend that kept core's
+    # indirect slot has the fused prepare size the pass. One that sizes it its own
+    # way (WebGPU's page, ROCm) keeps the scope.
+    sized = all(Mantle.devicesized, step.dispatches)
+    @test Mantle.workpredicate(ScopeFreeEmitter(), step) === (sized ? nothing : step.pass.predicate)
     @test Mantle.workpredicate(nothing, step) === step.pass.predicate
     Mantle.run!(pl)
     Mantle.waitfor!(pl)
@@ -341,7 +345,13 @@ end
         pl = Mantle.Plan(declare!(Mantle.Graph(dev)); budget = Inf)
         log = ScopeLog([])
         Mantle.emitplan!(log, pl; stores = false)
-        trip = ["repeat!/gate", :open, "a", "b", :close, :prepare, "sized", :open, "c", :close, "repeat!/advance"]
+        sizedpass = only(pp for pp in pl.passes if pp.pass.name == "sized")
+        trip = if all(Mantle.devicesized, sizedpass.dispatches)
+            ["repeat!/gate", :open, "a", "b", :close, :prepare, "sized", :open, "c", :close, "repeat!/advance"]
+        else
+            # No prepare ends the scope, so the four passes share it.
+            ["repeat!/gate", :open, "a", "b", "sized", "c", :close, "repeat!/advance"]
+        end
         first_trip = findfirst(==("repeat!/gate"), log.events)
         @test log.events[first_trip:end] == repeat(trip, maxiters)
         Mantle.free!(pl)

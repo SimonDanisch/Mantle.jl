@@ -28,12 +28,12 @@ const VPA_H4 = NTuple{4,VecElement{Float16}}
 # `pointer` of a device array is a `Ptr` under one compiler and a `Core.LLVMPtr`
 # under another, and the two spell an aligned access differently. These re-point
 # and access either, so each kernel below is written once.
-@inline vecptr(p::Ptr, ::Type{V}) where {V} = reinterpret(Ptr{V}, p)
-@inline vecptr(p::Core.LLVMPtr{T,A}, ::Type{V}) where {T,A,V} = reinterpret(Core.LLVMPtr{V,A}, p)
+# A device pointer is a `Ptr`, a `Core.LLVMPtr` or, on WebGPU, a heap and an offset.
+@inline vecptr(p, ::Type{V}) where {V} = Mantle.retype_pointer(V, p)
 @inline alignedload(p::Ptr, i, ::Val{N}) where {N} = Core.Intrinsics.pointerref(p, Int(i), N)
-@inline alignedload(p::Core.LLVMPtr, i, align::Val) = unsafe_load(p, i, align)
+@inline alignedload(p, i, align::Val) = unsafe_load(p, i, align)
 @inline alignedstore!(p::Ptr, v, i, ::Val{N}) where {N} = Core.Intrinsics.pointerset(p, v, Int(i), N)
-@inline alignedstore!(p::Core.LLVMPtr, v, i, align::Val) = unsafe_store!(p, v, i, align)
+@inline alignedstore!(p, v, i, align::Val) = unsafe_store!(p, v, i, align)
 
 function vpa_indexed_copy!(dst, src, n::Int32)
     i = Int32(KI.get_global_id().x)

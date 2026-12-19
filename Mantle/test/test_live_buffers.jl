@@ -50,7 +50,7 @@ end
     wait(freer)
     empty!(arrays)
     M.waitidle(dev)
-    M.drain!(M.batchqueue(dev))
+    M.supports_batch_queue(dev) && M.drain!(M.batchqueue(dev))
     @test M.live_buffer_count(dev) == baseline
 end
 

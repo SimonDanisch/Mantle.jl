@@ -131,7 +131,7 @@ function Mantle.record_draw!(h::WebGPUPass, draw::WebGPUGeometryDraw, args, coun
     p, d = draw.pipeline, h.dev
     groups = Mantle.primitivecount(p.topology, count)
     (groups == 0 || instances == 0 || h.scissor[3] == 0 || h.scissor[4] == 0) && return nothing
-    instances == 1 || throw(ArgumentError("WebGPU geometry lowering takes one instance per draw"))
+    instances == 1 || error("a lowered geometry pipeline draws one instance per draw, got $instances")
     lowered = Mantle.lower_geometry_to_mesh(p; indexed = indices !== nothing)
     m = lowered.mesh
     Mantle.requirevertexindex(Mantle.stagefunction(p.vertex), typeof(shaderargs(d, draw.vertex_args)))

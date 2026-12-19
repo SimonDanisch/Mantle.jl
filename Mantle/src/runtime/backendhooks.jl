@@ -58,6 +58,12 @@ How many frames of what was fed [`decodemore!`](@ref) has not returned yet.
 """
 function remaining end
 
+"""supports_float16(dev) -> Bool
+
+Whether kernels on the device compute with Float16. Vulkan and Metal devices do;
+a WebGPU adapter does with its `shader-f16` feature."""
+supports_float16(dev) = true
+
 """supports_float64(dev) -> Bool
 
 Whether the device/backend supports Float64 and ComplexF64 arrays and kernels."""

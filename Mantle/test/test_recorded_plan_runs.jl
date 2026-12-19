@@ -283,6 +283,11 @@ end
     M.free!(pl)
 end
 
+# The host bytes one recorded run may allocate. A WebGPU run is one message to the
+# page, which Bonito serializes: about 7.5 KB, whatever the plan holds.
+runbytesbound(::M.Backend) = 4096
+runbytesbound(::M.WebGPUAPI) = 16384
+
 @testset "a recorded run's host cost does not grow with the plan" begin
     # The property a recording exists for: a run submits what was recorded, and
     # none of that grows with the graph. Twenty times the dispatches has to cost
@@ -316,7 +321,7 @@ end
     big = chainplan(40)
     b_small = runbytes(small)
     b_big = runbytes(big)
-    @test b_small < 4096
+    @test b_small < runbytesbound(M.syncbackend(dev))
     @test b_big <= b_small + 64
     M.free!(small)
     M.free!(big)
