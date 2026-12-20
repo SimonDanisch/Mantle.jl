@@ -72,11 +72,21 @@ function GPUCompiler.finish_ir!(@nospecialize(job::MetalStageJob), mod::LLVM.Mod
     return stage_passes!(job, mod, entry)
 end
 
+# Metal 1.13.0 passes the world its compiler runs in. Later versions run the whole
+# compilation in that world and drop the argument (JuliaGPU/Metal.jl#1235). A stage
+# compiled without this step crashes Apple's compiler service.
 function Metal.lower_to_air(@nospecialize(job::MetalStageJob), world::UInt,
                             mod::LLVM.Module, @nospecialize(meta::NamedTuple))
     name_texture_pointees!(mod, meta.entry, job.config.params.stage)
     return invoke(Metal.lower_to_air, Tuple{MetalDeviceJob,UInt,LLVM.Module,NamedTuple},
                   job, world, mod, meta)
+end
+
+function Metal.lower_to_air(@nospecialize(job::MetalStageJob), mod::LLVM.Module,
+                            @nospecialize(meta::NamedTuple))
+    name_texture_pointees!(mod, meta.entry, job.config.params.stage)
+    return invoke(Metal.lower_to_air, Tuple{MetalDeviceJob,LLVM.Module,NamedTuple},
+                  job, mod, meta)
 end
 
 """
