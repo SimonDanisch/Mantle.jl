@@ -40,8 +40,9 @@ end
 
 @testset "a device chosen by selector, and made the default" begin
     infos = Mantle.devices()
-    i = Mantle.selectdevice(nothing, infos)
     old = Mantle.Device()
+    # The hardware the default is on, so the test leaves the machine's other GPUs alone.
+    i = Mantle.selectdevice(Mantle.preferreddevice(Mantle.syncbackend(old)), infos)
     # A device of your own: a context of its own, not the default.
     mine = Mantle.Device(i)
     @test mine isa Mantle.Device
@@ -54,4 +55,14 @@ end
     @test Mantle.Device() === new
     @test Mantle.defaultdevice!(old) === old
     @test Mantle.Device() === old
+end
+
+@testset "the device preference" begin
+    api = Mantle.syncbackend(Mantle.Device())
+    name = string(nameof(typeof(api)))
+    @test Mantle.preferreddevice(api, nothing) === nothing
+    @test Mantle.preferreddevice(api, Dict{String,Any}(name => "NVIDIA")) == "NVIDIA"
+    @test Mantle.preferreddevice(api, Dict{String,Any}(name => 2)) == 2
+    @test Mantle.preferreddevice(api, Dict{String,Any}("OtherAPI" => 2)) === nothing
+    @test_throws ArgumentError Mantle.preferreddevice(api, "NVIDIA")
 end

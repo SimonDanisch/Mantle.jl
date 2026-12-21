@@ -48,6 +48,7 @@ import KernelInterface
 const KI = KernelInterface
 
 
+import Preferences
 import Serialization
 import Mmap
 using FileWatching: Pidfile

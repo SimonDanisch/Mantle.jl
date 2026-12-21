@@ -14,7 +14,7 @@ GPU fail while the isolated primitives all pass.
 Two things a caller would see, and both are asserted: tracing the structure on
 the device it was built for works, and the device under test lent it no memory.
 The second device is a device of its own (`Device(select)`: a new context, never
-installed as the default) on the best GPU here, so this needs no second driver.
+installed as the default) on the preferred or best GPU here, so this needs no second driver.
 """
 
 using Test, Mantle, Raycore, Adapt
@@ -37,7 +37,8 @@ onloan(dev) = sum(b -> length(b.live), Iterators.flatten(values(Mantle.pool(dev)
 @testset "an HWTLAS built on a second device stays on it" begin
     default = Mantle.Device()
     mine = Mantle.Device(TESTBACKEND)
-    other = Mantle.Device(i -> true)          # the best GPU, in a context of its own
+    # The preferred GPU, else the best one, in a context of its own.
+    other = Mantle.Device(something(Mantle.preferreddevice(Mantle.syncbackend(default)), i -> true))
     @test other !== mine
     test_hwtlas(other) do
         GC.gc(true)

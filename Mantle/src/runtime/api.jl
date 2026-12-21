@@ -5,7 +5,8 @@
     Device(backend)
 
 A device owns its graphs, resources and submit channels, and is a
-KernelAbstractions backend. Device(api) returns its cached default; select
+KernelAbstractions backend. Device(api) returns its cached default, made on the
+device Mantle's `device` preference names (see preferreddevice); select
 creates an independent device without installing it. Device(backend) returns a
 device unchanged and resolves a vendor backend to its device.
 See devices, selectdevice and defaultdevice!. Every device keeps the

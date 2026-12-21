@@ -166,10 +166,28 @@ function Device(api::Backend; select = nothing, debug::Union{Nothing,DebugConfig
     d = slot.default
     d === nothing || return d
     return @lock slot.lock begin
-        slot.default === nothing && defaultdevice!(newdevice(api, nothing, DebugConfig()))
+        slot.default === nothing && defaultdevice!(newdevice(api, preferreddevice(api), DebugConfig()))
         slot.default
     end
 end
+
+"""
+    preferreddevice(api) -> select
+
+The hardware the default device of `api` is made on: the entry for `api` in Mantle's
+`device` preference, as [`selectdevice`](@ref) takes it, else `nothing` (the
+backend's own choice). On a machine with two GPUs, in the project's
+LocalPreferences.toml:
+
+    [Mantle.device]
+    VulkanAPI = "NVIDIA"
+"""
+preferreddevice(api::Backend) = preferreddevice(api, Preferences.load_preference(Mantle, "device"))
+preferreddevice(::Backend, ::Nothing) = nothing
+preferreddevice(api::Backend, table::AbstractDict) = get(table, string(nameof(typeof(api))), nothing)
+preferreddevice(::Backend, value) = throw(ArgumentError(
+    "Mantle's `device` preference is a table from API to device, e.g. `[Mantle.device]` with " *
+    "`VulkanAPI = \"NVIDIA\"`; got $(repr(value))"))
 
 """The default device of `api` if one was made, else `nothing`; makes none."""
 existingdefault(api::Backend) = deviceslot(api).default
