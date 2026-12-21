@@ -28,7 +28,9 @@ function check_pipeline_creation(ctx)
     end
     others = filter(i -> i.name != ctx.device_name, Mantle.devices())
     isempty(others) && return
-    other = Mantle.Device(Mantle.VulkanAPI(); select = first(others).index)
+    # The CPU device when there is one, as the other two-device tests pick.
+    pick = something(findfirst(i -> i.kind == :cpu, others), 1)
+    other = Mantle.Device(Mantle.VulkanAPI(); select = others[pick].index)
     @testset "validation errors are checked on the calling device" begin
         push!(other.validation.messages, "synthetic validation error")
         @test_throws Mantle.LavaError novelscale(other)
