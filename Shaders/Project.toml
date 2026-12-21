@@ -1,7 +1,7 @@
 name = "Shaders"
 uuid = "db21850c-3912-49b5-b1da-d25e1b8ca438"
 authors = ["Simon Danisch and contributors"]
-version = "0.1.0"
+version = "0.1.1"
 
 # The device vocabulary: declarations, types and reference implementations. Every
 # backend lowers it in its own method table; nothing here is backend-specific.
