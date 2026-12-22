@@ -211,9 +211,8 @@ function vk_alloc(bq::SubmitChannel{<:VulkanQueue}, nbytes::Integer;
     result = try_vk_alloc(bq, nbytes; extra_usage, unified)
     result isa VkManagedBuffer && return result
     # Return empty pool blocks before the retry; without this the pool ratchets
-    # up across renders (3.7 GiB of empty blocks pinning the heap). Refused while
-    # a recording pins the pool: the allocation then fails with the OOM below
-    # instead of freeing a block a replay would later fault on.
+    # up across renders (3.7 GiB of empty blocks pinning the heap). Refused on a
+    # lost device and while a collection runs.
     if quiesce_before_reclaim!(bq)
         dev = deviceof(bq)
         n_blocks, bytes_freed = trimcounted!(pool(dev), dev)
@@ -240,7 +239,7 @@ reclaim with waiting (core's `quiesce_pool!`). Callers must run it before
 returning pool blocks: reclaiming earlier can destroy a VkBuffer that queued
 work still reads (later use-after-free, signal desync or a driver segfault).
 Runs only on allocation failure or an explicit trim. `false`, doing nothing, on
-a lost device, while a recording pins the pool, or while a collection runs.
+a lost device or while a collection runs.
 """
 function quiesce_before_reclaim!(bq::SubmitChannel{<:VulkanQueue})
     dev = deviceof(bq)

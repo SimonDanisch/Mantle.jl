@@ -459,6 +459,14 @@ function rawfree(::LavaDevice, blk::BufferBlock)
     return nothing
 end
 
+# Whatever a recording's commands name went through `hold!`, which lists its buffer
+# in `sync`. A pooled array and a view of a region both carry their block's `VkBuffer`.
+# A move patches the recording's addresses, not `sync`, so a block it left stays named:
+# an indirect or index buffer is bound by handle.
+namesblock(::LavaDevice, pl::Plan, blk::BufferBlock) = namesbuffer(pl.recording, blk.buffer)
+namesbuffer(rec::Recording, buf) = any(mb -> mb.buffer === buf, rec.sync)
+namesbuffer(rec::RecordingParts, buf) = any(part -> namesbuffer(part, buf), rec.parts)
+
 # Image arenas hand back raw `VkDeviceMemory` from `rawalloc(dev, Images(), …)`.
 rawfree(::LavaDevice, mem::VK.DeviceMemory) = (mem.destructor(); nothing)
 

@@ -307,14 +307,28 @@ retireplan!(p::Pool, pl) = (push!(p.pendingplans, pl); nothing)
 arenaof(p::Pool, kind) = get!(Arena, p.arenas, kind)
 
 """
-    movable(pool) -> Bool
+    namesblock(dev, plan, memory) -> Bool
 
-Whether every live tenant of every arena survives its memory moving. `false`
-once any plan holds a recording, whose commands name the current blocks; the
-automatic and pressure trims refuse to run then.
+Whether the commands `plan` recorded name the pool block `memory`. A trim keeps
+such a block even when no region of it is live: a recording is submitted again,
+and a resource it names may have been freed or have moved since. `true` for a
+backend that cannot tell.
 """
-movable(p::Pool) =
-    all(a -> all(remappable, tenants!(a)), values(p.arenas))
+namesblock(dev, plan, memory) = true
+
+"""The plans of `pool` that hold a recording."""
+recordedplans(p::Pool) =
+    Any[pl for pl in (wr.value for wr in p.movelisteners) if pl !== nothing && recorded(pl)]
+
+"""
+    spare(dev, block, plans) -> Bool
+
+Whether `block` can go back to the device: no live region, and no recording of
+`plans` names it. Asks `live`, not the free list: they agree only while
+coalescing is perfect.
+"""
+spare(dev, b::Block, plans) =
+    isempty(b.live) && !any(pl -> namesblock(dev, pl, b.memory), plans)
 
 blocksof(p::Pool, kind) = get!(() -> Block[], p.blocks, kind)
 
@@ -677,7 +691,6 @@ end
 
 # After a pressure collection: return what it freed without another full one.
 function trimcollected!(pool::Pool, dev)
-    movable(pool) || return false
     return withcollection(pool.policy) do
         reclaimable(pool, dev) || return false
         supports_batch_queue(dev) && flush!(dev)
@@ -700,7 +713,6 @@ function collection!(f, p::PoolPolicy; continuing::Bool = false)
 end
 
 function quiesce_pool!(flush, drain, pool::Pool, dev)
-    movable(pool) || return false
     p = pool.policy
     return withcollection(p) do
         # Submission holds must be released before GC can find dropped owners.
@@ -721,8 +733,7 @@ end
 
 Flush to release submission holds, run a full collection, reclaim retired
 objects and regions, and trim empty blocks. What a placement that does not fit
-tries before giving up; refused while a recording pins the pool
-([`movable`](@ref)). The flush matters: an upload's staging region returns only
+tries before giving up. The flush matters: an upload's staging region returns only
 when the channel sweeps its one-shot, and can keep a whole block alive.
 """
 function makeroom!(pool::Pool, dev)
@@ -747,9 +758,8 @@ end
     autotrim!(pool, dev) -> Bool
 
 [`makeroom!`](@ref) run on an allocation: only above `policy.trim_threshold`,
-at most every `policy.trim_min_interval` seconds, only when something can come
-back, and never while a plan holds a recording ([`movable`](@ref)). Returns
-whether it trimmed. Regions return to their block through finalizers, and an
+at most every `policy.trim_min_interval` seconds, and only when something can come
+back. Returns whether it trimmed. Regions return to their block through finalizers, and an
 incremental collection misses regions that survived a few frames, so when it
 finds nothing a full collection runs, at most every
 `policy.trim_full_gc_interval` seconds because it costs tens of milliseconds.
@@ -766,7 +776,6 @@ function autotrim!(pool::Pool, dev)
             return !reclaimable(pool, dev)
         end
         full && now - p.gc_full_last < p.trim_full_gc_interval && return false
-        movable(pool) || return false
         supports_batch_queue(dev) && flush!(dev)
         if full
             collection!(p; continuing = true) do
@@ -784,14 +793,15 @@ end
     reclaimable(pool, dev) -> Bool
 
 Whether the automatic trim can return anything without waiting for the device:
-an empty block after a non-waiting [`reclaim!`](@ref), or destroys the device's
+a [`spare`](@ref) block after a non-waiting [`reclaim!`](@ref), or destroys the device's
 channel holds. Does not see buffers held by an unsubmitted recording: that
 needs a flush, which would stall a render loop every trim interval.
 """
 function reclaimable(pool::Pool, dev)
     reclaim!(pool, dev)
     lock(pool.lock) do
-        any(b -> isempty(b.live), Iterators.flatten(values(pool.blocks)))
+        plans = recordedplans(pool)
+        any(b -> spare(dev, b, plans), Iterators.flatten(values(pool.blocks)))
     end && return true
     return supports_batch_queue(dev) && holdsretired(batchqueue(dev))
 end
@@ -839,18 +849,17 @@ end
 """
     trim!(pool, dev) -> pool
 
-Return every block with no live region to the device. Never from a finalizer:
+Return every [`spare`](@ref) block to the device. Never from a finalizer:
 a GC-thread free racing an allocating thread corrupts the block list (Lava's
 pool hit a `ConcurrencyViolationError`, then a SIGSEGV).
 """
 function trim!(pool::Pool, dev)
     lock(pool.lock) do
+        plans = recordedplans(pool)
         for (kind, blks) in pool.blocks
             keep = Block[]
             for blk in blks
-                # Ask `live`, not the free list: they agree only while
-                # coalescing is perfect.
-                if isempty(blk.live)
+                if spare(dev, blk, plans)
                     rawfree(dev, blk.memory)
                 else
                     push!(keep, blk)

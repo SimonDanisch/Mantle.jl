@@ -26,11 +26,12 @@ function check_recording_trim(backend)
             Mantle.unsafe_free!(scratch)
             GC.gc()
             before=Mantle.reserved(Mantle.pool(dev))
-            Mantle.trim_gpu_pool!()
-            @test Mantle.recorded(plan) # default keeps reusable commands
-            reclaimed=Mantle.trim_gpu_pool!(;invalidate_recordings=true)
-            @test reclaimed[2]>0
+            # The recording does not name that block, so the default trim returns it
+            # and keeps the reusable commands.
+            @test Mantle.trim_gpu_pool!()[2]>0
             @test Mantle.reserved(Mantle.pool(dev))<before
+            @test Mantle.recorded(plan)
+            Mantle.trim_gpu_pool!(;invalidate_recordings=true)
             @test !Mantle.recorded(plan)
             @test plan.stale
             fill!(Mantle.storage(input),7f0)

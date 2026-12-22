@@ -99,9 +99,9 @@ yet freed, keeps its block. For "this batch is done, give the memory back" and b
 reading a memory figure; the automatic [`autotrim!`](@ref) runs only on allocation.
 
 `invalidate_recordings = true` also waits for the device and discards the recorded
-commands of live arena plans, which otherwise keep their blocks; the plans and their
-resources stay valid and record again on their next `run!`. Returns `(0, 0)` while a
-recording pins the pool, on a retired device, or while a collection is running.
+commands of live arena plans, which otherwise keep the blocks they name; the plans and
+their resources stay valid and record again on their next `run!`. Returns `(0, 0)` on a
+retired device or while a collection is running.
 """
 function trim_gpu_pool!(dev::Device; invalidate_recordings::Bool = false)
     retired(dev) && return (0, 0)

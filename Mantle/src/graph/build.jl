@@ -1269,10 +1269,9 @@ recorded(pl::Plan) = pl.recording !== nothing
 """
     remappable(plan) -> Bool
 
-Whether the plan has no recording with baked addresses. The block trim
-(`movable`) is skipped otherwise, since destroyed blocks cannot be patched; arena
-growth instead patches a recorded plan in a buffers arena (`notify_move!`) and
-invalidates one in an images arena.
+Whether the plan has no recording with baked addresses. Arena growth patches a
+recorded plan in a buffers arena (`notify_move!`) and invalidates one in an images
+arena; the block trim keeps the blocks it names ([`namesblock`](@ref)).
 """
 remappable(pl::Plan) = pl.recording === nothing
 

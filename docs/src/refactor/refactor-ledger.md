@@ -259,7 +259,7 @@ Every comment and docstring checked against the code and the plan (plan,
 | P2.D6 | delete `reduce_scratch` | 9 hits, 4 files | open | |
 | P2.D7 | delete `remap!` | 15 hits, 7 files | open | |
 | P2.D8 | delete `remappable` | 9 hits, 5 files | open | |
-| P2.D9 | delete `movable` | 9 hits, 6 files | open | |
+| P2.D9 | delete `movable` | 9 hits, 6 files | done | a trim asks each recording per block (`namesblock`); test/test_pool_trim_while_recorded.jl |
 | P2.D10 | delete `headroom` | 6 hits, 3 files | open | |
 | P2.D11 | delete `arenaroom` | 9 hits, 4 files | open | |
 | P2.D12 | delete `makeroom!` | 3 hits, 2 files | open | |

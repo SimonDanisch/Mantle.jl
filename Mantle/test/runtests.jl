@@ -539,7 +539,7 @@ foreachbackend(joinpath(@__DIR__, "test_gpu_memory_safety.jl"))
 foreachbackend(joinpath(@__DIR__, "test_kernel_cache.jl"))
 foreachbackend(joinpath(@__DIR__, "test_multitypeset_surgical.jl"))
 # Recording a plan big enough to allocate while it is being written.
-foreachbackend(joinpath(@__DIR__, "test_no_pool_trim_while_recorded.jl"))
+foreachbackend(joinpath(@__DIR__, "test_pool_trim_while_recorded.jl"))
 # The other end of the same allocator: what happens when the
 # device says no. Only reachable by asking for more VRAM than
 # exists, so nothing else covers it.
