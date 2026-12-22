@@ -670,6 +670,8 @@ const BACKEND_VOCABULARY = (
     :indexbuffer,             # Vulkan needs a usage bit at allocation, Metal does not
     # Driver half of recording reuse; core owns the free list.
     :makerecording, :resetrecording!, :destroyrecording!, :finishrecording!, :recorder,
+    # Whether a recording names a pool block, which keeps the block through a trim.
+    :namesblock,
     # Core owns lifetime decisions; backends provide destructors/stamp storage and
     # recording-specific claims/residency.
     :stampof, :deviceof, :hold!, :holdleaves!,
