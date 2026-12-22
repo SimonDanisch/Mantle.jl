@@ -77,21 +77,22 @@ inpool(p, block) = any(x -> x === block, Iterators.flatten(values(p.blocks)))
 
 """
 Allocate `frames` buffers of growing size, freeing each once the next exists, with
-the automatic trim due at every allocation. Returns the most the pool reserved.
-Each size is above the pool's block size, so each buffer gets a block no later one
-fits.
+the automatic trim due at every allocation. Returns the most the pool reserved and
+the blocks the buffers were in. Each size is above the pool's block size, so each
+buffer gets a block no later one fits.
 """
 function growframes!(dev, p, frames)
-    old, peak = nothing, 0
+    old, peak, used = nothing, 0, Mantle.Block[]
     for k in 1:frames
         new = Mantle.Buffer(dev, Float32, ((68 + 4k) << 18,))
         old === nothing || Mantle.free!(old)
         old = new
+        push!(used, blockof(new))
         p.policy.last_trim = 0.0
         peak = max(peak, Mantle.reserved(p))
     end
     Mantle.free!(old)
-    return peak
+    return peak, used
 end
 
 @testset "blocks no recording names go back while a plan is recorded" begin
@@ -115,8 +116,8 @@ end
     try
         base = Mantle.reserved(p)
         # 12 buffers of 72 to 116 MiB: 1128 MiB if none of their blocks goes back.
-        peak = growframes!(dev, p, 12)
-        named || @test peak - base < 600 << 20
+        peak, used = growframes!(dev, p, 12)
+        @test named ? all(b -> inpool(p, b), used) : peak - base < 600 << 20
     finally
         p.policy.trim_threshold, p.policy.last_trim = was
     end
