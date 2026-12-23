@@ -11,7 +11,7 @@
 using Test, Mantle, Raycore, Adapt
 import KernelInterface as KI
 import KernelAbstractions as KA
-using GeometryBasics: Point3f, Vec3f, Vec4f
+using GeometryBasics: Mat4f, Point3f, Vec3f, Vec4f
 include(joinpath(@__DIR__, "testbackend.jl"))
 isdefined(@__MODULE__, :tlasprobe!) || include(joinpath(@__DIR__, "hwtlas_helpers.jl"))
 
@@ -51,6 +51,30 @@ test_hwtlas(TESTBACKEND) do
     @test all(t -> isapprox(t, 5f0; atol = 1f-3), r.t)
     @test r.id == UInt32.(0:n-1)                    # the ids the kernel wrote
     @test !any(tlastrace(down(at), before).hit)     # nothing left at the old places
+end
+
+# Drivers need an invertible transform. Metal drops an instance built without one, and no
+# refit brings it back, so an object that started at scale zero never appeared.
+@testset "an instance built at a singular transform returns at the next refit" begin
+    scaled(x, y, z) = Mat4f(x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1)
+    full = scaled(1, 1, 1)
+    vertices = [(-1f0, -1f0, 0f0), (1f0, -1f0, 0f0), (0f0, 1f0, 0f0)]
+    probe = TLASProbe(TESTBACKEND, [Point3f(0, 0, 5)], [Vec3f(0, 0, -1)])
+    @testset "$name" for (name, singular) in ("scale zero" => scaled(0, 0, 0), "flat" => scaled(1, 1, 0),
+                                              "too small to invert" => scaled(1f-20, 1f-20, 1f-20))
+        blas = Mantle.build_accel!(Mantle.batchqueue(Mantle.Device(TESTBACKEND))) do ctx
+            Mantle.build_blas(ctx, vertices, UInt32[0, 1, 2])
+        end
+        tlas = Mantle.HWTLAS{Raycore.Triangle{UInt32}}(TESTBACKEND)
+        handle = push!(tlas, blas, [singular])
+        Raycore.sync!(tlas)
+        hits = map((singular, full, singular, full)) do transform
+            Raycore.update_transforms!(tlas, handle, [transform])
+            Raycore.sync!(tlas)
+            return only(tlastrace(probe, tlas).hit)
+        end
+        @test hits == (false, true, false, true)
+    end
 end
 
 end
